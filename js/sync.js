@@ -1,47 +1,37 @@
 /**
- * Weights — Automatic Encrypted Multi-Device Partner Sync Engine
+ * Weights — Ephemeral Local-Network Partner Discovery & Temporary Group Sync Engine (v26)
  *
- * Pairs two phones once via a shared Room Code (or 1-tap invite link), derives an
- * unguessable topic ID + 256-bit AES-GCM key in the browser, and automatically
- * synchronizes each partner's live workout plan & station progress across:
- *   1. HTTPS / WSS port 443 (`ntfy.sh` with 3-hour history replay)
- *   2. Retained MQTT 3.1.1 over WSS (`broker.emqx.io` / `broker.hivemq.com` failover)
- *   3. Local `BroadcastChannel` (instant same-browser / tab testing)
+ * - Default mode is 100% solo & offline-quiet (zero background sync).
+ * - When the user explicitly enables Partner Mode for a workout:
+ *     1. Detects local network public IP/subnet (`lanHash` via Cloudflare trace / ipify)
+ *        and listens on both the LAN discovery channel and a short-lived nearby beacon
+ *        (plus local `BroadcastChannel` for same-device tabs).
+ *     2. Auto-joins peers on the exact same Wi-Fi/LAN (`lanHash` match), or offers a
+ *        1-tap "Join <Name>" confirmation when one phone is on cellular 5G.
+ *     3. Switches to an ephemeral AES-GCM-256 encrypted temporary group channel that
+ *        automatically dissolves as soon as the workout ends or either user leaves.
  */
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const MAX_SNAPSHOT_AGE_MS = 3.5 * 3600 * 1000;
+const SEARCH_TIMEOUT_MS = 90 * 1000;
+const GROUP_SNAPSHOT_TTL_MS = 2.5 * 3600 * 1000;
 const MQTT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
 ];
 
-export function generateRoomCode() {
-  const bytes = new Uint8Array(8);
+export function generateEphemeralSecret(len = 12) {
+  const bytes = new Uint8Array(len);
   if (globalThis.crypto?.getRandomValues) {
     globalThis.crypto.getRandomValues(bytes);
   } else {
-    for (let i = 0; i < 8; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    for (let i = 0; i < len; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   }
-  let raw = '';
-  for (let i = 0; i < 8; i += 1) {
-    raw += ROOM_ALPHABET[bytes[i] % ROOM_ALPHABET.length];
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += ROOM_ALPHABET[bytes[i] % ROOM_ALPHABET.length];
   }
-  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
-}
-
-export function normalizeRoomCode(input) {
-  const cleaned = String(input || '')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-  return cleaned.length >= 6 ? cleaned.slice(0, 16) : '';
-}
-
-export function formatRoomCode(input) {
-  const norm = normalizeRoomCode(input);
-  if (!norm) return '';
-  if (norm.length === 8) return `${norm.slice(0, 4)}-${norm.slice(4, 8)}`;
-  return norm;
+  return out;
 }
 
 export function generateSyncDeviceId() {
@@ -52,14 +42,14 @@ export function generateSyncDeviceId() {
     for (let i = 0; i < 6; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   }
   return (
-    'd_' +
+    'p_' +
     Array.from(bytes)
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('')
   );
 }
 
-// Compact pure-JS SHA-256 (used both synchronously for topic derivation & as non-HTTPS fallback)
+// Pure-JS SHA-256 (synchronous topic derivation + non-HTTPS fallback)
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -71,11 +61,18 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
+export function sha256HexSync(asciiOrBytes) {
+  const bytes = sha256Bytes(asciiOrBytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 function sha256Bytes(asciiOrBytes) {
   const msg =
     typeof asciiOrBytes === 'string' ? new TextEncoder().encode(asciiOrBytes) : asciiOrBytes;
   const bitLen = msg.length * 8;
-  const padLen = ((msg.length + 9 + 63) & ~63);
+  const padLen = (msg.length + 9 + 63) & ~63;
   const buf = new Uint8Array(padLen);
   buf.set(msg);
   buf[msg.length] = 0x80;
@@ -83,16 +80,9 @@ function sha256Bytes(asciiOrBytes) {
   view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
   view.setUint32(padLen - 4, bitLen >>> 0, false);
 
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
   const w = new Uint32Array(64);
-
   const rotr = (x, n) => (x >>> n) | (x << (32 - n));
 
   for (let off = 0; off < padLen; off += 64) {
@@ -123,12 +113,6 @@ function sha256Bytes(asciiOrBytes) {
   return out;
 }
 
-function bytesToHex(bytes) {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
 function bytesToBase64Url(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
@@ -146,11 +130,11 @@ function base64UrlToBytes(str) {
   return out;
 }
 
-export async function deriveSyncRoomMaterial(rawRoomCode) {
-  const norm = normalizeRoomCode(rawRoomCode);
-  if (!norm) return null;
-  const topicHash = bytesToHex(sha256Bytes(`weights-sync-topic-v25:${norm}`));
-  const rawKeyBytes = sha256Bytes(`weights-sync-aes-v25:${norm}`);
+export async function deriveGroupMaterial(groupSecret) {
+  const secret = String(groupSecret || '').trim();
+  if (secret.length < 6) return null;
+  const topicHash = sha256HexSync(`weights-ephemeral-group-v26:${secret}`);
+  const rawKeyBytes = sha256Bytes(`weights-ephemeral-aes-v26:${secret}`);
   let aesKey = null;
   if (globalThis.crypto?.subtle) {
     try {
@@ -166,9 +150,9 @@ export async function deriveSyncRoomMaterial(rawRoomCode) {
     }
   }
   return {
-    normCode: norm,
-    topicId: `wgt25_${topicHash.slice(0, 26)}`,
-    mqttBase: `weights/v25/${topicHash.slice(0, 28)}`,
+    secret,
+    topicId: `wgt26_grp_${topicHash.slice(0, 24)}`,
+    mqttBase: `weights/v26/grp/${topicHash.slice(0, 24)}`,
     rawKeyBytes,
     aesKey,
   };
@@ -193,7 +177,7 @@ function xorStreamBytes(dataBytes, rawKeyBytes, ivBytes) {
   return out;
 }
 
-export async function encryptSyncPayload(obj, material) {
+export async function encryptGroupPayload(obj, material) {
   const plainBytes = new TextEncoder().encode(JSON.stringify(obj));
   const iv = new Uint8Array(12);
   if (globalThis.crypto?.getRandomValues) {
@@ -224,7 +208,7 @@ export async function encryptSyncPayload(obj, material) {
   return `e0.${bytesToBase64Url(merged)}`;
 }
 
-export async function decryptSyncPayload(envelope, material) {
+export async function decryptGroupPayload(envelope, material) {
   try {
     const str = String(envelope || '').trim();
     if (str.startsWith('e1.') && material.aesKey && globalThis.crypto?.subtle) {
@@ -260,7 +244,56 @@ export async function decryptSyncPayload(envelope, material) {
   }
 }
 
-// Minimal OASIS MQTT 3.1.1 Binary Codec over WebSocket
+/**
+ * Detect a privacy-preserving hash of the phone's local network public IP / /64 IPv6 subnet
+ * (same technique used by Snapdrop / PairDrop so two phones on the same Wi-Fi/hotspot match automatically).
+ */
+export async function detectLocalNetworkHash() {
+  if (globalThis.__WEIGHTS_DISABLE_NET_SYNC__ || typeof fetch === 'undefined') {
+    return 'local_dev';
+  }
+  const normalizeIpSubnet = (rawIp) => {
+    const ip = String(rawIp || '').trim();
+    if (!ip) return '';
+    if (ip.includes(':')) {
+      // IPv6: devices on the same LAN share the /64 prefix (first 4 hextets)
+      return ip.split(':').slice(0, 4).join(':').toLowerCase();
+    }
+    return ip;
+  };
+
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1600);
+    const res = await fetch('https://1.1.1.1/cdn-cgi/trace', { signal: ctrl.signal });
+    clearTimeout(t);
+    if (res.ok) {
+      const txt = await res.text();
+      const m = txt.match(/^ip=(.+)$/m);
+      const norm = normalizeIpSubnet(m?.[1]);
+      if (norm) return sha256HexSync(`weights-lan-v26:${norm}`).slice(0, 16);
+    }
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1600);
+    const res = await fetch('https://api.ipify.org?format=json', { signal: ctrl.signal });
+    clearTimeout(t);
+    if (res.ok) {
+      const j = await res.json();
+      const norm = normalizeIpSubnet(j?.ip);
+      if (norm) return sha256HexSync(`weights-lan-v26:${norm}`).slice(0, 16);
+    }
+  } catch {
+    // Offline or restricted network
+  }
+  return 'unknown_net';
+}
+
+// Minimal OASIS MQTT 3.1.1 over WSS Helpers
 function mqttEncodeVarLen(len) {
   const out = [];
   let x = len;
@@ -290,11 +323,11 @@ function mqttBuildSubscribe(topicFilter) {
   return new Uint8Array([0x82, ...mqttEncodeVarLen(body.length), ...body]);
 }
 
-function mqttBuildPublishRetained(topic, payloadStr) {
+function mqttBuildPublish(topic, payloadStr, { retain = false } = {}) {
   const topicBytes = mqttEncodeUtf8(topic);
   const plBytes = new TextEncoder().encode(payloadStr);
   const totalLen = topicBytes.length + plBytes.length;
-  const header = [0x31, ...mqttEncodeVarLen(totalLen)];
+  const header = [retain ? 0x31 : 0x30, ...mqttEncodeVarLen(totalLen)];
   const pkt = new Uint8Array(header.length + totalLen);
   pkt.set(header, 0);
   pkt.set(topicBytes, header.length);
@@ -337,106 +370,235 @@ function mqttParseIncomingPackets(arrayBuf) {
     } else if (pktType === 0x30 && body.length >= 2) {
       const qos = (first >> 1) & 0x03;
       const tLen = (body[0] << 8) | body[1];
-      let pStart = 2 + tLen + (qos > 0 ? 2 : 0);
+      const topic = new TextDecoder().decode(body.subarray(2, 2 + tLen));
+      const pStart = 2 + tLen + (qos > 0 ? 2 : 0);
       if (pStart <= body.length) {
         const text = new TextDecoder().decode(body.subarray(pStart));
-        results.push({ type: 'publish', payload: text });
+        results.push({ type: 'publish', topic, payload: text });
       }
     }
   }
   return results;
 }
 
-export class PartnerSyncEngine {
-  constructor({ onPeerSnapshot, onConnectionChange } = {}) {
-    this.onPeerSnapshot = onPeerSnapshot || (() => {});
-    this.onConnectionChange = onConnectionChange || (() => {});
-    this.roomCode = '';
-    this.deviceId = '';
-    this.material = null;
-    this.active = false;
-    this.connectedTransports = new Set();
+export class TemporaryPartnerGroupEngine {
+  constructor({ onStateChange, onPeerGroupSnapshot, onGroupEnded } = {}) {
+    this.onStateChange = onStateChange || (() => {});
+    this.onPeerGroupSnapshot = onPeerGroupSnapshot || (() => {});
+    this.onGroupEnded = onGroupEnded || (() => {});
 
-    this.bc = null;
-    this.ntfyWs = null;
-    this.ntfyReconnectTimer = null;
+    this.mode = 'off'; // 'off' | 'searching' | 'grouped'
+    this.deviceId = '';
+    this.myName = 'Partner';
+    this.lanHash = '';
+    this.nearbyCandidates = new Map(); // peerId -> { peerId, name, lanHash, ts }
+
+    this.groupSecret = '';
+    this.peerName = '';
+    this.material = null;
+
+    this.discoveryBc = null;
+    this.discoveryNtfyWs = null;
+    this.beaconTimer = null;
+    this.searchTimeoutTimer = null;
+
+    this.groupBc = null;
+    this.groupNtfyWs = null;
+    this.groupNtfyReconnect = null;
+
     this.mqttWs = null;
-    this.mqttPingTimer = null;
-    this.mqttReconnectTimer = null;
-    this.mqttBrokerIdx = 0;
     this.mqttReady = false;
+    this.mqttBrokerIdx = 0;
+    this.mqttPingTimer = null;
+    this.mqttReconnect = null;
 
     this.pendingPublishTimer = null;
+    this.groupEchoTimer = null;
     this.lastOutboundDigest = '';
     this.lastEncryptedEnvelope = '';
+    this.outboundSeq = 0;
     this.peerMaxTs = {};
 
     this._onVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.active) {
-        this._ensureRemoteSockets();
-        void this._pollNtfyHistory();
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (this.mode === 'grouped' && this._canUseNetwork()) {
+          this._ensureGroupSockets();
+          void this._pollGroupHistory();
+        }
       }
     };
-    this._onOnline = () => {
-      if (this.active) {
-        this._ensureRemoteSockets();
-        void this._pollNtfyHistory();
-      }
-    };
-
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this._onVisibility);
     }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', this._onOnline);
-    }
   }
 
-  getStatus() {
+  _nextOutboundTs(baseTs = Date.now()) {
+    const next = Math.max(Number(baseTs) || Date.now(), (this.outboundSeq || 0) + 1);
+    this.outboundSeq = next;
+    return next;
+  }
+
+  getSnapshot() {
     return {
-      active: this.active,
-      connected: this.connectedTransports.size > 0,
-      transports: [...this.connectedTransports],
-      roomCode: formatRoomCode(this.roomCode),
+      mode: this.mode,
+      lanHash: this.lanHash,
+      peerName: this.peerName,
+      candidates: [...this.nearbyCandidates.values()].filter(
+        (c) => Date.now() - c.ts < 25000
+      ),
     };
   }
 
-  async configure({ enabled, roomCode, deviceId }) {
-    const norm = normalizeRoomCode(roomCode);
-    const shouldRun = Boolean(enabled && norm && deviceId);
+  async startDiscovery({ deviceId, myName }) {
+    this.stopAll({ silent: true });
+    this.deviceId = deviceId || generateSyncDeviceId();
+    this.myName = myName && myName !== 'You' ? myName : 'Partner';
+    this.mode = 'searching';
+    this.nearbyCandidates.clear();
+    this._emitState();
 
-    if (
-      shouldRun &&
-      this.active &&
-      this.roomCode === norm &&
-      this.deviceId === deviceId &&
-      this.material
-    ) {
-      return;
+    this.lanHash = await detectLocalNetworkHash();
+    if (this.mode !== 'searching') return;
+    this._emitState();
+
+    const slot15m = Math.floor(Date.now() / (15 * 60 * 1000));
+    this.discoveryTopic = `wgt26_disc_${slot15m}`;
+    this.discoveryMqttBase = `weights/v26/disc/${slot15m}`;
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.discoveryBc = new BroadcastChannel('wgt26_local_discovery');
+        this.discoveryBc.onmessage = (ev) => {
+          if (typeof ev.data === 'string') this._handleDiscoveryFrame(ev.data, true);
+        };
+      } catch {
+        this.discoveryBc = null;
+      }
     }
 
-    this.stop();
-    if (!shouldRun) return;
-
-    this.roomCode = norm;
-    this.deviceId = deviceId;
-    this.material = await deriveSyncRoomMaterial(norm);
-    if (!this.material) return;
-
-    this.active = true;
-    this._startBroadcastChannel();
     if (this._canUseNetwork()) {
-      this._ensureRemoteSockets();
-      void this._pollNtfyHistory();
+      this._connectDiscoveryNtfy();
+      this._connectMqtt();
     }
-    this._emitConn();
+
+    const sendHello = () => {
+      if (this.mode !== 'searching') return;
+      const frame = JSON.stringify({
+        kind: 'hello',
+        peerId: this.deviceId,
+        name: this.myName,
+        lanHash: this.lanHash,
+        ts: Date.now(),
+      });
+      this._broadcastDiscovery(frame);
+    };
+
+    sendHello();
+    this.beaconTimer = setInterval(sendHello, 2200);
+    this.searchTimeoutTimer = setTimeout(() => {
+      if (this.mode === 'searching') {
+        this.stopAll();
+      }
+    }, SEARCH_TIMEOUT_MS);
   }
 
-  stop() {
-    this.active = false;
+  confirmJoinCandidate(candidatePeerId) {
+    if (this.mode !== 'searching') return;
+    const cand = this.nearbyCandidates.get(candidatePeerId);
+    if (!cand) return;
+    const secret = generateEphemeralSecret(12);
+    const inviteFrame = JSON.stringify({
+      kind: 'join_group',
+      fromId: this.deviceId,
+      fromName: this.myName,
+      targetId: cand.peerId,
+      groupSecret: secret,
+      ts: Date.now(),
+    });
+    this._broadcastDiscovery(inviteFrame);
+    void this.joinTemporaryGroup({
+      deviceId: this.deviceId,
+      myName: this.myName,
+      groupSecret: secret,
+      peerName: cand.name || 'Partner',
+    });
+  }
+
+  async joinTemporaryGroup({ deviceId, myName, groupSecret, peerName = 'Partner' }) {
+    const material = await deriveGroupMaterial(groupSecret);
+    if (!material) return;
+
+    this._stopDiscoveryOnly();
+    this.deviceId = deviceId || this.deviceId || generateSyncDeviceId();
+    this.myName = myName && myName !== 'You' ? myName : 'Partner';
+    this.groupSecret = groupSecret;
+    this.peerName = peerName || 'Partner';
+    this.material = material;
+    this.mode = 'grouped';
+    this.lastOutboundDigest = '';
+    this.lastEncryptedEnvelope = '';
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.groupBc = new BroadcastChannel(`wgt26_grp_${material.topicId}`);
+        this.groupBc.onmessage = (ev) => {
+          if (typeof ev.data === 'string') void this._handleGroupEnvelope(ev.data);
+        };
+      } catch {
+        this.groupBc = null;
+      }
+    }
+
+    if (this._canUseNetwork()) {
+      this._ensureGroupSockets();
+      void this._pollGroupHistory();
+    }
+
+    this._emitState();
+
+    // Re-broadcast initial group snapshot shortly after join so a peer opening groupBc a few ms later receives it
+    if (this.groupEchoTimer) clearTimeout(this.groupEchoTimer);
+    this.groupEchoTimer = setTimeout(() => {
+      this.groupEchoTimer = null;
+      if (this.mode === 'grouped' && this.groupBc && this.lastEncryptedEnvelope) {
+        try {
+          this.groupBc.postMessage(this.lastEncryptedEnvelope);
+        } catch {}
+      }
+    }, 80);
+  }
+
+  async leaveGroup({ notifyPeer = true } = {}) {
+    if (notifyPeer && this.mode === 'grouped' && this.material) {
+      try {
+        const byeEnv = await encryptGroupPayload(
+          {
+            v: 3,
+            kind: 'bye',
+            sid: this.deviceId,
+            name: this.myName,
+            ts: this._nextOutboundTs(),
+          },
+          this.material
+        );
+        if (this.groupBc) this.groupBc.postMessage(byeEnv);
+        if (this._canUseNetwork()) {
+          this._publishMqttGroup(byeEnv, { retain: false });
+          void this._postNtfy(this.material.topicId, byeEnv);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    this.stopAll();
+  }
+
+  stopAll({ silent = false } = {}) {
+    this._stopDiscoveryOnly();
+    this.mode = 'off';
+    this.groupSecret = '';
+    this.peerName = '';
     this.material = null;
-    this.mqttReady = false;
-    this.connectedTransports.clear();
     this.lastOutboundDigest = '';
     this.lastEncryptedEnvelope = '';
 
@@ -444,49 +606,48 @@ export class PartnerSyncEngine {
       clearTimeout(this.pendingPublishTimer);
       this.pendingPublishTimer = null;
     }
-    if (this.ntfyReconnectTimer) {
-      clearTimeout(this.ntfyReconnectTimer);
-      this.ntfyReconnectTimer = null;
+    if (this.groupEchoTimer) {
+      clearTimeout(this.groupEchoTimer);
+      this.groupEchoTimer = null;
     }
-    if (this.mqttReconnectTimer) {
-      clearTimeout(this.mqttReconnectTimer);
-      this.mqttReconnectTimer = null;
+    if (this.groupNtfyReconnect) {
+      clearTimeout(this.groupNtfyReconnect);
+      this.groupNtfyReconnect = null;
+    }
+    if (this.mqttReconnect) {
+      clearTimeout(this.mqttReconnect);
+      this.mqttReconnect = null;
     }
     if (this.mqttPingTimer) {
       clearInterval(this.mqttPingTimer);
       this.mqttPingTimer = null;
     }
-    if (this.bc) {
+    if (this.groupBc) {
       try {
-        this.bc.close();
-      } catch {
-        // Ignore
-      }
-      this.bc = null;
+        this.groupBc.close();
+      } catch {}
+      this.groupBc = null;
     }
-    if (this.ntfyWs) {
+    if (this.groupNtfyWs) {
       try {
-        this.ntfyWs.onclose = null;
-        this.ntfyWs.close();
-      } catch {
-        // Ignore
-      }
-      this.ntfyWs = null;
+        this.groupNtfyWs.onclose = null;
+        this.groupNtfyWs.close();
+      } catch {}
+      this.groupNtfyWs = null;
     }
     if (this.mqttWs) {
       try {
         this.mqttWs.onclose = null;
         this.mqttWs.close();
-      } catch {
-        // Ignore
-      }
+      } catch {}
       this.mqttWs = null;
     }
-    this._emitConn();
+    this.mqttReady = false;
+    if (!silent) this._emitState();
   }
 
-  publishSnapshot(snapshot, { immediate = false } = {}) {
-    if (!this.active || !this.material || !snapshot) return;
+  publishGroupSnapshot(snapshot, { immediate = false } = {}) {
+    if (this.mode !== 'grouped' || !this.material || !snapshot) return;
     const digest = JSON.stringify({ ...snapshot, ts: 0 });
     if (!immediate && digest === this.lastOutboundDigest) return;
 
@@ -496,25 +657,23 @@ export class PartnerSyncEngine {
     }
 
     const doSend = async () => {
-      if (!this.active || !this.material) return;
+      if (this.mode !== 'grouped' || !this.material) return;
       this.lastOutboundDigest = digest;
-      const envelope = await encryptSyncPayload(
-        { ...snapshot, ts: snapshot.ts || Date.now() },
+      const outTs = this._nextOutboundTs(snapshot.ts);
+      const envelope = await encryptGroupPayload(
+        { ...snapshot, kind: 'snapshot', ts: outTs },
         this.material
       );
       this.lastEncryptedEnvelope = envelope;
 
-      if (this.bc) {
+      if (this.groupBc) {
         try {
-          this.bc.postMessage(envelope);
-        } catch {
-          // Ignore
-        }
+          this.groupBc.postMessage(envelope);
+        } catch {}
       }
-
       if (this._canUseNetwork()) {
-        this._publishMqtt(envelope);
-        void this._postNtfy(envelope);
+        this._publishMqttGroup(envelope, { retain: true });
+        void this._postNtfy(this.material.topicId, envelope);
       }
     };
 
@@ -524,8 +683,33 @@ export class PartnerSyncEngine {
       this.pendingPublishTimer = setTimeout(() => {
         this.pendingPublishTimer = null;
         void doSend();
-      }, 420);
+      }, 350);
     }
+  }
+
+  _stopDiscoveryOnly() {
+    if (this.beaconTimer) {
+      clearInterval(this.beaconTimer);
+      this.beaconTimer = null;
+    }
+    if (this.searchTimeoutTimer) {
+      clearTimeout(this.searchTimeoutTimer);
+      this.searchTimeoutTimer = null;
+    }
+    if (this.discoveryBc) {
+      try {
+        this.discoveryBc.close();
+      } catch {}
+      this.discoveryBc = null;
+    }
+    if (this.discoveryNtfyWs) {
+      try {
+        this.discoveryNtfyWs.onclose = null;
+        this.discoveryNtfyWs.close();
+      } catch {}
+      this.discoveryNtfyWs = null;
+    }
+    this.nearbyCandidates.clear();
   }
 
   _canUseNetwork() {
@@ -536,115 +720,194 @@ export class PartnerSyncEngine {
     return true;
   }
 
-  _emitConn() {
-    this.onConnectionChange(this.getStatus());
+  _emitState() {
+    this.onStateChange(this.getSnapshot());
   }
 
-  _startBroadcastChannel() {
-    if (typeof BroadcastChannel === 'undefined' || !this.material) return;
+  _broadcastDiscovery(frameStr) {
+    if (this.discoveryBc) {
+      try {
+        this.discoveryBc.postMessage(frameStr);
+      } catch {}
+    }
+    if (this._canUseNetwork()) {
+      if (this.mqttReady && this.mqttWs?.readyState === WebSocket.OPEN) {
+        try {
+          this.mqttWs.send(
+            mqttBuildPublish(`${this.discoveryMqttBase}/${this.deviceId}`, frameStr, {
+              retain: false,
+            })
+          );
+        } catch {}
+      }
+      void this._postNtfy(this.discoveryTopic, frameStr);
+    }
+  }
+
+  _handleDiscoveryFrame(rawStr, isLocalBus = false) {
+    if (this.mode !== 'searching') return;
     try {
-      this.bc = new BroadcastChannel(`wgt_bc_${this.material.topicId}`);
-      this.bc.onmessage = (ev) => {
-        if (typeof ev.data === 'string') {
-          void this._handleIncomingEnvelope(ev.data);
+      const msg = JSON.parse(rawStr);
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.kind === 'join_group' && msg.targetId === this.deviceId && msg.groupSecret) {
+        void this.joinTemporaryGroup({
+          deviceId: this.deviceId,
+          myName: this.myName,
+          groupSecret: msg.groupSecret,
+          peerName: msg.fromName || 'Partner',
+        });
+        return;
+      }
+
+      if (msg.kind === 'hello' && msg.peerId && msg.peerId !== this.deviceId) {
+        if (Math.abs(Date.now() - (Number(msg.ts) || 0)) > 25000) return;
+
+        const sameLan =
+          isLocalBus ||
+          (this.lanHash &&
+            this.lanHash !== 'unknown_net' &&
+            msg.lanHash === this.lanHash);
+
+        if (sameLan) {
+          // Both users actively tapped Partner Mode on the same local Wi-Fi/LAN!
+          // Deterministic tie-breaker initiates the private encrypted group handshake;
+          // the other side also replies immediately with hello so both meet within < 400ms.
+          if (String(this.deviceId) < String(msg.peerId)) {
+            const secret = generateEphemeralSecret(12);
+            const inviteFrame = JSON.stringify({
+              kind: 'join_group',
+              fromId: this.deviceId,
+              fromName: this.myName,
+              targetId: msg.peerId,
+              groupSecret: secret,
+              ts: Date.now(),
+            });
+            this._broadcastDiscovery(inviteFrame);
+            void this.joinTemporaryGroup({
+              deviceId: this.deviceId,
+              myName: this.myName,
+              groupSecret: secret,
+              peerName: msg.name || 'Partner',
+            });
+          } else {
+            // Immediately echo hello so the lower-ID peer triggers join_group right away
+            const reply = JSON.stringify({
+              kind: 'hello',
+              peerId: this.deviceId,
+              name: this.myName,
+              lanHash: this.lanHash,
+              ts: Date.now(),
+            });
+            this._broadcastDiscovery(reply);
+          }
+          return;
         }
-      };
-      this.connectedTransports.add('local');
+
+        // Different IP (e.g. one phone on 5G cellular): surface 1-tap "Join <Name>" confirmation
+        this.nearbyCandidates.set(msg.peerId, {
+          peerId: msg.peerId,
+          name: msg.name || 'Partner',
+          lanHash: msg.lanHash || '',
+          ts: Date.now(),
+        });
+        this._emitState();
+      }
     } catch {
-      this.bc = null;
+      // Ignore malformed discovery frame
     }
   }
 
-  _ensureRemoteSockets() {
-    if (!this.active || !this.material || !this._canUseNetwork()) return;
-    if (!this.ntfyWs || this.ntfyWs.readyState > WebSocket.OPEN) {
-      this._connectNtfyWs();
-    }
-    if (!this.mqttWs || this.mqttWs.readyState > WebSocket.OPEN) {
-      this._connectMqttWs();
-    }
-  }
-
-  _connectNtfyWs() {
-    if (!this.active || !this.material) return;
-    if (this.ntfyReconnectTimer) {
-      clearTimeout(this.ntfyReconnectTimer);
-      this.ntfyReconnectTimer = null;
-    }
+  _connectDiscoveryNtfy() {
+    if (this.mode !== 'searching' || !this.discoveryTopic) return;
     try {
-      const wsUrl = `wss://ntfy.sh/${this.material.topicId}/ws?since=3h`;
-      const ws = new WebSocket(wsUrl);
-      this.ntfyWs = ws;
-      ws.onopen = () => {
-        this.connectedTransports.add('https443');
-        this._emitConn();
-      };
+      const ws = new WebSocket(`wss://ntfy.sh/${this.discoveryTopic}/ws?since=20s`);
+      this.discoveryNtfyWs = ws;
       ws.onmessage = (ev) => {
         try {
-          const parsed = JSON.parse(String(ev.data || ''));
-          if (parsed?.event === 'message' && typeof parsed.message === 'string') {
-            void this._handleIncomingEnvelope(parsed.message);
+          const p = JSON.parse(String(ev.data || ''));
+          if (p?.event === 'message' && typeof p.message === 'string') {
+            this._handleDiscoveryFrame(p.message, false);
           }
-        } catch {
-          // Ignore non-JSON frames
+        } catch {}
+      };
+      ws.onerror = () => {};
+    } catch {}
+  }
+
+  _ensureGroupSockets() {
+    if (this.mode !== 'grouped' || !this.material) return;
+    if (!this.groupNtfyWs || this.groupNtfyWs.readyState > WebSocket.OPEN) {
+      this._connectGroupNtfy();
+    }
+    if (!this.mqttWs || this.mqttWs.readyState > WebSocket.OPEN) {
+      this._connectMqtt();
+    } else if (this.mqttReady) {
+      try {
+        this.mqttWs.send(mqttBuildSubscribe(`${this.material.mqttBase}/+`));
+        if (this.lastEncryptedEnvelope) {
+          this._publishMqttGroup(this.lastEncryptedEnvelope, { retain: true });
         }
+      } catch {}
+    }
+  }
+
+  _connectGroupNtfy() {
+    if (this.mode !== 'grouped' || !this.material) return;
+    if (this.groupNtfyReconnect) {
+      clearTimeout(this.groupNtfyReconnect);
+      this.groupNtfyReconnect = null;
+    }
+    try {
+      const ws = new WebSocket(`wss://ntfy.sh/${this.material.topicId}/ws?since=2h`);
+      this.groupNtfyWs = ws;
+      ws.onmessage = (ev) => {
+        try {
+          const p = JSON.parse(String(ev.data || ''));
+          if (p?.event === 'message' && typeof p.message === 'string') {
+            void this._handleGroupEnvelope(p.message);
+          }
+        } catch {}
       };
       ws.onerror = () => {};
       ws.onclose = () => {
-        this.connectedTransports.delete('https443');
-        this._emitConn();
-        if (this.active) {
-          this.ntfyReconnectTimer = setTimeout(() => this._connectNtfyWs(), 4500);
+        if (this.mode === 'grouped') {
+          this.groupNtfyReconnect = setTimeout(() => this._connectGroupNtfy(), 4000);
         }
       };
-    } catch {
-      // Ignore socket creation failures
-    }
+    } catch {}
   }
 
-  async _pollNtfyHistory() {
-    if (!this.active || !this.material || !this._canUseNetwork() || typeof fetch === 'undefined') {
-      return;
-    }
+  async _pollGroupHistory() {
+    if (this.mode !== 'grouped' || !this.material || typeof fetch === 'undefined') return;
     try {
-      const res = await fetch(`https://ntfy.sh/${this.material.topicId}/json?poll=1&since=3h`, {
-        method: 'GET',
-      });
+      const res = await fetch(`https://ntfy.sh/${this.material.topicId}/json?poll=1&since=2h`);
       if (!res.ok) return;
-      const text = await res.text();
-      for (const line of text.split('\n')) {
+      const txt = await res.text();
+      for (const line of txt.split('\n')) {
         if (!line.trim()) continue;
         try {
           const item = JSON.parse(line);
           if (item?.event === 'message' && typeof item.message === 'string') {
-            await this._handleIncomingEnvelope(item.message);
+            await this._handleGroupEnvelope(item.message);
           }
-        } catch {
-          // Ignore malformed line
-        }
+        } catch {}
       }
-    } catch {
-      // Ignore offline/CORS errors
-    }
+    } catch {}
   }
 
-  async _postNtfy(envelope) {
-    if (!this.active || !this.material || typeof fetch === 'undefined') return;
+  async _postNtfy(topic, bodyStr) {
+    if (!topic || typeof fetch === 'undefined') return;
     try {
-      await fetch(`https://ntfy.sh/${this.material.topicId}`, {
-        method: 'POST',
-        body: envelope,
-      });
-    } catch {
-      // Ignore transient network errors; MQTT channel covers backup
-    }
+      await fetch(`https://ntfy.sh/${topic}`, { method: 'POST', body: bodyStr });
+    } catch {}
   }
 
-  _connectMqttWs() {
-    if (!this.active || !this.material) return;
-    if (this.mqttReconnectTimer) {
-      clearTimeout(this.mqttReconnectTimer);
-      this.mqttReconnectTimer = null;
+  _connectMqtt() {
+    if (this.mode === 'off') return;
+    if (this.mqttReconnect) {
+      clearTimeout(this.mqttReconnect);
+      this.mqttReconnect = null;
     }
     if (this.mqttPingTimer) {
       clearInterval(this.mqttPingTimer);
@@ -659,33 +922,35 @@ export class PartnerSyncEngine {
       this.mqttWs = ws;
 
       ws.onopen = () => {
-        const clientId = `w25_${this.deviceId}_${Math.floor(Math.random() * 9999)}`;
-        ws.send(mqttBuildConnect(clientId));
+        ws.send(mqttBuildConnect(`w26_${this.deviceId}_${Math.floor(Math.random() * 9999)}`));
       };
 
       ws.onmessage = (ev) => {
         if (!(ev.data instanceof ArrayBuffer)) return;
-        const pkts = mqttParseIncomingPackets(ev.data);
-        for (const pkt of pkts) {
+        for (const pkt of mqttParseIncomingPackets(ev.data)) {
           if (pkt.type === 'connack' && pkt.code === 0) {
             this.mqttReady = true;
-            this.connectedTransports.add('mqtt');
-            this._emitConn();
-            ws.send(mqttBuildSubscribe(`${this.material.mqttBase}/+`));
-            if (this.lastEncryptedEnvelope) {
-              this._publishMqtt(this.lastEncryptedEnvelope);
+            if (this.mode === 'searching' && this.discoveryMqttBase) {
+              ws.send(mqttBuildSubscribe(`${this.discoveryMqttBase}/+`));
+            } else if (this.mode === 'grouped' && this.material) {
+              ws.send(mqttBuildSubscribe(`${this.material.mqttBase}/+`));
+              if (this.lastEncryptedEnvelope) {
+                this._publishMqttGroup(this.lastEncryptedEnvelope, { retain: true });
+              }
             }
             this.mqttPingTimer = setInterval(() => {
               if (this.mqttWs?.readyState === WebSocket.OPEN && this.mqttReady) {
                 try {
                   this.mqttWs.send(new Uint8Array([0xc0, 0x00]));
-                } catch {
-                  // Ignore
-                }
+                } catch {}
               }
             }, 25000);
           } else if (pkt.type === 'publish' && pkt.payload) {
-            void this._handleIncomingEnvelope(pkt.payload);
+            if (this.mode === 'searching' && pkt.topic.startsWith('weights/v26/disc/')) {
+              this._handleDiscoveryFrame(pkt.payload, false);
+            } else if (this.mode === 'grouped') {
+              void this._handleGroupEnvelope(pkt.payload);
+            }
           }
         }
       };
@@ -693,46 +958,55 @@ export class PartnerSyncEngine {
       ws.onerror = () => {};
       ws.onclose = () => {
         this.mqttReady = false;
-        this.connectedTransports.delete('mqtt');
         if (this.mqttPingTimer) {
           clearInterval(this.mqttPingTimer);
           this.mqttPingTimer = null;
         }
-        this._emitConn();
-        if (this.active) {
+        if (this.mode !== 'off') {
           this.mqttBrokerIdx = (this.mqttBrokerIdx + 1) % MQTT_BROKERS.length;
-          this.mqttReconnectTimer = setTimeout(() => this._connectMqttWs(), 4000);
+          this.mqttReconnect = setTimeout(() => this._connectMqtt(), 3500);
         }
       };
-    } catch {
-      // Ignore socket creation failures
-    }
+    } catch {}
   }
 
-  _publishMqtt(envelope) {
+  _publishMqttGroup(envelope, { retain = true } = {}) {
     if (!this.mqttReady || !this.mqttWs || this.mqttWs.readyState !== WebSocket.OPEN || !this.material) {
       return;
     }
     try {
-      const topic = `${this.material.mqttBase}/${this.deviceId}`;
-      this.mqttWs.send(mqttBuildPublishRetained(topic, envelope));
-    } catch {
-      // Ignore
-    }
+      this.mqttWs.send(
+        mqttBuildPublish(`${this.material.mqttBase}/${this.deviceId}`, envelope, { retain })
+      );
+    } catch {}
   }
 
-  async _handleIncomingEnvelope(envelopeStr) {
-    if (!this.active || !this.material) return;
-    const msg = await decryptSyncPayload(envelopeStr, this.material);
-    if (!msg || msg.v !== 2 || !msg.sid || msg.sid === this.deviceId) return;
+  async _handleGroupEnvelope(envelopeStr) {
+    if (this.mode !== 'grouped' || !this.material) return;
+    const msg = await decryptGroupPayload(envelopeStr, this.material);
+    if (!msg || msg.v !== 3 || !msg.sid || msg.sid === this.deviceId) return;
 
     const ts = Number(msg.ts) || 0;
-    if (!ts || Date.now() - ts > MAX_SNAPSHOT_AGE_MS) return;
+    if (!ts || Math.abs(Date.now() - ts) > GROUP_SNAPSHOT_TTL_MS) return;
 
     const prevTs = this.peerMaxTs[msg.sid] || 0;
     if (ts <= prevTs) return;
     this.peerMaxTs[msg.sid] = ts;
 
-    this.onPeerSnapshot(msg);
+    let nameChanged = false;
+    if (msg.name && msg.name !== 'Partner' && msg.name !== this.peerName) {
+      this.peerName = msg.name;
+      nameChanged = true;
+    }
+
+    if (msg.kind === 'bye' || msg.phase === 'summary') {
+      const endedBy = msg.name || this.peerName || 'Partner';
+      this.stopAll();
+      this.onGroupEnded(endedBy, msg.phase === 'summary' ? 'finished' : 'left');
+      return;
+    }
+
+    if (nameChanged) this._emitState();
+    this.onPeerGroupSnapshot(msg);
   }
 }

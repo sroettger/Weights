@@ -40,18 +40,17 @@ import {
   finalizeSessionToPlan,
   buildPartnerSyncPayload,
   buildSyncedPartnerSession,
-  getLocalDateKey,
-  buildLocalSyncSnapshot,
-  reconcileSessionWithPartner,
+  buildTemporaryGroupSnapshot,
+  adaptSessionForTemporaryGroup,
+  restoreSoloSessionFromGroup,
+  evaluatePartnerRestAdjustment,
 } from './planner.js';
 import { feedback } from './audio.js';
 import { RestTimer } from './timer.js';
 import { WearableManager, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
 import {
-  PartnerSyncEngine,
-  generateRoomCode,
-  normalizeRoomCode,
-  formatRoomCode,
+  TemporaryPartnerGroupEngine,
+  generateSyncDeviceId,
 } from './sync.js';
 import {
   renderDeckSegments,
@@ -191,18 +190,40 @@ const restTimer = new RestTimer(
     }
   },
   (tSnap) => {
-    if (!state.settings.hrAutoExtendRest) return null;
-    const wSnap = wearable.getSnapshot();
-    const isLive = wSnap.status === 'connected' || wSnap.status === 'simulating';
-    if (!isLive || !wSnap.bpm) return null;
-    const brake = evaluateHrRestBrake({
-      liveBpm: wSnap.bpm,
-      athlete: state.athlete,
-      elapsedSec: tSnap.elapsedSec,
-      extensionsSoFar: tSnap.hrExtensions,
-    });
-    if (brake) showToast(brake.reason);
-    return brake;
+    if (state.settings.hrAutoExtendRest) {
+      const wSnap = wearable.getSnapshot();
+      const isLive = wSnap.status === 'connected' || wSnap.status === 'simulating';
+      if (isLive && wSnap.bpm) {
+        const brake = evaluateHrRestBrake({
+          liveBpm: wSnap.bpm,
+          athlete: state.athlete,
+          elapsedSec: tSnap.elapsedSec,
+          extensionsSoFar: tSnap.hrExtensions,
+        });
+        if (brake) {
+          showToast(brake.reason);
+          return brake;
+        }
+      }
+    }
+
+    // Partner timeout pacing: wait slightly if partner is still on the shared machine or finishing their station
+    if (
+      partnerGroupEngine?.mode === 'grouped' &&
+      state.activeSession?.tempGroupPeerSnap &&
+      (tSnap.hrExtensions || 0) < 2
+    ) {
+      const waitAdj = evaluatePartnerRestAdjustment(
+        state.activeSession,
+        state.activeSession.tempGroupPeerSnap,
+        tSnap
+      );
+      if (waitAdj && waitAdj.deltaSec > 0) {
+        showToast(waitAdj.reason);
+        return { extendSec: waitAdj.deltaSec, reason: waitAdj.reason };
+      }
+    }
+    return null;
   }
 );
 
@@ -241,34 +262,44 @@ function syncWearableUI(snap) {
   }
 }
 
-function renderStageOnly() {
-  const sess = ensureSession();
-  mainEl.innerHTML = renderCoachStage(
-    state,
-    sess,
-    restTimer.getSnapshot(),
-    wearable.getSnapshot(),
-    state.athlete?.onboarded === false ? ensureOnboardingDraft() : null
-  );
-}
-
-const partnerSyncEngine = new PartnerSyncEngine({
-  onPeerSnapshot: (peerMsg) => {
-    if (!state.partnerSync) return;
-    const wasActiveBefore = Boolean(state.activeSession?.livePartnerName);
-    state.partnerSync.lastPeerSnapshot = peerMsg;
-    if (peerMsg.name && peerMsg.name !== 'Partner') {
-      state.partnerSync.peerName = peerMsg.name;
-    }
-
-    if (state.athlete?.onboarded === false) {
+let prevPartnerMode = 'off';
+const partnerGroupEngine = new TemporaryPartnerGroupEngine({
+  onStateChange: (pSnap) => {
+    const justJoined = prevPartnerMode !== 'grouped' && pSnap.mode === 'grouped';
+    prevPartnerMode = pSnap.mode;
+    const sess = state.activeSession;
+    if (pSnap.mode === 'grouped' && sess) {
+      sess.tempGroup = {
+        groupSecret: partnerGroupEngine.groupSecret,
+        peerName: pSnap.peerName || 'Partner',
+        joinedAt: sess.tempGroup?.joinedAt || Date.now(),
+      };
       saveState(state);
-      renderStageOnly();
-      return;
+      if (justJoined) {
+        const mySnap = buildTemporaryGroupSnapshot(state, sess);
+        if (mySnap) partnerGroupEngine.publishGroupSnapshot(mySnap, { immediate: true });
+      }
     }
-
+    if (state.athlete?.onboarded !== false) {
+      renderStageOnly();
+      const typingInModal =
+        modalBodyEl.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT';
+      if (
+        (activeModal === 'partner' || activeModal === 'settings' || activeModal === 'tweak') &&
+        !typingInModal
+      ) {
+        refreshOpenModal();
+      }
+    }
+  },
+  onPeerGroupSnapshot: (peerMsg) => {
+    if (state.athlete?.onboarded === false) return;
     const sess = ensureSession();
-    const res = reconcileSessionWithPartner(state, sess, peerMsg);
+    const hadPartnerBefore = Boolean(sess.livePartnerName);
+    const res = adaptSessionForTemporaryGroup(state, sess, peerMsg);
+    if (sess.tempGroup && res.peerName) {
+      sess.tempGroup.peerName = res.peerName;
+    }
     saveState(state);
 
     if (res.changed) {
@@ -283,48 +314,53 @@ const partnerSyncEngine = new PartnerSyncEngine({
         refreshOpenModal();
       }
       if (res.routeChanged) {
-        const snap = buildLocalSyncSnapshot(state, sess);
-        if (snap) partnerSyncEngine.publishSnapshot(snap, { immediate: true });
+        const snap = buildTemporaryGroupSnapshot(state, sess);
+        if (snap) partnerGroupEngine.publishGroupSnapshot(snap, { immediate: true });
       }
-      if (!wasActiveBefore && res.active) {
-        showToast(`👥 Auto-synced shared plan with ${res.peerName}`);
+      if (!hadPartnerBefore && res.active) {
+        showToast(`👥 Joined temporary group with ${res.peerName}`);
       }
     }
   },
+  onGroupEnded: (endedBy, reason) => {
+    const sess = state.activeSession;
+    if (sess) {
+      restoreSoloSessionFromGroup(state, sess);
+      saveState(state);
+    }
+    renderAll();
+    showToast(
+      reason === 'finished'
+        ? `${endedBy} finished workout · Group ended`
+        : `${endedBy} left partner group`
+    );
+  },
 });
 
-function syncPartnerCoordinator({ immediate = false } = {}) {
-  const ps = state.partnerSync;
-  if (!ps) return;
-  void partnerSyncEngine
-    .configure({
-      enabled: Boolean(ps.enabled && ps.roomCode),
-      roomCode: ps.roomCode,
-      deviceId: ps.deviceId,
-    })
-    .then(() => {
-      if (!ps.enabled || state.athlete?.onboarded === false) return;
-      const sess = ensureSession();
-      reconcileSessionWithPartner(state, sess, ps.lastPeerSnapshot);
-      const snap = buildLocalSyncSnapshot(state, sess);
-      if (snap) {
-        partnerSyncEngine.publishSnapshot(snap, { immediate });
-      }
-    });
+function renderStageOnly() {
+  const sess = ensureSession();
+  mainEl.innerHTML = renderCoachStage(
+    state,
+    sess,
+    restTimer.getSnapshot(),
+    wearable.getSnapshot(),
+    state.athlete?.onboarded === false ? ensureOnboardingDraft() : null,
+    partnerGroupEngine.getSnapshot()
+  );
 }
 
 function renderAll({ immediateSync = false } = {}) {
-  if (state.athlete?.onboarded !== false && state.activeSession) {
-    reconcileSessionWithPartner(
-      state,
-      state.activeSession,
-      state.partnerSync?.lastPeerSnapshot || null
-    );
-  }
   syncHeader();
   renderStageOnly();
   if (activeModal) refreshOpenModal();
-  syncPartnerCoordinator({ immediate: immediateSync });
+  if (
+    partnerGroupEngine.mode === 'grouped' &&
+    state.athlete?.onboarded !== false &&
+    state.activeSession
+  ) {
+    const snap = buildTemporaryGroupSnapshot(state, state.activeSession);
+    if (snap) partnerGroupEngine.publishGroupSnapshot(snap, { immediate: immediateSync });
+  }
 }
 
 // ============================================================================
@@ -346,12 +382,13 @@ function openModal(type, title, { fromSettings = false } = {}) {
 function refreshOpenModal() {
   const sess = ensureSession();
   const wSnap = wearable.getSnapshot();
+  const pSnap = partnerGroupEngine.getSnapshot();
   if (activeModal === 'settings') {
     modalBodyEl.innerHTML = renderSettingsModalBody(state, sess, wSnap);
   } else if (activeModal === 'tweak') {
-    modalBodyEl.innerHTML = renderTweakModalBody(state, sess);
+    modalBodyEl.innerHTML = renderTweakModalBody(state, sess, pSnap);
   } else if (activeModal === 'partner') {
-    modalBodyEl.innerHTML = renderPartnerModalBody(state, sess);
+    modalBodyEl.innerHTML = renderPartnerModalBody(state, sess, pSnap);
   } else if (activeModal === 'options') {
     modalBodyEl.innerHTML = renderOptionsModalBody(state, sess);
   } else if (activeModal === 'goal') {
@@ -382,12 +419,21 @@ function closeModal() {
 function rebuildBriefingSession(overrides = {}) {
   const prevSplit = overrides.splitOverride || state.activeSession?.splitId;
   const prevDur = overrides.durationMin || state.activeSession?.durationTargetMin || state.athlete.targetMinutes;
+  const keepGroup = state.activeSession?.tempGroup || null;
+  const keepPeerSnap = state.activeSession?.tempGroupPeerSnap || null;
   restTimer.stop();
-  state.activeSession = createDynamicSession(state, {
+  const nextSess = createDynamicSession(state, {
     splitOverride: overrides.useRecommended ? null : prevSplit,
     durationMin: prevDur,
     liveWearable: wearable.getSnapshot(),
   });
+  if (keepGroup && partnerGroupEngine.mode === 'grouped') {
+    nextSess.tempGroup = keepGroup;
+    if (keepPeerSnap) {
+      adaptSessionForTemporaryGroup(state, nextSess, keepPeerSnap);
+    }
+  }
+  state.activeSession = nextSess;
   saveState(state);
   renderAll({ immediateSync: true });
 }
@@ -458,28 +504,12 @@ function consumeShareHash() {
       if (data.ghSec) {
         state.wearable.googleHealthClientSecret = String(data.ghSec);
       }
-      const normRoom = normalizeRoomCode(data.roomCode || '');
-      if (normRoom) {
-        state.partnerSync = {
-          ...(state.partnerSync || {}),
-          enabled: true,
-          roomCode: formatRoomCode(normRoom),
-          soloDateKey: '',
-          peerName:
-            data.hostName ||
-            data.partnerProfile?.name ||
-            state.partnerSync?.peerName ||
-            '',
-        };
-      }
       saveState(state);
-      renderAll({ immediateSync: true });
+      renderAll();
       showToast(
-        normRoom && data.ghCid
-          ? 'Auto-sync paired & Google Health ready!'
-          : normRoom
-          ? 'Partner auto-sync paired!'
-          : 'Setup credentials imported!'
+        data.ghCid
+          ? 'Google Health setup credentials imported!'
+          : 'Welcome! Build your custom plan below.'
       );
     }
   }
@@ -614,7 +644,7 @@ document.addEventListener('click', (event) => {
       openModal('goal', 'Program & Profile', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-partner-modal':
-      openModal('partner', 'Partner Auto-Sync', { fromSettings: activeModal === 'settings' });
+      openModal('partner', 'Partner Mode', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-floor-modal':
       openModal('floor', 'Manegg Motion Floor Map', { fromSettings: activeModal === 'settings' });
@@ -678,85 +708,62 @@ document.addEventListener('click', (event) => {
       break;
     }
 
-    // Automatic Multi-Device Partner Pairing & Sync actions
+    // Per-workout Local-Network Partner Discovery & Temporary Group actions
+    case 'start-partner-discovery': {
+      const myNameIn = modalBodyEl.querySelector('#pf-my-name');
+      if (myNameIn && myNameIn.value.trim()) {
+        state.athlete.name = myNameIn.value.trim();
+        saveState(state);
+      }
+      if (!state.partnerSync?.deviceId) {
+        state.partnerSync = { deviceId: generateSyncDeviceId() };
+        saveState(state);
+      }
+      const myLabel =
+        state.athlete.name && state.athlete.name !== 'You' ? state.athlete.name : 'Partner';
+      void partnerGroupEngine.startDiscovery({
+        deviceId: state.partnerSync.deviceId,
+        myName: myLabel,
+      });
+      showToast('📡 Scanning local network for partner…');
+      break;
+    }
+    case 'confirm-join-partner': {
+      const peerId = btn.dataset.peerId;
+      if (peerId) {
+        partnerGroupEngine.confirmJoinCandidate(peerId);
+      }
+      break;
+    }
+    case 'leave-partner-group': {
+      const wasGrouped = partnerGroupEngine.mode === 'grouped' || Boolean(sess.tempGroup);
+      void partnerGroupEngine.leaveGroup({ notifyPeer: wasGrouped });
+      restoreSoloSessionFromGroup(state, sess);
+      saveState(state);
+      renderAll();
+      showToast(wasGrouped ? 'Left partner group · Solo plan restored' : 'Partner search cancelled');
+      break;
+    }
     case 'share-device-invite': {
       const myNameIn = modalBodyEl.querySelector('#pf-my-name');
       if (myNameIn && myNameIn.value.trim()) {
         state.athlete.name = myNameIn.value.trim();
+        saveState(state);
       }
-      if (!state.partnerSync) {
-        state.partnerSync = {
-          enabled: true,
-          roomCode: generateRoomCode(),
-          deviceId: 'd_host',
-          peerName: '',
-          soloDateKey: '',
-          lastPeerSnapshot: null,
-        };
-      }
-      if (!state.partnerSync.roomCode) {
-        state.partnerSync.roomCode = generateRoomCode();
-      }
-      state.partnerSync.enabled = true;
-      state.partnerSync.soloDateKey = '';
-      saveState(state);
-      renderAll({ immediateSync: true });
-
-      const myLabel = state.athlete.name && state.athlete.name !== 'You' ? state.athlete.name : '';
       const invitePayload = {
-        v: 2,
-        roomCode: state.partnerSync.roomCode,
-        hostName: myLabel,
+        v: 3,
         ghCid: state.wearable?.googleHealthClientId || '',
         ghSec: state.wearable?.googleHealthClientSecret || '',
       };
       const url = `${getBaseShareUrl()}#invite=${encodeSharePayload(invitePayload)}`;
       void shareOrCopyUrl({
         url,
-        title: 'Weights — Partner Setup & Auto-Sync Invite',
-        text: `Open once to set up your custom Weights plan & pair automatic shared gym routes:`,
-        copyLabel: 'Partner Invite Link',
+        title: 'Weights — Custom Coach Setup',
+        text: `Open this link to set up your own custom Weights plan${
+          invitePayload.ghCid ? ' & Google Health connection' : ''
+        }:`,
+        copyLabel: 'App Setup Link',
       });
-      break;
-    }
-    case 'copy-room-code': {
-      if (!state.partnerSync.roomCode) {
-        state.partnerSync.roomCode = generateRoomCode();
-      }
-      state.partnerSync.enabled = true;
-      state.partnerSync.soloDateKey = '';
-      saveState(state);
-      renderAll({ immediateSync: true });
-      void copyTextToClipboard(formatRoomCode(state.partnerSync.roomCode), 'Room Code');
-      break;
-    }
-    case 'enable-partner-sync': {
-      if (!state.partnerSync.roomCode) {
-        state.partnerSync.roomCode = generateRoomCode();
-      }
-      state.partnerSync.enabled = true;
-      state.partnerSync.soloDateKey = '';
-      saveState(state);
-      renderAll({ immediateSync: true });
-      showToast('Partner Auto-Sync enabled');
-      break;
-    }
-    case 'toggle-solo-today': {
-      const todayKey = getLocalDateKey();
-      const wasSolo = state.partnerSync.soloDateKey === todayKey;
-      state.partnerSync.soloDateKey = wasSolo ? '' : todayKey;
-      saveState(state);
-      renderAll({ immediateSync: true });
-      showToast(wasSolo ? 'Rejoined Partner Auto-Sync' : 'Training solo today');
-      break;
-    }
-    case 'unpair-partner-sync': {
-      state.partnerSync.enabled = false;
-      state.partnerSync.lastPeerSnapshot = null;
-      partnerSyncEngine.stop();
-      saveState(state);
-      renderAll();
-      showToast('Partner Auto-Sync paused');
       break;
     }
     case 'gh-quick-connect': {
@@ -1026,13 +1033,27 @@ document.addEventListener('click', (event) => {
       if (outcome) {
         if (outcome.coachBanner) showToast(outcome.coachBanner);
         if (!outcome.finishedSession && outcome.restSec > 0) {
-          restTimer.start(outcome.restSec, { mode: 'rest', label: 'Rest' });
+          let restDur = outcome.restSec;
+          let partnerPaceNote = '';
+          const peerSnap = sess.tempGroupPeerSnap;
+          if (
+            partnerGroupEngine.mode === 'grouped' &&
+            peerSnap &&
+            peerSnap.phase !== 'summary' &&
+            Number(peerSnap.stepIdx) > (sess.currentStepIndex || 0) &&
+            restDur >= 85
+          ) {
+            restDur = Math.max(65, restDur - 15);
+            partnerPaceNote = `⚡ −15s rest · ${peerSnap.name || 'Partner'} ready for next station`;
+          }
+          restTimer.start(restDur, { mode: 'rest', label: 'Rest' });
+          if (partnerPaceNote) state.timer.hrReason = partnerPaceNote;
         } else {
           restTimer.stop();
         }
       }
       saveState(state);
-      renderAll();
+      renderAll({ immediateSync: true });
       break;
     }
 
@@ -1054,7 +1075,7 @@ document.addEventListener('click', (event) => {
       restTimer.stop();
       sess.phase = 'active';
       saveState(state);
-      renderAll();
+      renderAll({ immediateSync: true });
       break;
     }
 
@@ -1064,7 +1085,7 @@ document.addEventListener('click', (event) => {
       const msg = rerouteBusyStation(sess, state.athlete, state.floorOverrides);
       if (activeModal === 'options') closeModal();
       saveState(state);
-      renderAll();
+      renderAll({ immediateSync: true });
       showToast(msg);
       break;
     }
@@ -1074,7 +1095,7 @@ document.addEventListener('click', (event) => {
       const msg = applyPainProtection(sess, state.athlete, joint, state.floorOverrides);
       saveState(state);
       closeModal();
-      renderAll();
+      renderAll({ immediateSync: true });
       showToast(msg);
       break;
     }
@@ -1089,7 +1110,7 @@ document.addEventListener('click', (event) => {
       const msg = compressRemainingSession(sess);
       saveState(state);
       closeModal();
-      renderAll();
+      renderAll({ immediateSync: true });
       showToast(msg);
       break;
     }
@@ -1098,15 +1119,19 @@ document.addEventListener('click', (event) => {
       completeCurrentStep(sess, state.athlete);
       if (activeModal === 'options') closeModal();
       saveState(state);
-      renderAll();
+      renderAll({ immediateSync: true });
       showToast('Skipped exercise');
       break;
     }
     case 'finish-and-save-session': {
       restTimer.stop();
       feedback.setWakeLock(false);
+      if (partnerGroupEngine.mode !== 'off') {
+        void partnerGroupEngine.leaveGroup({ notifyPeer: true });
+      }
       finalizeSessionToPlan(state, sess, wearable.getSnapshot());
       const justSaved = state.history[0] || null;
+      // Next workout always starts 100% solo and independent!
       state.activeSession = createDynamicSession(state, { liveWearable: wearable.getSnapshot() });
       saveState(state);
       renderAll();
@@ -1501,26 +1526,6 @@ modalBodyEl.addEventListener('submit', (event) => {
     return;
   }
 
-  if (event.target.id === 'join-room-form') {
-    const rawCode = String(fd.get('roomCode') || '').trim();
-    const norm = normalizeRoomCode(rawCode);
-    if (!norm) {
-      showToast('Enter a valid 6–12 character Room Code');
-      return;
-    }
-    state.partnerSync = {
-      ...(state.partnerSync || {}),
-      enabled: true,
-      roomCode: formatRoomCode(norm),
-      soloDateKey: '',
-      lastPeerSnapshot: null,
-    };
-    saveState(state);
-    renderAll({ immediateSync: true });
-    showToast(`Paired to room ${formatRoomCode(norm)} · Auto-sync active!`);
-    return;
-  }
-
   if (event.target.id === 'partner-name-form') {
     const myName = String(fd.get('myName') || '').trim();
     state.athlete.name = myName || 'You';
@@ -1753,7 +1758,6 @@ WearableManager.consumeOAuthRedirect(
       void syncGoogleHealthNow({ silent: false });
       return;
     }
-    // Auto-sync silently on launch if PKCE refresh token (or valid token) is stored and last sync > 30 min ago
     const hasCreds =
       state.wearable?.googleHealthAuth?.refreshToken ||
       (state.wearable?.googleHealthAuth?.accessToken &&
@@ -1767,9 +1771,23 @@ WearableManager.consumeOAuthRedirect(
     showToast(err?.message || 'Google Health OAuth failed');
   });
 
-// Boot
+// Boot: resume an in-progress temporary group ONLY if the current active workout joined one < 2.5h ago
 applyTheme();
-ensureSession();
+const bootSess = ensureSession();
+if (bootSess?.tempGroup?.groupSecret) {
+  const ageMs = Date.now() - (Number(bootSess.tempGroup.joinedAt) || 0);
+  if (ageMs < 2.5 * 3600 * 1000 && bootSess.phase !== 'summary') {
+    void partnerGroupEngine.joinTemporaryGroup({
+      deviceId: state.partnerSync?.deviceId,
+      myName: state.athlete?.name,
+      groupSecret: bootSess.tempGroup.groupSecret,
+      peerName: bootSess.tempGroup.peerName || 'Partner',
+    });
+  } else {
+    restoreSoloSessionFromGroup(state, bootSess);
+    saveState(state);
+  }
+}
 consumeShareHash();
 renderAll();
 restTimer.init();

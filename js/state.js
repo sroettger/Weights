@@ -4,7 +4,7 @@
 
 import { GYM_MACHINES, getMachineById } from './floor.js';
 import { totalMechanicalKg, estimate1RM, resolveMachineE1rm, snapMachineLoadKg } from './science.js';
-import { generateRoomCode, generateSyncDeviceId } from './sync.js';
+import { generateSyncDeviceId } from './sync.js';
 
 export const STORAGE_KEY = 'weights_ai_coach_v11';
 const LEGACY_KEYS = [
@@ -242,12 +242,7 @@ export function createDefaultState(now = Date.now()) {
       lifts: {},
     },
     partnerSync: {
-      enabled: false,
-      roomCode: generateRoomCode(),
       deviceId: generateSyncDeviceId(),
-      peerName: '',
-      soloDateKey: '',
-      lastPeerSnapshot: null,
     },
     wearable: {
       deviceType: 'fitbit_air',
@@ -329,9 +324,6 @@ export function loadState() {
               lifts: upgradeLiftsMap(legacy.partner?.lifts, {}),
             },
             partnerSync: {
-              ...defaults.partnerSync,
-              ...(legacy.partnerSync || {}),
-              roomCode: legacy.partnerSync?.roomCode || defaults.partnerSync.roomCode,
               deviceId: legacy.partnerSync?.deviceId || defaults.partnerSync.deviceId,
             },
             wearable: { ...defaults.wearable, ...(legacy.wearable || {}) },
@@ -366,9 +358,6 @@ export function loadState() {
         lifts: upgradeLiftsMap(parsed.partner?.lifts, {}),
       },
       partnerSync: {
-        ...defaults.partnerSync,
-        ...(parsed.partnerSync || {}),
-        roomCode: parsed.partnerSync?.roomCode || defaults.partnerSync.roomCode,
         deviceId: parsed.partnerSync?.deviceId || defaults.partnerSync.deviceId,
       },
       wearable: { ...defaults.wearable, ...(parsed.wearable || {}) },

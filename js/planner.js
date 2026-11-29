@@ -1790,89 +1790,149 @@ function cloneStepsClean(steps) {
       sets: Array.isArray(st.sets) ? st.sets.map((s) => ({ ...s })) : undefined,
     };
     delete copy.partner;
+    delete copy.sharedMachine;
     return copy;
   });
 }
 
-export function getLocalDateKey(now = Date.now()) {
-  const d = new Date(now);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+function recomputeEstimatedMinutes(session) {
+  const estSec = (session.steps || []).reduce((sum, st) => {
+    if (st.type === 'warmup' || st.type === 'cardio') return sum + (st.durationSec || 0);
+    return sum + estimateSetsDurationSec(st.sets || []);
+  }, 0);
+  session.estimatedMin = Math.max(12, Math.round(estSec / 60));
 }
 
-export function isPeerSnapshotActiveToday(peerSnap, state, now = Date.now()) {
-  const ps = state?.partnerSync;
-  if (!ps?.enabled || !ps?.roomCode || !peerSnap) return false;
-  const todayKey = getLocalDateKey(now);
-  if (ps.soloDateKey === todayKey) return false;
+/**
+ * True when two athletes can effortlessly alternate sets on the same physical station:
+ * - Selectorized pin-stack machines (moving a Matrix pin + 2.3 kg dial takes ~3 seconds while resting)
+ * - Bodyweight floor mat stations
+ * - Plate-loaded machines ONLY if per-side plate weight is within <= 5 kg/side (one small plate);
+ *   never share plate-loaded machines when stripping/loading heavy 20 kg plates every set!
+ * - Cardio machines can never be shared simultaneously.
+ */
+export function isEasyToShareMachine(machine, myWeightKg = 0, peerWeightKg = 0) {
+  if (!machine || machine.loadType === 'cardio') return false;
   if (
-    state?.activeSession?.phase === 'briefing' &&
-    state?.athlete?.lastWorkoutAt &&
-    getLocalDateKey(state.athlete.lastWorkoutAt) === todayKey
+    machine.loadType === 'stack' ||
+    machine.loadType === 'selectorized' ||
+    machine.loadType === 'bodyweight'
   ) {
-    return false;
+    return true;
   }
-  if (peerSnap.solo || peerSnap.phase === 'summary') return false;
-  if (peerSnap.dateKey !== todayKey) return false;
-  const ageMs = Math.abs(now - (Number(peerSnap.ts) || 0));
-  if (ageMs > 3.5 * 3600 * 1000) return false;
-  return Array.isArray(peerSnap.steps) && peerSnap.steps.length > 0;
+  if (machine.loadType === 'plate_per_side' || machine.loadType === 'plate_loaded') {
+    return Math.abs((Number(myWeightKg) || 0) - (Number(peerWeightKg) || 0)) <= 5;
+  }
+  return false;
 }
 
-export function buildLocalSyncSnapshot(state, session, now = Date.now()) {
+function computeBasePlanSummary(baseSteps) {
+  const warm = (baseSteps || []).find((s) => s.type === 'warmup');
+  const card = (baseSteps || []).find((s) => s.type === 'cardio');
+  const liftCount = (baseSteps || []).filter((s) => s.type === 'lift').length;
+  return {
+    warmupSec: warm ? warm.durationSec || 300 : 0,
+    cardioSec: card ? card.durationSec || 0 : 0,
+    liftCount,
+  };
+}
+
+export function buildTemporaryGroupSnapshot(state, session, now = Date.now()) {
   if (!session?.steps?.length || !state?.partnerSync?.deviceId) return null;
-  const todayKey = getLocalDateKey(now);
+  if (!Array.isArray(session.personalBaseSteps) || !session.personalBaseSteps.length) {
+    session.personalBaseSteps = cloneStepsClean(session.steps);
+  }
   const rawName = String(state.athlete?.name || '').trim();
   const name = rawName && rawName !== 'You' ? rawName : 'Partner';
-  const finishedToday =
-    session.phase === 'briefing' &&
-    Boolean(state.athlete?.lastWorkoutAt) &&
-    getLocalDateKey(state.athlete.lastWorkoutAt) === todayKey;
+  const unit = state.settings?.unit || 'kg';
 
   return {
-    v: 2,
+    v: 3,
     sid: state.partnerSync.deviceId,
     ts: now,
-    dateKey: todayKey,
     name,
-    solo: state.partnerSync.soloDateKey === todayKey,
-    sessionId: session.id,
+    phase: session.phase || 'briefing',
     createdAt: session.createdAt || now,
     startedAt: session.startedAt || 0,
-    phase: finishedToday ? 'summary' : session.phase || 'briefing',
     stepIdx: session.currentStepIndex || 0,
+    estimatedMin: session.estimatedMin || 45,
     splitName: session.splitName || 'Workout',
+    baseSummary: computeBasePlanSummary(session.personalBaseSteps),
     steps: session.steps.map((st) => {
-      let rx = '';
-      let pr = '';
-      if (st.type === 'warmup') {
-        rx = `${Math.round((st.durationSec || 300) / 60)}m warm-up`;
-        pr = st.done ? '✓ Done' : rx;
-      } else if (st.type === 'cardio') {
-        rx = `${Math.round((st.durationSec || 600) / 60)}m cardio`;
-        pr = st.done ? '✓ Done' : rx;
-      } else {
-        const work = (st.sets || []).filter((s) => s.kind === 'work');
-        const doneWork = work.filter((s) => s.done).length;
-        const fw = work[0] || {};
-        rx = `${work.length}×${formatRepRange(fw.repMin, fw.repMax, fw.targetReps)}`;
-        pr = st.done
-          ? '✓ Done'
-          : doneWork > 0
-          ? `Set ${Math.min(work.length, doneWork + 1)}/${work.length}`
-          : `${work.length} sets`;
+      const m = getMachineById(st.stationId);
+      if (st.type === 'warmup' || st.type === 'cardio') {
+        const mins = Math.round((st.durationSec || 300) / 60);
+        const rx = `${mins}m ${st.type === 'warmup' ? 'warm-up' : 'cardio'}`;
+        return {
+          t: st.type,
+          id: st.stationId,
+          mov: m?.movement || '',
+          dur: st.durationSec || 0,
+          ws: 0,
+          doneWs: 0,
+          wKg: 0,
+          restSec: 0,
+          loadStr: '',
+          rx,
+          pr: st.done ? '✓ Done' : rx,
+          shared: false,
+          done: st.done ? 1 : 0,
+        };
       }
+      const work = (st.sets || []).filter((s) => s.kind === 'work');
+      const doneWork = work.filter((s) => s.done).length;
+      const fw = work[0] || {};
+      const loadStr =
+        m?.loadType === 'bodyweight' ? 'BW' : formatLoad(m, fw.weightKg || 0, unit).primary;
+      const rx = `${work.length}×${formatRepRange(fw.repMin, fw.repMax, fw.targetReps)} @ ${loadStr}`;
+      const pr = st.done
+        ? '✓ Done'
+        : doneWork > 0
+        ? `Set ${Math.min(work.length, doneWork + 1)}/${work.length}`
+        : `Set 1/${work.length}`;
       return {
-        t: st.type,
+        t: 'lift',
         id: st.stationId,
+        mov: m?.movement || '',
+        dur: estimateSetsDurationSec(st.sets || []),
+        ws: work.length,
+        doneWs: doneWork,
+        wKg: fw.weightKg || 0,
+        restSec: fw.restSec || 90,
+        loadStr,
         rx,
         pr,
+        shared: Boolean(st.sharedMachine),
         done: st.done ? 1 : 0,
       };
     }),
   };
+}
+
+export function restoreSoloSessionFromGroup(state, session) {
+  if (!session) return false;
+  const hadGroup =
+    Boolean(session.tempGroup) ||
+    Boolean(session.livePartnerName) ||
+    (session.steps || []).some((s) => s.partner || s.sharedMachine);
+
+  delete session.tempGroup;
+  delete session.tempGroupPeerSnap;
+  session.alignedToSig = '';
+  session.pacedSig = '';
+  session.livePartnerName = '';
+
+  if (session.phase === 'briefing' && Array.isArray(session.personalBaseSteps) && session.personalBaseSteps.length) {
+    session.steps = cloneStepsClean(session.personalBaseSteps);
+    recomputeWalkDistances(session, state.floorOverrides || {});
+    recomputeEstimatedMinutes(session);
+  } else {
+    for (const st of session.steps || []) {
+      delete st.partner;
+      delete st.sharedMachine;
+    }
+  }
+  return hadGroup;
 }
 
 function pickNeighborCardioMachine(avoidId, floorOverrides = {}) {
@@ -1915,171 +1975,424 @@ function generatePermutations(arr) {
   return out;
 }
 
+function adjustSoloStepsToSharedBlockBudget(
+  baseSteps,
+  state,
+  session,
+  { targetWarmupSec, targetLiftCount, targetCardioSec },
+  now
+) {
+  const cloned = cloneStepsClean(baseSteps);
+  const warmups = cloned.filter((s) => s.type === 'warmup');
+  const lifts = cloned.filter((s) => s.type === 'lift');
+  const cardios = cloned.filter((s) => s.type === 'cardio');
+
+  if (warmups[0] && targetWarmupSec >= 180) {
+    warmups[0].durationSec = targetWarmupSec;
+  }
+
+  // Trim tail accessory lift if over targetLiftCount, or add 1 split-native lift if 2+ lifts shorter
+  while (lifts.length > targetLiftCount && lifts.length > 2) {
+    lifts.pop();
+  }
+  if (lifts.length < targetLiftCount) {
+    const split = SPLIT_TEMPLATES[session.splitId] || SPLIT_TEMPLATES.upper_push_pull;
+    const usedIds = new Set(lifts.map((s) => s.stationId));
+    for (const candId of split.candidates || []) {
+      if (lifts.length >= targetLiftCount) break;
+      if (usedIds.has(candId)) continue;
+      const m = getMachineById(candId);
+      if (!m || m.loadType === 'cardio' || isJointFlagActive(state.athlete, m, now)) continue;
+      usedIds.add(m.id);
+      const rx = prescribeStation(m, state.athlete, session.readiness, { now });
+      rx.sets = Math.min(rx.sets, 3);
+      lifts.push({
+        id: `step_lift_grp_${m.id}`,
+        type: 'lift',
+        stationId: m.id,
+        zoneCode: getZoneInfo(m.zone).code,
+        walkMeters: 0,
+        setup: m.setup,
+        cue: state.athlete.formNotes?.[m.id]?.pinnedCue || m.cue,
+        pct1RM: rx.pct1RM,
+        seedE1rm: rx.e1rm,
+        isDiscounted: Boolean(rx.isDiscounted),
+        sets: buildLiftSets(m, rx),
+        liveNote: '',
+        done: false,
+      });
+    }
+  }
+
+  if (targetCardioSec <= 0) {
+    cardios.length = 0;
+  } else if (cardios[0]) {
+    cardios[0].durationSec = targetCardioSec;
+  } else {
+    const hb = getHrBand(state.athlete, 0.6, 0.7);
+    const cm = getMachineById('c_treadmill');
+    cardios.push({
+      id: 'step_cardio_grp',
+      type: 'cardio',
+      protocol: 'zone2',
+      heroLabel: `Steady Zone 2 · ${hb.min}–${hb.max} bpm`,
+      stationId: cm.id,
+      zoneCode: getZoneInfo(cm.zone).code,
+      walkMeters: 0,
+      durationSec: targetCardioSec,
+      hrBand: hb,
+      setup: cm.setup,
+      cue: `Easy cooldown alongside partner (${hb.min}–${hb.max} bpm)`,
+      done: false,
+    });
+  }
+
+  return [...warmups, ...lifts, ...cardios];
+}
+
+function rebuildStepForMachine(oldStep, newM, state, session, now) {
+  const rx = prescribeStation(
+    newM,
+    { ...state.athlete, targetMinutes: session.durationTargetMin },
+    session.readiness,
+    { now }
+  );
+  const oldWorkLen = (oldStep.sets || []).filter((s) => s.kind === 'work').length;
+  if (oldWorkLen >= 2) rx.sets = oldWorkLen;
+  return {
+    ...oldStep,
+    stationId: newM.id,
+    zoneCode: getZoneInfo(newM.zone).code,
+    setup: newM.setup,
+    cue: state.athlete.formNotes?.[newM.id]?.pinnedCue || newM.cue,
+    pct1RM: rx.pct1RM,
+    seedE1rm: rx.e1rm,
+    isDiscounted: Boolean(rx.isDiscounted),
+    sets: buildLiftSets(newM, rx),
+  };
+}
+
 /**
- * Reconcile this user's OWN planned workout with their partner's live session snapshot.
- * - Each phone plans 100% from its owner's goals, split rotation, readiness, and lift history.
- * - Deterministically selects one phone as Route Anchor and co-routes the Follower's own
- *   stations side-by-side (`2–7m` apart, zero machine collisions) in 1 round with zero loops.
+ * Slightly adapt both athletes' individual plans so they work seamlessly together in a temporary group:
+ * 1. Similar total workout time & matched warm-up / lift count / cardio duration.
+ * 2. Share one machine when easy to change weights (selectorized pin-stack / bodyweight / <=5kg plate diff),
+ *    or place on nearby machines (`2–6m` apart) when exercises or heavy plate loads differ.
+ * 3. Adjust per-station sets/rest timeouts slightly (`±15s`) so both partners finish each block together.
  */
-export function reconcileSessionWithPartner(state, session, peerSnap, now = Date.now()) {
-  if (!session?.steps?.length) {
+export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Date.now()) {
+  if (!session?.steps?.length || !peerSnap || !Array.isArray(peerSnap.steps) || !peerSnap.steps.length) {
     return { changed: false, routeChanged: false, active: false };
   }
+
   const floorOverrides = state.floorOverrides || {};
-
-  if (!isPeerSnapshotActiveToday(peerSnap, state, now)) {
-    const hadPartner = session.steps.some((s) => s.partner) || Boolean(session.alignedToSig);
-    if (!hadPartner) {
-      return { changed: false, routeChanged: false, active: false };
-    }
-    if (session.phase === 'briefing' && Array.isArray(session.personalBaseSteps) && session.personalBaseSteps.length) {
-      session.steps = cloneStepsClean(session.personalBaseSteps);
-      recomputeWalkDistances(session, floorOverrides);
-    } else {
-      for (const st of session.steps) delete st.partner;
-    }
-    session.alignedToSig = '';
-    session.livePartnerName = '';
-    return { changed: true, routeChanged: true, active: false };
-  }
-
-  const peerName = String(peerSnap.name || state.partnerSync?.peerName || 'Partner').trim() || 'Partner';
-  if (state.partnerSync) {
-    state.partnerSync.peerName = peerName;
-  }
+  const peerName = String(peerSnap.name || 'Partner').trim() || 'Partner';
+  session.tempGroupPeerSnap = peerSnap;
 
   if (!Array.isArray(session.personalBaseSteps) || !session.personalBaseSteps.length) {
     session.personalBaseSteps = cloneStepsClean(session.steps);
   }
 
-  // Deterministic Anchor vs Follower election
+  // Deterministic Anchor vs Follower inside temporary group
   let isAnchor = true;
   if (session.phase !== 'briefing' && peerSnap.phase === 'briefing') {
     isAnchor = true;
   } else if (session.phase === 'briefing' && peerSnap.phase !== 'briefing') {
     isAnchor = false;
   } else if (session.phase === 'briefing' && peerSnap.phase === 'briefing') {
-    const myC = Number(session.createdAt) || 0;
-    const peerC = Number(peerSnap.createdAt) || 0;
-    if (Math.abs(myC - peerC) > 50) {
-      isAnchor = myC < peerC;
-    } else {
-      isAnchor = String(state.partnerSync?.deviceId || '') < String(peerSnap.sid || '');
-    }
-  } else {
-    isAnchor = true;
+    isAnchor = String(state.partnerSync?.deviceId || '') < String(peerSnap.sid || '');
   }
+
+  // Compute shared block budget deterministically & symmetrically from both athletes' solo base summaries
+  const myBase = computeBasePlanSummary(session.personalBaseSteps);
+  const peerBase = peerSnap.baseSummary || {
+    warmupSec: peerSnap.steps.find((s) => s.t === 'warmup')?.dur || 300,
+    cardioSec: peerSnap.steps.find((s) => s.t === 'cardio')?.dur || 0,
+    liftCount: peerSnap.steps.filter((s) => s.t === 'lift').length || 4,
+  };
+
+  const targetWarmupSec =
+    myBase.warmupSec && peerBase.warmupSec
+      ? Math.round((myBase.warmupSec + peerBase.warmupSec) / 120) * 60
+      : Math.max(myBase.warmupSec || 0, peerBase.warmupSec || 0) || 300;
+  const liftDiff = Math.abs(myBase.liftCount - peerBase.liftCount);
+  const targetLiftCount = Math.max(
+    2,
+    Math.min(
+      5,
+      liftDiff === 1
+        ? Math.min(myBase.liftCount, peerBase.liftCount)
+        : Math.round((myBase.liftCount + peerBase.liftCount) / 2)
+    )
+  );
+  const maxCardioSec = Math.max(myBase.cardioSec || 0, peerBase.cardioSec || 0);
+  const minCardioSec = Math.min(myBase.cardioSec || 0, peerBase.cardioSec || 0);
+  const targetCardioSec =
+    minCardioSec > 0
+      ? Math.round((myBase.cardioSec + peerBase.cardioSec) / 120) * 60
+      : maxCardioSec >= 480
+      ? 360
+      : 0;
 
   let routeChanged = false;
-  const peerRouteSig = `${peerSnap.sid}|${peerSnap.steps.map((s) => `${s.t}:${s.id}`).join(',')}`;
+  const budgetSig = `${targetWarmupSec}|${targetLiftCount}|${targetCardioSec}`;
+  const peerRouteSig = `${budgetSig}|${peerSnap.sid}|${peerSnap.steps.map((s) => `${s.t}:${s.id}:${s.ws || 0}`).join(',')}`;
 
-  if (!isAnchor && session.phase === 'briefing' && session.alignedToSig !== peerRouteSig) {
-    const base = cloneStepsClean(session.personalBaseSteps);
-    const warmups = base.filter((s) => s.t === 'warmup' || s.type === 'warmup');
-    const lifts = base.filter((s) => s.type === 'lift');
-    const cardios = base.filter((s) => s.type === 'cardio');
+  if (session.phase === 'briefing') {
+    if (isAnchor && session.alignedToSig !== budgetSig) {
+      session.steps = adjustSoloStepsToSharedBlockBudget(
+        session.personalBaseSteps,
+        state,
+        session,
+        { targetWarmupSec, targetLiftCount, targetCardioSec },
+        now
+      );
+      recomputeWalkDistances(session, floorOverrides);
+      session.alignedToSig = budgetSig;
+      routeChanged = true;
+    } else if (!isAnchor && session.alignedToSig !== peerRouteSig) {
+      const budgeted = adjustSoloStepsToSharedBlockBudget(
+        session.personalBaseSteps,
+        state,
+        session,
+        { targetWarmupSec, targetLiftCount, targetCardioSec },
+        now
+      );
+      const warmups = budgeted.filter((s) => s.type === 'warmup');
+      let lifts = budgeted.filter((s) => s.type === 'lift');
+      const cardios = budgeted.filter((s) => s.type === 'cardio');
 
-    // 1. Co-locate warm-up on neighboring cardio unit without collision
-    const peerWarmup = peerSnap.steps.find((s) => s.t === 'warmup');
-    if (warmups[0] && peerWarmup && warmups[0].stationId === peerWarmup.id) {
-      const altW = pickNeighborCardioMachine(peerWarmup.id, floorOverrides);
-      if (altW) {
-        warmups[0].stationId = altW.id;
-        warmups[0].zoneCode = getZoneInfo(altW.zone).code;
-        warmups[0].setup = altW.setup;
-      }
-    }
-
-    // 2. Optimal permutation of THIS athlete's own chosen lifts along partner's floor trajectory
-    const peerLifts = peerSnap.steps.filter((s) => s.t === 'lift');
-    let bestLifts = lifts;
-    if (lifts.length >= 1 && lifts.length <= 6 && peerLifts.length >= 1) {
-      const perms = generatePermutations(lifts);
-      const hasCompound = lifts.some((st) => getMachineById(st.stationId)?.compound);
-      let bestCost = Infinity;
-
-      for (const perm of perms) {
-        let cost = 0;
-        for (let j = 0; j < perm.length; j += 1) {
-          const myM = getMachineById(perm[j].stationId);
-          const pStep = peerLifts[Math.min(j, peerLifts.length - 1)];
-          const peerM = pStep ? getMachineById(pStep.id) : null;
-          if (myM && peerM) {
-            cost += distanceMeters(myM, peerM, floorOverrides) * 2.2;
-            if (myM.zone === peerM.zone) cost -= 6;
-            if (j < peerLifts.length && myM.id === peerM.id) cost += 5000;
-          }
-          if (j === 0 && hasCompound && myM && !myM.compound) {
-            cost += 8;
-          }
-          if (j > 0) {
-            const prevM = getMachineById(perm[j - 1].stationId);
-            if (prevM && myM) cost += distanceMeters(prevM, myM, floorOverrides) * 0.35;
-          }
-        }
-        if (cost < bestCost) {
-          bestCost = cost;
-          bestLifts = perm;
+      // 1. Neighboring warm-up cardio unit (never share 1 cardio machine simultaneously)
+      const peerWarmup = peerSnap.steps.find((s) => s.t === 'warmup');
+      if (warmups[0] && peerWarmup && warmups[0].stationId === peerWarmup.id) {
+        const altW = pickNeighborCardioMachine(peerWarmup.id, floorOverrides);
+        if (altW) {
+          warmups[0].stationId = altW.id;
+          warmups[0].zoneCode = getZoneInfo(altW.zone).code;
+          warmups[0].setup = altW.setup;
         }
       }
 
-      // Resolve any remaining direct machine collision (e.g. single-lift edge case) using athlete's own prescription
-      const usedIds = new Set(bestLifts.map((s) => s.stationId));
-      for (let j = 0; j < Math.min(bestLifts.length, peerLifts.length); j += 1) {
-        if (bestLifts[j].stationId === peerLifts[j].id) {
-          const curM = getMachineById(bestLifts[j].stationId);
-          const subM = findBestSubstitute(curM, {
-            excludeIds: [peerLifts[j].id, ...usedIds],
-            fromMachine: curM,
-            floorOverrides,
-          });
-          if (subM && !isJointFlagActive(state.athlete, subM, now)) {
-            usedIds.add(subM.id);
-            const rx = prescribeStation(
-              subM,
-              { ...state.athlete, targetMinutes: session.durationTargetMin },
-              session.readiness,
-              { now }
-            );
-            bestLifts[j] = {
-              ...bestLifts[j],
-              stationId: subM.id,
-              zoneCode: getZoneInfo(subM.zone).code,
-              setup: subM.setup,
-              cue: state.athlete.formNotes?.[subM.id]?.pinnedCue || subM.cue,
-              pct1RM: rx.pct1RM,
-              seedE1rm: rx.e1rm,
-              isDiscounted: Boolean(rx.isDiscounted),
-              sets: buildLiftSets(subM, rx),
-            };
+      // 2. Slight lift adaptation: share pin-stack machine if same movement, or swap out unshareable plate-loaded collision
+      const peerLifts = peerSnap.steps.filter((s) => s.t === 'lift');
+      const usedMyIds = new Set(lifts.map((s) => s.stationId));
+
+      lifts = lifts.map((st) => {
+        const curM = getMachineById(st.stationId);
+        const myW = st.sets?.find((x) => x.kind === 'work')?.weightKg || 0;
+        if (!curM) return st;
+
+        // If partner has an easy-to-share selectorized/bodyweight machine for the EXACT same movement pattern
+        // while ours is plate-loaded or >6m away, share that pin-stack station so they can alternate sets!
+        const shareablePeerMatch = peerLifts.find((ps) => {
+          const pm = getMachineById(ps.id);
+          return (
+            pm &&
+            pm.id !== curM.id &&
+            !usedMyIds.has(pm.id) &&
+            pm.movement === curM.movement &&
+            !isJointFlagActive(state.athlete, pm, now) &&
+            isEasyToShareMachine(pm, myW, ps.wKg) &&
+            (curM.loadType === 'plate_per_side' ||
+              curM.loadType === 'plate_loaded' ||
+              distanceMeters(curM, pm, floorOverrides) > 6)
+          );
+        });
+
+        if (shareablePeerMatch) {
+          const targetM = getMachineById(shareablePeerMatch.id);
+          usedMyIds.delete(curM.id);
+          usedMyIds.add(targetM.id);
+          return rebuildStepForMachine(st, targetM, state, session, now);
+        }
+        return st;
+      });
+
+      // 3. Optimal permutation: reward easy machine sharing (-14) & close proximity; penalize heavy plate-loaded collisions (+5000)
+      if (lifts.length >= 1 && lifts.length <= 6 && peerLifts.length >= 1) {
+        const perms = generatePermutations(lifts);
+        const hasCompound = lifts.some((st) => getMachineById(st.stationId)?.compound);
+        let bestPerm = lifts;
+        let bestCost = Infinity;
+
+        for (const perm of perms) {
+          let cost = 0;
+          for (let j = 0; j < perm.length; j += 1) {
+            const myM = getMachineById(perm[j].stationId);
+            const myW = perm[j].sets?.find((x) => x.kind === 'work')?.weightKg || 0;
+            const pStep = peerLifts[Math.min(j, peerLifts.length - 1)];
+            const peerM = pStep ? getMachineById(pStep.id) : null;
+
+            if (myM && peerM) {
+              if (j < peerLifts.length && myM.id === peerM.id) {
+                if (isEasyToShareMachine(myM, myW, pStep.wKg)) {
+                  cost -= 14; // Share pin-stack / bodyweight station & alternate sets!
+                } else {
+                  cost += 5000; // Avoid sharing heavy plate-loaded station with different plate loads!
+                }
+              } else {
+                cost += distanceMeters(myM, peerM, floorOverrides) * 2.2;
+                if (myM.zone === peerM.zone) cost -= 6;
+              }
+            }
+            if (j === 0 && hasCompound && myM && !myM.compound) cost += 7;
+            if (j > 0) {
+              const prevM = getMachineById(perm[j - 1].stationId);
+              if (prevM && myM) cost += distanceMeters(prevM, myM, floorOverrides) * 0.35;
+            }
+          }
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestPerm = perm;
+          }
+        }
+        lifts = bestPerm;
+
+        // Resolve unshareable collisions & swap cross-wing (>16m) stations to closer equivalent machines
+        const curUsed = new Set(lifts.map((s) => s.stationId));
+        for (let j = 0; j < Math.min(lifts.length, peerLifts.length); j += 1) {
+          const myM = getMachineById(lifts[j].stationId);
+          const peerM = getMachineById(peerLifts[j].id);
+          const myW = lifts[j].sets?.find((x) => x.kind === 'work')?.weightKg || 0;
+          if (!myM || !peerM) continue;
+
+          if (
+            lifts[j].stationId === peerLifts[j].id &&
+            !isEasyToShareMachine(myM, myW, peerLifts[j].wKg)
+          ) {
+            const subM = findBestSubstitute(myM, {
+              excludeIds: [peerLifts[j].id, ...curUsed],
+              fromMachine: peerM,
+              floorOverrides,
+            });
+            if (subM && !isJointFlagActive(state.athlete, subM, now)) {
+              curUsed.delete(myM.id);
+              curUsed.add(subM.id);
+              lifts[j] = rebuildStepForMachine(lifts[j], subM, state, session, now);
+            }
+          } else if (lifts[j].stationId !== peerLifts[j].id) {
+            const curDist = distanceMeters(myM, peerM, floorOverrides);
+            if (curDist > 16) {
+              const excludeUnshareable = isEasyToShareMachine(peerM, myW, peerLifts[j].wKg)
+                ? [...curUsed]
+                : [peerM.id, ...curUsed];
+              const subM = findBestSubstitute(myM, {
+                excludeIds: excludeUnshareable,
+                fromMachine: peerM,
+                floorOverrides,
+              });
+              if (
+                subM &&
+                !isJointFlagActive(state.athlete, subM, now) &&
+                distanceMeters(subM, peerM, floorOverrides) + 6 < curDist
+              ) {
+                curUsed.delete(myM.id);
+                curUsed.add(subM.id);
+                lifts[j] = rebuildStepForMachine(lifts[j], subM, state, session, now);
+              }
+            }
           }
         }
       }
-    }
 
-    // 3. Co-locate cardio finisher on neighboring unit while preserving THIS athlete's protocol & HR band
-    const peerCardio = peerSnap.steps.find((s) => s.t === 'cardio');
-    if (cardios[0] && peerCardio && cardios[0].stationId === peerCardio.id) {
-      const altC = pickNeighborCardioMachine(peerCardio.id, floorOverrides);
-      if (altC) {
-        cardios[0].stationId = altC.id;
-        cardios[0].zoneCode = getZoneInfo(altC.zone).code;
-        cardios[0].setup = altC.setup;
+      // 4. Neighboring cardio finisher unit
+      const peerCardio = peerSnap.steps.find((s) => s.t === 'cardio');
+      if (cardios[0] && peerCardio && cardios[0].stationId === peerCardio.id) {
+        const altC = pickNeighborCardioMachine(peerCardio.id, floorOverrides);
+        if (altC) {
+          cardios[0].stationId = altC.id;
+          cardios[0].zoneCode = getZoneInfo(altC.zone).code;
+          cardios[0].setup = altC.setup;
+        }
       }
+
+      // 5. Single-pass per-slot set & rest timeout alignment on Follower so blocks finish together
+      const assembled = [...warmups, ...lifts, ...cardios];
+      assembled.forEach((st, idx) => {
+        if (st.type !== 'lift') return;
+        const peerStep = peerSnap.steps[idx];
+        if (!peerStep || peerStep.t !== 'lift') return;
+        const myM = getMachineById(st.stationId);
+        let workSets = st.sets.filter((s) => s.kind === 'work');
+        const myW = workSets[0]?.weightKg || 0;
+        const shared = st.stationId === peerStep.id && isEasyToShareMachine(myM, myW, peerStep.wKg);
+        const peerDur = Number(peerStep.dur) || peerStep.ws * (35 + (peerStep.restSec || 90));
+
+        // If 30m plan trimmed Follower to 2 sets while partner is doing 3 sets (~2m longer), restore 3rd set
+        if (
+          !session.isDeload &&
+          workSets.length === 2 &&
+          (peerStep.ws || 0) >= 3 &&
+          peerDur - estimateSetsDurationSec(st.sets) >= 95
+        ) {
+          const tpl = workSets[workSets.length - 1];
+          st.sets.push({ ...tpl, setIndex: st.sets.length + 1 });
+          workSets = st.sets.filter((s) => s.kind === 'work');
+        }
+
+        if (shared) {
+          for (const s of st.sets) {
+            if (s.kind === 'work' && s.restSec < 75) s.restSec = 75;
+          }
+          if (!st.liveNote) {
+            st.liveNote = `🔄 Share machine with ${peerName} · Alternate sets while resting`;
+          }
+        } else {
+          const myDur = estimateSetsDurationSec(st.sets);
+          const gap = peerDur - myDur;
+          if (Math.abs(gap) >= 70 && workSets.length > 0) {
+            const perSetDelta = gap > 0 ? 15 : -15;
+            const minRest = myM?.compound ? 75 : 60;
+            for (const s of st.sets) {
+              if (s.kind === 'work') {
+                s.restSec = Math.max(minRest, Math.min(165, (s.restSec || 90) + perSetDelta));
+              }
+            }
+          }
+        }
+      });
+
+      session.steps = assembled;
+      recomputeWalkDistances(session, floorOverrides);
+      session.alignedToSig = peerRouteSig;
+      routeChanged = true;
     }
 
-    session.steps = [...warmups, ...bestLifts, ...cardios];
-    recomputeWalkDistances(session, floorOverrides);
-    session.alignedToSig = peerRouteSig;
-    routeChanged = true;
+    // Ensure shared stations on Anchor also enforce >=75s alternating-set rest & helpful cue (single-pass per peer station list)
+    const sharedSig = peerSnap.steps.map((s) => s.id).join(',');
+    if (session.pacedSig !== sharedSig) {
+      session.steps.forEach((st, idx) => {
+        if (st.type !== 'lift') return;
+        const peerStep = peerSnap.steps[idx];
+        const myM = getMachineById(st.stationId);
+        const myW = st.sets?.find((x) => x.kind === 'work')?.weightKg || 0;
+        const shared = Boolean(
+          peerStep &&
+            peerStep.t === 'lift' &&
+            st.stationId === peerStep.id &&
+            isEasyToShareMachine(myM, myW, peerStep.wKg)
+        );
+        st.sharedMachine = shared;
+        if (shared) {
+          for (const s of st.sets) {
+            if (s.kind === 'work' && s.restSec < 75) s.restSec = 75;
+          }
+          if (!st.liveNote) {
+            st.liveNote = `🔄 Share machine with ${peerName} · Alternate sets while resting`;
+          }
+        }
+      });
+      session.pacedSig = sharedSig;
+    }
   }
 
-  // Attach live partner strip info to every step (for both Anchor & Follower)
-  let metaChanged = routeChanged;
+  recomputeEstimatedMinutes(session);
+
+  // Attach live partner status & shared-machine badges on every step
   const prevPartnerJson = JSON.stringify(session.steps.map((s) => s.partner || null));
 
   session.steps.forEach((st, idx) => {
     const myM = getMachineById(st.stationId);
+    const myW = st.type === 'lift' ? st.sets?.find((x) => x.kind === 'work')?.weightKg || 0 : 0;
     const isCurrentActive =
       session.phase !== 'briefing' &&
       peerSnap.phase !== 'briefing' &&
@@ -2091,7 +2404,14 @@ export function reconcileSessionWithPartner(state, session, peerSnap, now = Date
 
     if (!targetPeerStep) return;
     const peerM = getMachineById(targetPeerStep.id) || GYM_MACHINES[0];
-    const dist = myM && peerM ? distanceMeters(myM, peerM, floorOverrides) : 0;
+    const shared =
+      st.type === 'lift' &&
+      targetPeerStep.t === 'lift' &&
+      myM?.id === peerM.id &&
+      isEasyToShareMachine(myM, myW, targetPeerStep.wKg);
+    st.sharedMachine = shared;
+
+    const dist = shared ? 0 : myM && peerM ? distanceMeters(myM, peerM, floorOverrides) : 0;
 
     let prescription = targetPeerStep.rx || '';
     if (isCurrentActive) {
@@ -2104,18 +2424,60 @@ export function reconcileSessionWithPartner(state, session, peerSnap, now = Date
     st.partner = {
       name: peerName,
       stationId: peerM.id,
-      stationName: peerM.shortName || peerM.name,
+      stationName: shared ? `Share ${peerM.shortName || peerM.name}` : peerM.shortName || peerM.name,
       distanceM: dist,
+      shared,
+      loadStr: targetPeerStep.loadStr || '',
       prescription,
     };
   });
 
-  if (JSON.stringify(session.steps.map((s) => s.partner || null)) !== prevPartnerJson) {
-    metaChanged = true;
-  }
+  const metaChanged =
+    routeChanged || JSON.stringify(session.steps.map((s) => s.partner || null)) !== prevPartnerJson;
   session.livePartnerName = peerName;
 
   return { changed: metaChanged, routeChanged, active: true, peerName, isAnchor };
+}
+
+/**
+ * Evaluate live rest-timer adjustments so partners stay synchronized without awkward waiting:
+ * - Extends rest (+20s) on a shared pin-stack machine if your partner is still actively mid-set.
+ * - Extends transition rest (+25s) before walking to the next station if your partner is still finishing
+ *   their last set on the current station.
+ */
+export function evaluatePartnerRestAdjustment(session, peerSnap, timerSnap) {
+  if (!session || session.phase !== 'resting' || !timerSnap?.running || !peerSnap) return null;
+  if (!Array.isArray(peerSnap.steps) || peerSnap.phase === 'summary' || peerSnap.phase === 'briefing') {
+    return null;
+  }
+  const peerName = peerSnap.name || 'Partner';
+  const myIdx = session.currentStepIndex || 0;
+  const peerIdx = Number(peerSnap.stepIdx) || 0;
+  const curStep = getActiveStep(session);
+  const peerCurStep = peerSnap.steps[Math.min(peerIdx, peerSnap.steps.length - 1)];
+
+  // 1. Shared machine: don't ring "Next Set" while partner is actively mid-set on the same seat
+  if (
+    curStep?.sharedMachine &&
+    peerIdx === myIdx &&
+    peerSnap.phase === 'active' &&
+    timerSnap.remainingSec <= 14
+  ) {
+    return {
+      deltaSec: 20,
+      reason: `⏳ +20s · ${peerName} is on the shared machine`,
+    };
+  }
+
+  // 2. Station transition: wait slightly for partner to finish previous station so you walk together
+  if (myIdx > peerIdx && timerSnap.remainingSec <= 16) {
+    return {
+      deltaSec: 25,
+      reason: `⏳ Waiting for ${peerName} (${peerCurStep?.pr || 'finishing station'})`,
+    };
+  }
+
+  return null;
 }
 
 /**
