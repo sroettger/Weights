@@ -473,7 +473,7 @@ export const GYM_MACHINES = [
     facingDeg: 90,
     loadType: 'stack',
     stackMode: 'ultra_standard',
-    movement: 'horiz_push',
+    movement: 'vert_push',
     compound: true,
     stepKg: 2.3,
     baselineWorkKg: 23,

@@ -11,12 +11,19 @@ import {
   getEffectiveFloorDims,
   buildFloorDiffSummary,
 } from './floor.js';
-import { GOAL_PROFILES, getMesocyclePhase, nudgeWeightKg, evaluateHrRestBrake } from './science.js';
+import {
+  GOAL_PROFILES,
+  getMesocyclePhase,
+  estimateMaxHrFromAge,
+  nudgeWeightKg,
+  evaluateHrRestBrake,
+} from './science.js';
 import {
   createDynamicSession,
   getActiveStep,
   getCurrentSetInfo,
   recordLiftSetAndAdapt,
+  applyLiftCalibration,
   rerouteBusyStation,
   applyPainProtection,
   compressRemainingSession,
@@ -94,7 +101,9 @@ function syncHeader() {
   const meso = getMesocyclePhase(state.athlete.mesocycle?.week || 1, state.athlete.goal);
   if (headerMesoTagEl) {
     headerMesoTagEl.textContent =
-      state.athlete.goal === 'max_strength' ? meso.headerTag : `${goal.short} · W${meso.week}/4`;
+      state.athlete.goal === 'max_strength'
+        ? meso.headerTag
+        : `${goal.short} · W${meso.week}/${meso.totalWeeks || 5}`;
   }
 }
 
@@ -107,6 +116,7 @@ const wearable = new WearableManager(
     deviceType: state.wearable.deviceType,
     restingHr: state.athlete.baselineRhr || state.athlete.todayRhr || 58,
     maxHr: state.athlete.maxHr || 188,
+    bodyweightKg: state.athlete.bodyweightKg || 70,
   }),
   (snap) => {
     // Note: Live exercising RMSSD drops sharply from vagal withdrawal, so never overwrite resting `todayHrv` here.
@@ -323,6 +333,7 @@ async function pushSessionToGoogleHealth(historyEntry, { silent = false } = {}) 
     }
     const res = await WearableManager.pushWorkoutToGoogleHealth(token, historyEntry, {
       startedAt: historyEntry.startedAt,
+      bodyweightKg: state.athlete.bodyweightKg || 70,
     });
     state.wearable.uploadedSessionIds[historyEntry.id] = res.name || true;
     saveState(state);
@@ -607,7 +618,15 @@ document.addEventListener('click', (event) => {
       break;
     }
 
-    // Rest timer controls
+    // Rest timer & 1-tap first-exposure calibration controls
+    case 'calibrate-lift': {
+      const level = btn.dataset.calibrate || 'good';
+      const msg = applyLiftCalibration(sess, state.athlete, level, state.settings.unit);
+      saveState(state);
+      renderStageOnly();
+      if (msg) showToast(msg);
+      break;
+    }
     case 'timer-adjust': {
       const delta = parseInt(btn.dataset.delta, 10) || 0;
       restTimer.adjust(delta);
@@ -686,8 +705,8 @@ document.addEventListener('click', (event) => {
     case 'set-athlete-goal': {
       const nextGoal = btn.dataset.goal;
       state.athlete.goal = nextGoal;
-      if (nextGoal !== 'max_strength' && state.athlete.mesocycle.week > 4) {
-        state.athlete.mesocycle.week = ((state.athlete.mesocycle.week - 1) % 4) + 1;
+      if (nextGoal !== 'max_strength' && state.athlete.mesocycle.week > 5) {
+        state.athlete.mesocycle.week = ((state.athlete.mesocycle.week - 1) % 5) + 1;
       }
       saveState(state);
       refreshOpenModal();
@@ -960,7 +979,23 @@ modalBodyEl.addEventListener('submit', (event) => {
   const fd = new FormData(event.target);
 
   if (event.target.id === 'goal-form') {
+    const prevAge = state.athlete.age || 34;
+    const prevAutoMaxHr = estimateMaxHrFromAge(prevAge);
     state.athlete.daysPerWeek = Math.min(6, Math.max(2, parseInt(String(fd.get('daysPerWeek')), 10) || 3));
+    const bwVal = parseFloat(String(fd.get('bodyweightKg')));
+    if (Number.isFinite(bwVal)) {
+      state.athlete.bodyweightKg = Math.min(180, Math.max(35, Math.round(bwVal * 2) / 2));
+    }
+    const ageVal = parseInt(String(fd.get('age')), 10);
+    if (Number.isFinite(ageVal)) {
+      const clampedAge = Math.min(95, Math.max(14, ageVal));
+      state.athlete.age = clampedAge;
+      if (!state.athlete.maxHr || state.athlete.maxHr === 188 || state.athlete.maxHr === prevAutoMaxHr) {
+        const predictedMhr = estimateMaxHrFromAge(clampedAge);
+        state.athlete.maxHr = predictedMhr;
+        state.wearable.maxHr = predictedMhr;
+      }
+    }
     state.athlete.todayRhr = Math.min(110, Math.max(35, parseInt(String(fd.get('todayRhr')), 10) || 58));
     const hrvRaw = String(fd.get('todayHrv') || '').trim();
     state.athlete.todayHrv = hrvRaw ? Math.min(180, Math.max(15, parseInt(hrvRaw, 10))) : null;

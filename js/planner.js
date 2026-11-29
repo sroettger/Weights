@@ -47,9 +47,9 @@ export const SPLIT_TEMPLATES = {
     id: 'finger_safe_lower',
     code: 'B',
     name: 'Legs, Heel-Hook & Shoulders',
-    short: 'B · Legs + Cuff',
-    candidates: ['m_leg_press', 'm_leg_curl', 'm_cable_pull', 'm_calf', 'm_lower_back', 'm_leg_ext'],
-    hypertrophyCandidates: ['m_leg_press', 'm_leg_curl', 'm_leg_ext', 'm_calf', 'm_cable_pull', 'm_lower_back'],
+    short: 'B · Legs + Shoulders',
+    candidates: ['m_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_cable_pull', 'm_lower_back', 'm_calf'],
+    hypertrophyCandidates: ['m_seated_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_leg_ext', 'm_calf', 'm_cable_pull'],
     cardioMode: 'zone2',
   },
   power_vo2: {
@@ -57,7 +57,7 @@ export const SPLIT_TEMPLATES = {
     code: 'C',
     name: 'Full-Body Power + VO₂max',
     short: 'C · Power + VO₂',
-    candidates: ['m_pullup', 'm_hip_thrust', 'm_smith_incline', 'm_ab_crunch', 'm_leg_curl', 'm_abs_mat'],
+    candidates: ['m_pullup', 'm_hip_thrust', 'm_smith_incline', 'm_ab_crunch', 'm_leg_curl', 'm_low_row'],
     hypertrophyCandidates: ['m_pullup', 'm_hip_thrust', 'm_smith_incline', 'm_leg_curl', 'm_ab_crunch', 'm_abs_mat'],
     cardioMode: 'vo2_4x3',
   },
@@ -73,6 +73,7 @@ export const SPLIT_TEMPLATES = {
 };
 
 const SPLIT_ROTATION = ['finger_safe_lower', 'upper_push_pull', 'power_vo2'];
+const TWO_DAY_ROTATION = ['finger_safe_lower', 'power_vo2'];
 
 function normalizeSplitId(id) {
   if (SPLIT_TEMPLATES[id]) return id;
@@ -90,29 +91,56 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
     };
   }
 
-  // If fingers are flagged OR Google Health synced a climbing session in the last 36h, prefer Finger-Safe Session B
+  const normLast = normalizeSplitId(athlete.lastSplitId);
+  const rotation = Number(athlete.daysPerWeek) === 2 ? TWO_DAY_ROTATION : SPLIT_ROTATION;
+  const rotLast = rotation.includes(normLast) ? normLast : 'finger_safe_lower';
+  const lastIdx = rotation.indexOf(rotLast);
+  const nextSplit = rotation[(lastIdx + 1) % rotation.length];
+  const altUpperSplit =
+    Number(athlete.daysPerWeek) === 2
+      ? 'power_vo2'
+      : athlete.lastUpperSplitId === 'upper_push_pull'
+      ? 'power_vo2'
+      : 'upper_push_pull';
+
+  // Acute finger pain or recent climbing (<36h, >=25 min): prefer Finger-Safe Split B ONCE,
+  // then alternate cleanly across Upper A & Power C so climbers never loop B -> B -> B or skip C!
   if (athlete.jointFlags?.fingers && now - athlete.jointFlags.fingers < 36 * 3600000) {
+    if (normLast !== 'finger_safe_lower') {
+      return {
+        splitId: 'finger_safe_lower',
+        reason: 'Finger-safe session (grip resting)',
+      };
+    }
     return {
-      splitId: 'finger_safe_lower',
-      reason: 'Finger-safe session (grip resting)',
-    };
-  }
-  if (athlete.recentClimbingAt && now >= athlete.recentClimbingAt && now - athlete.recentClimbingAt < 36 * 3600000) {
-    return {
-      splitId: 'finger_safe_lower',
-      reason: 'Climbed recently (Google Health) · Finger-safe session',
+      splitId: altUpperSplit,
+      reason: 'Grip protected · Alternating with finger-safe swaps',
     };
   }
 
-  const normLast = normalizeSplitId(athlete.lastSplitId);
-  const rotLast = SPLIT_ROTATION.includes(normLast) ? normLast : 'finger_safe_lower';
-  const lastIdx = SPLIT_ROTATION.indexOf(rotLast);
-  const nextSplit = SPLIT_ROTATION[(lastIdx + 1) % SPLIT_ROTATION.length];
+  const climbMin = athlete.climbingMin72h !== undefined && athlete.climbingMin72h !== null ? Number(athlete.climbingMin72h) || 60 : 60;
+  if (
+    athlete.recentClimbingAt &&
+    now >= athlete.recentClimbingAt &&
+    now - athlete.recentClimbingAt < 36 * 3600000 &&
+    climbMin >= 25
+  ) {
+    if (normLast !== 'finger_safe_lower') {
+      return {
+        splitId: 'finger_safe_lower',
+        reason: 'Climbed recently (Google Health) · Finger-safe session',
+      };
+    }
+    return {
+      splitId: altUpperSplit,
+      reason: 'Climbed recently · Alternating to Upper/Power (hook-grip friendly)',
+    };
+  }
 
   const reasonMap = {
     upper_push_pull: `Last workout ${formatRelativeDays(athlete.lastWorkoutAt, now)} · Upper body fresh`,
     finger_safe_lower: `Last workout ${formatRelativeDays(athlete.lastWorkoutAt, now)} · Finger-safe legs & shoulders`,
-    power_vo2: `Full-body strength + weekly intervals`,
+    power_vo2: Number(athlete.daysPerWeek) === 2 ? 'Full-body pull, hinge & VO₂ intervals' : 'Full-body strength + weekly intervals',
   };
 
   return {
@@ -389,7 +417,8 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
 }
 
 /**
- * Build coherent cardio protocol + duration matching cardioGoal, session duration, and mesocycle phase.
+ * Build coherent cardio protocol + duration matching cardioGoal, session duration, mesocycle phase,
+ * and external aerobic volume already synced from Google Health (`weeklyAzm`, `cardioMin72h`, `climbingMin72h`).
  */
 function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, athlete) {
   if (split.cardioMode === 'dedicated') {
@@ -408,6 +437,10 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
     return { cardioMin: 0, protocol: 'none', hrBand: null, cue: '', heroLabel: '' };
   }
 
+  const weeklyAzm = Number(athlete?.weeklyAzm) || 0;
+  const cardio72h = Number(athlete?.cardioMin72h) || 0;
+  const climb72h = Number(athlete?.climbingMin72h) || 0;
+
   // Respect Zone 2 Fat Burn preference & avoid high-strain VO2 intervals during Deload weeks
   const wantsVo2 =
     split.cardioMode === 'vo2_4x3' &&
@@ -415,16 +448,33 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
     !meso.deload;
 
   if (!wantsVo2) {
-    const mins =
-      targetMinutes <= 32
-        ? 8
+    // If athlete already banked heavy external aerobic volume via Google Health, prioritize lifting recovery
+    if (
+      cardioProfile.id !== 'fat_burn' &&
+      (weeklyAzm >= 220 || cardio72h >= 75 || cardio72h + climb72h >= 160)
+    ) {
+      return { cardioMin: 0, protocol: 'none', hrBand: null, cue: '', heroLabel: '' };
+    }
+
+    let mins =
+      targetMinutes <= 34
+        ? 6
         : cardioProfile.id === 'fat_burn'
         ? targetMinutes >= 55
           ? 16
           : 14
         : athlete.goal === 'hypertrophy'
-        ? 10
-        : Math.min(12, cardioProfile.finisherMin);
+        ? targetMinutes >= 55
+          ? 10
+          : 8
+        : targetMinutes >= 55
+        ? 12
+        : 10;
+
+    if (cardioProfile.id !== 'fat_burn' && (weeklyAzm >= 150 || cardio72h >= 45)) {
+      mins = Math.max(6, mins - 4);
+    }
+
     const hb = getHrBand(athlete, 0.6, 0.7);
     return {
       cardioMin: mins,
@@ -435,8 +485,17 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
     };
   }
 
-  // Coherent VO2max intervals scaled to available duration
+  // Coherent VO2max intervals scaled to available duration & external cardio fatigue
   const hb = getHrBand(athlete, 0.82, 0.92);
+  if (cardio72h >= 90 || weeklyAzm >= 280 || targetMinutes <= 38) {
+    return {
+      cardioMin: 8,
+      protocol: 'vo2_4x1',
+      hrBand: hb,
+      cue: `4 rounds: 1 min hard (${hb.min}–${hb.max} bpm) + 1 min easy`,
+      heroLabel: `4 × 1 min VO₂ · ${hb.min}–${hb.max} bpm`,
+    };
+  }
   if (targetMinutes >= 55) {
     return {
       cardioMin: 18,
@@ -446,22 +505,17 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
       heroLabel: `4 × 3 min VO₂ · ${hb.min}–${hb.max} bpm`,
     };
   }
-  if (targetMinutes >= 42) {
-    return {
-      cardioMin: 14,
-      protocol: 'vo2_3x3',
-      hrBand: hb,
-      cue: `3 rounds: 3 min hard (${hb.min}–${hb.max} bpm) + 1.5 min easy`,
-      heroLabel: `3 × 3 min VO₂ · ${hb.min}–${hb.max} bpm`,
-    };
-  }
   return {
-    cardioMin: 8,
-    protocol: 'vo2_4x1',
+    cardioMin: 14,
+    protocol: 'vo2_3x3',
     hrBand: hb,
-    cue: `4 rounds: 1 min hard (${hb.min}–${hb.max} bpm) + 1 min easy`,
-    heroLabel: `4 × 1 min VO₂ · ${hb.min}–${hb.max} bpm`,
+    cue: `3 rounds: 3 min hard (${hb.min}–${hb.max} bpm) + 1.5 min easy`,
+    heroLabel: `3 × 3 min VO₂ · ${hb.min}–${hb.max} bpm`,
   };
+}
+
+function estimateSetsDurationSec(sets) {
+  return sets.reduce((acc, s) => acc + 35 + (s.restSec || 90), 0);
 }
 
 export function createDynamicSession(state, options = {}) {
@@ -479,21 +533,8 @@ export function createDynamicSession(state, options = {}) {
   const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete.goal);
 
   const cardioRx = resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, athlete);
-  const cardioMin = cardioRx.cardioMin;
-
-  const warmupMin = targetMinutes <= 32 ? 4 : 5;
-  const liftBudgetMin = Math.max(10, targetMinutes - warmupMin - cardioMin);
-  const stationMinutesAvg =
-    meso.block === 2 && athlete.goal === 'max_strength'
-      ? 8.0
-      : athlete.goal === 'hypertrophy'
-      ? 6.0
-      : 6.7;
-
-  const maxLiftCount =
-    split.cardioMode === 'dedicated'
-      ? 2
-      : Math.max(2, Math.min(5, Math.round(liftBudgetMin / stationMinutesAvg)));
+  let cardioMin = cardioRx.cardioMin;
+  const warmupMin = targetMinutes <= 34 ? 4 : 5;
 
   const baseCandidates =
     athlete.goal === 'hypertrophy' && split.hypertrophyCandidates
@@ -502,32 +543,51 @@ export function createDynamicSession(state, options = {}) {
 
   let candidateIds = [...baseCandidates];
 
-  // Constrained Body Focus: preserve first 2 split-skeleton compounds for upper/lower balance,
-  // then inject up to 2 focus stations (preventing 4 lower/lumbar machines on Upper Day).
+  // Balanced Body Focus: preserve first 2 split-skeleton compounds, then inject 1 station per chosen focusArea
+  // (preventing single-muscle 32-set/week pileups while guaranteeing core/glute/etc. areas always get scheduled!)
   if (athlete.goal === 'body_focus' && split.cardioMode !== 'dedicated') {
     const skeletonKeep = baseCandidates.slice(0, 2);
-    const focusMatches = GYM_MACHINES.filter(
-      (m) =>
-        m.loadType !== 'cardio' &&
-        !skeletonKeep.includes(m.id) &&
-        m.id !== 'm_lower_back' &&
-        (athlete.focusAreas || []).some((aId) => {
-          const area = FOCUS_AREAS.find((f) => f.id === aId);
-          return area?.muscles.some((mus) => (m.muscles?.[mus] || 0) >= 0.7);
-        })
-    )
-      .sort((a, b) => (b.compound ? 1 : 0) - (a.compound ? 1 : 0))
-      .slice(0, 2)
-      .map((m) => m.id);
+    const injected = [];
+    const activeSet = new Set(skeletonKeep);
+    const areas = athlete.focusAreas?.length ? athlete.focusAreas : ['pull', 'core'];
 
-    candidateIds = [...new Set([...skeletonKeep, ...focusMatches, ...baseCandidates])];
+    const hitsArea = (m, area) => area?.muscles.some((mus) => (m?.muscles?.[mus] || 0) >= 0.7);
+
+    for (const areaId of areas) {
+      if (injected.length >= 2) break;
+      const area = FOCUS_AREAS.find((f) => f.id === areaId);
+      if (!area) continue;
+      const existingHits = [...activeSet].filter((id) => hitsArea(getMachineById(id), area)).length;
+      if (existingHits >= 2) continue;
+
+      // Prefer focus stations native to this split first for upper/lower coherence, then wider gym pool
+      const pool = [
+        ...baseCandidates.map((id) => getMachineById(id)),
+        ...GYM_MACHINES,
+      ].filter(
+        (m, idx, arr) =>
+          m &&
+          m.loadType !== 'cardio' &&
+          m.id !== 'm_lower_back' &&
+          !activeSet.has(m.id) &&
+          arr.findIndex((x) => x?.id === m.id) === idx &&
+          hitsArea(m, area)
+      );
+
+      if (pool[0]) {
+        injected.push(pool[0].id);
+        activeSet.add(pool[0].id);
+      }
+    }
+
+    candidateIds = [...new Set([...skeletonKeep, ...injected, ...baseCandidates])];
   }
 
-  const chosenMachines = [];
-  const usedIds = new Set();
-
+  // Resolve valid, pain-safe candidate machines first
+  const resolvedPool = [];
+  const seenIds = new Set();
   for (const id of candidateIds) {
-    if (chosenMachines.length >= maxLiftCount) break;
+    if (resolvedPool.length >= 6) break;
     const prefSwap = athlete.formNotes?.[id]?.preferSwapId;
     let m = getMachineById(prefSwap || id) || getMachineById(id);
     if (!m) continue;
@@ -535,21 +595,48 @@ export function createDynamicSession(state, options = {}) {
     const flaggedJoint = isJointFlagActive(athlete, m, now);
     if (flaggedJoint) {
       m = findBestSubstitute(m, {
-        excludeIds: [...usedIds],
+        excludeIds: [...seenIds],
         painJoint: flaggedJoint,
         floorOverrides,
       });
     }
 
-    if (m && !usedIds.has(m.id)) {
-      usedIds.add(m.id);
+    if (m && !seenIds.has(m.id)) {
+      seenIds.add(m.id);
+      resolvedPool.push(m);
+    }
+  }
+
+  // Exact cumulative duration budgeting so 30m / 45m / 60m sessions actually match targetMinutes!
+  const chosenMachines = [];
+  const minLifts = split.cardioMode === 'dedicated' ? 2 : targetMinutes <= 34 ? 3 : 4;
+  const maxLifts = split.cardioMode === 'dedicated' ? 2 : targetMinutes <= 34 ? 3 : targetMinutes >= 55 ? 5 : 4;
+  const athleteForRx = { ...athlete, targetMinutes };
+
+  let runningLiftSec = 0;
+  const fixedSec = (warmupMin + cardioMin) * 60;
+  const ceilingSec = (targetMinutes + 4) * 60;
+
+  for (const m of resolvedPool) {
+    if (chosenMachines.length >= maxLifts) break;
+    const rx = prescribeStation(m, athleteForRx, readiness, { now });
+    const estLiftSec = estimateSetsDurationSec(buildLiftSets(m, rx));
+    if (chosenMachines.length < minLifts || fixedSec + runningLiftSec + estLiftSec <= ceilingSec) {
       chosenMachines.push(m);
+      runningLiftSec += estLiftSec;
     }
   }
 
   const orderedLifts = orderStationsByPriorityAndFloor(chosenMachines, athlete.goal, floorOverrides);
   const warmupSeed = orderedLifts[0] || getMachineById('m_abs_mat');
   const warmupMachine = pickWarmupMachine(athlete, split.id, warmupSeed, meso, floorOverrides, now);
+
+  const climbedRecentlyHard =
+    split.id !== 'finger_safe_lower' &&
+    athlete.recentClimbingAt &&
+    now >= athlete.recentClimbingAt &&
+    now - athlete.recentClimbingAt < 30 * 3600000 &&
+    (Number(athlete.climbingMin72h) || 60) >= 60;
 
   const steps = [];
   const z12 = getHrBand(athlete, 0.45, 0.62);
@@ -571,7 +658,11 @@ export function createDynamicSession(state, options = {}) {
 
   let prevMachine = warmupMachine;
   orderedLifts.forEach((m, idx) => {
-    const rx = prescribeStation(m, athlete, readiness, { now });
+    const rx = prescribeStation(m, athleteForRx, readiness, { now });
+    // Spare forearm flexors if alternating onto an Upper split right after a long climbing session
+    const spareGrip = climbedRecentlyHard && (m.jointStress?.fingers || 0) >= 0.45 && rx.sets >= 3;
+    if (spareGrip) rx.sets -= 1;
+
     const sets = buildLiftSets(m, rx);
     const walkM = distanceMeters(prevMachine, m, floorOverrides);
     const pinnedCue = athlete.formNotes?.[m.id]?.pinnedCue || '';
@@ -588,11 +679,51 @@ export function createDynamicSession(state, options = {}) {
       seedE1rm: rx.e1rm,
       isDiscounted: Boolean(rx.isDiscounted),
       sets,
-      liveNote: pinnedCue ? `Pinned cue: ${pinnedCue}` : '',
+      liveNote: pinnedCue
+        ? `Pinned cue: ${pinnedCue}`
+        : spareGrip
+        ? 'Climbed recently · −1 grip set & use loose hook grip'
+        : '',
       done: false,
     });
     prevMachine = m;
   });
+
+  // Trim excess sets/finisher minutes when tight 30m/45m budgets exceed targetMinutes + 4m
+  const computeTotalSec = (cMin) =>
+    steps.reduce((sum, st) => {
+      if (st.type === 'warmup') return sum + st.durationSec;
+      return sum + estimateSetsDurationSec(st.sets);
+    }, 0) +
+    (cMin >= 6 ? cMin * 60 : 0);
+
+  if (split.cardioMode !== 'dedicated') {
+    const allowedOverMin = targetMinutes <= 34 ? 2 : 4;
+    let overSec = computeTotalSec(cardioMin) - (targetMinutes + allowedOverMin) * 60;
+    if (overSec > 0 && cardioMin > 6 && !String(cardioRx.protocol || '').startsWith('vo2')) {
+      const trimCardioMin = Math.min(cardioMin - 6, Math.ceil(overSec / 60));
+      cardioMin -= trimCardioMin;
+      overSec = computeTotalSec(cardioMin) - (targetMinutes + allowedOverMin) * 60;
+    }
+    if (overSec > 120 && targetMinutes <= 34 && cardioMin > 0 && cardioProfile.id !== 'fat_burn' && !String(cardioRx.protocol || '').startsWith('vo2')) {
+      cardioMin = 0;
+      overSec = computeTotalSec(0) - (targetMinutes + allowedOverMin) * 60;
+    }
+    // Trim 1 working set from lowest-priority/tail lifts if still over target budget (preserving >=2 work sets, or >=1 on deload)
+    const minWorkFloor = meso.deload ? 1 : 2;
+    for (let pass = 0; pass < 2 && overSec > 60; pass += 1) {
+      for (let i = steps.length - 1; i >= 1 && overSec > 60; i -= 1) {
+        const st = steps[i];
+        if (st.type !== 'lift') continue;
+        const workSets = st.sets.filter((s) => s.kind === 'work');
+        const floor = pass === 0 ? Math.max(minWorkFloor, 3) - 1 : minWorkFloor;
+        if (workSets.length > Math.max(minWorkFloor, floor)) {
+          const popped = st.sets.pop();
+          overSec -= 35 + (popped?.restSec || 90);
+        }
+      }
+    }
+  }
 
   if (cardioMin >= 6) {
     const cardioM = pickCardioMachine(athlete, cardioRx.protocol, meso, floorOverrides, now);
@@ -619,7 +750,7 @@ export function createDynamicSession(state, options = {}) {
 
   const estSec = steps.reduce((sum, st) => {
     if (st.type === 'warmup' || st.type === 'cardio') return sum + st.durationSec;
-    return sum + st.sets.reduce((sAcc, s) => sAcc + 35 + (s.restSec || 90), 0);
+    return sum + estimateSetsDurationSec(st.sets);
   }, 0);
 
   return {
@@ -719,6 +850,10 @@ export function recordLiftSetAndAdapt(session, athlete, { actualReps }, unit = '
       s.hitFailureEarly = true;
     }
 
+    const prevWork = step.sets.slice(0, info.arrayIndex).filter((x) => x.kind === 'work' && x.done);
+    const prevWasBorderline =
+      prevWork.length > 0 && (prevWork[prevWork.length - 1].actualReps || 99) <= repMin;
+
     if (session.isDeload) {
       if (repsDone < repMin && remainingWork.length > 0) {
         for (const rem of remainingWork) {
@@ -738,7 +873,7 @@ export function recordLiftSetAndAdapt(session, athlete, { actualReps }, unit = '
       coachBanner = `${repsDone} reps → Bumped to ${nextStr} for next set`;
       step.liveNote = coachBanner;
       session.adaptations.push(`${machine.shortName}: +${stepLbl} (${repsDone} reps)`);
-    } else if (repsDone <= repMin - 2 && remainingWork.length > 0) {
+    } else if ((repsDone <= repMin - 2 || (repsDone < repMin && prevWasBorderline)) && remainingWork.length > 0) {
       for (const rem of remainingWork) {
         rem.weightKg = nudgeWeightKg(machine, rem.weightKg, -1, unit);
       }
@@ -788,45 +923,156 @@ export function recordLiftSetAndAdapt(session, athlete, { actualReps }, unit = '
 }
 
 /**
- * Update athlete lift record using total mechanical load, step-aware double-progression state,
+ * 1-Tap First-Exposure Calibration Helper (runs optionally on Rest after Set 1 of an uncalibrated lift).
+ */
+export function applyLiftCalibration(session, athlete, level, unit = 'kg') {
+  const step = getActiveStep(session);
+  if (!step || step.type !== 'lift') return null;
+  const machine = getMachineById(step.stationId);
+  if (!machine || machine.loadType === 'cardio' || machine.loadType === 'bodyweight') return null;
+
+  if (!athlete.lifts) athlete.lifts = {};
+  const prev = athlete.lifts[machine.id] || { history: [] };
+  const remaining = step.sets.filter((s) => s.kind === 'work' && !s.done);
+  const refSet = remaining[0] || step.sets.filter((s) => s.kind === 'work').pop();
+  if (!refSet) return null;
+
+  if (level === 'good') {
+    athlete.lifts[machine.id] = {
+      ...prev,
+      e1rm: resolveMachineE1rm(machine, prev),
+      lastWorkingKg: refSet.weightKg,
+      calibrated: true,
+    };
+    return `${machine.shortName} calibrated · Weight confirmed`;
+  }
+
+  const dir = level === 'easy' ? 1 : -1;
+  let newW = refSet.weightKg;
+  newW = nudgeWeightKg(machine, newW, dir, unit);
+  newW = nudgeWeightKg(machine, newW, dir, unit);
+
+  for (const rem of remaining) {
+    rem.weightKg = newW;
+  }
+
+  const newTotalKg = totalMechanicalKg(machine, newW);
+  const newE1rm = estimate1RM(newTotalKg, refSet.targetReps || 9, refSet.rir ?? 2);
+  athlete.lifts[machine.id] = {
+    ...prev,
+    e1rm: newE1rm,
+    tareKg: machine.tareKg || 0,
+    lastWeight: newW,
+    lastWorkingKg: newW,
+    lastRepMax: refSet.repMax || 10,
+    progressionState: 'hold',
+    calibrated: true,
+  };
+
+  if (dir < 0) step.isDiscounted = true;
+  const loadStr = formatLoad(machine, newW, unit).primary;
+  const msg = `${machine.shortName} calibrated → ${loadStr}`;
+  step.liveNote = msg;
+  session.adaptations.push(msg);
+  return msg;
+}
+
+/**
+ * Update athlete lift record using total mechanical load, effort-adjusted median e1RM
+ * (eliminating Set-1 +24% phantom drift on normal inter-set fatigue), bodyweight rep progression,
  * and chronic e1RM protection on fatigued/discounted/deload sessions.
  */
 function updateAthleteLiftFromStep(athlete, step, session = null) {
   const machine = getMachineById(step.stationId);
-  if (!machine || machine.loadType === 'cardio' || machine.loadType === 'bodyweight') return;
+  if (!machine || machine.loadType === 'cardio') return;
   const workDone = step.sets.filter((s) => s.kind === 'work' && s.done);
   if (!workDone.length) return;
 
   if (!athlete.lifts) athlete.lifts = {};
+  const nowTs = Math.max(Date.now(), session?.startedAt || 0, session?.createdAt || 0);
+  const isDiscounted = Boolean(session?.isDeload || session?.isDiscounted || step.isDiscounted);
+
+  // Cross-session progression for bodyweight exercises (e.g., Floor Mat Hollow Leg Lowers)
+  if (machine.loadType === 'bodyweight') {
+    const prevBw = athlete.lifts[machine.id] || { repBonus: 0, history: [] };
+    const hitTopBw = workDone.every((s) => (s.actualReps || 0) >= (s.repMax || 14));
+    const missedAllBw = workDone.every((s) => (s.actualReps || 0) < (s.repMin || 10));
+    let repBonus = Math.max(0, Math.min(12, Number(prevBw.repBonus) || 0));
+    if (!isDiscounted) {
+      if (hitTopBw) repBonus = Math.min(12, repBonus + 2);
+      else if (missedAllBw) repBonus = Math.max(0, repBonus - 2);
+    }
+    athlete.lifts[machine.id] = {
+      e1rm: 0,
+      repBonus,
+      progressionState: !isDiscounted && hitTopBw ? 'step_up' : 'hold',
+      calibrated: true,
+      lastReps: workDone.map((x) => x.actualReps || x.targetReps),
+      lastAt: nowTs,
+      history: [
+        ...(prevBw.history || []).slice(-11),
+        { date: nowTs, e1rm: 0, weightKg: 0, repBonus, discounted: isDiscounted },
+      ],
+    };
+    if (!isDiscounted && hitTopBw) step.e1rmGain = 1;
+    return;
+  }
+
   const prev = athlete.lifts[machine.id] || { e1rm: 0, history: [] };
   const prevE1rm = resolveMachineE1rm(machine, prev);
 
-  let bestE1rm = 0;
-  for (const s of workDone) {
-    const reps = s.actualReps || s.targetReps || 8;
-    const repMin = s.repMin || Math.max(1, (s.targetReps || 8) - 1);
-    const estRir =
-      s.hitFailureEarly || reps <= repMin - 2
-        ? 0
-        : reps < repMin
-        ? 1
-        : Number.isFinite(Number(s.rir))
-        ? s.rir
-        : 2;
-    const totalKg = totalMechanicalKg(machine, s.weightKg);
-    const est = estimate1RM(totalKg, reps, estRir);
-    if (est > bestE1rm) bestE1rm = est;
-  }
-
-  const isDiscounted = Boolean(session?.isDeload || session?.isDiscounted || step.isDiscounted);
   const lastSet = workDone[workDone.length - 1];
+  const firstWorkKg = Number(workDone[0]?.weightKg) || 0;
   const topWorkKg = Math.max(...workDone.map((s) => Number(s.weightKg) || 0));
   const repMax = lastSet.repMax || lastSet.targetReps || 10;
   const repMin = lastSet.repMin || Math.max(1, repMax - 2);
 
+  const setsAtTop = workDone.filter((s) => Math.abs((Number(s.weightKg) || 0) - topWorkKg) < 0.05);
+  const evalSets = setsAtTop.length ? setsAtTop : workDone;
+
   const hitTopOnAll = workDone.every((s) => (s.actualReps || 0) >= (s.repMax || repMax));
-  const hitMinOnAll = workDone.every((s) => (s.actualReps || 0) >= (s.repMin || repMin));
-  const missedAll = workDone.every((s) => (s.actualReps || 0) < (s.repMin || repMin));
+  const hitMinOnAll = evalSets.every((s) => (s.actualReps || 0) >= (s.repMin || repMin));
+  const missedAllAtTop = evalSets.every((s) => (s.actualReps || 0) < (s.repMin || repMin));
+
+  const setEstimates = [];
+  let maxSuccessfulBumpEst = 0;
+
+  for (const s of workDone) {
+    const reps = s.actualReps || s.targetReps || 8;
+    const sRepMin = s.repMin || Math.max(1, (s.targetReps || 8) - 1);
+    const sRepMax = s.repMax || (s.targetReps || 8) + 1;
+    const sTarget = s.targetReps || Math.round((sRepMin + sRepMax) / 2);
+    const baseRir = Number.isFinite(Number(s.rir)) ? s.rir : 2;
+
+    let estRir;
+    if (s.hitFailureEarly || reps <= sRepMin - 2 || s.wasGrinder) {
+      estRir = 0;
+    } else if (reps < sRepMin) {
+      estRir = Math.min(1, Math.max(0, baseRir - 1));
+    } else if (reps > sRepMax) {
+      estRir = Math.max(1, baseRir - 0.5);
+    } else if (hitTopOnAll) {
+      estRir = baseRir;
+    } else {
+      // Extra rep on Set 1 above midpoint when later sets dropped came from RIR reserve, not phantom 1RM growth
+      estRir = Math.max(0, baseRir - Math.max(0, reps - sTarget));
+    }
+
+    const totalKg = totalMechanicalKg(machine, s.weightKg);
+    const est = estimate1RM(totalKg, reps, estRir);
+    setEstimates.push(est);
+    if ((Number(s.weightKg) || 0) > firstWorkKg + 0.05 && reps >= sRepMin && est > maxSuccessfulBumpEst) {
+      maxSuccessfulBumpEst = est;
+    }
+  }
+
+  setEstimates.sort((a, b) => a - b);
+  const midIdx = Math.floor(setEstimates.length / 2);
+  const medianEst =
+    setEstimates.length % 2 === 1
+      ? setEstimates[midIdx]
+      : Math.round(((setEstimates[midIdx - 1] + setEstimates[midIdx]) / 2) * 100) / 100;
+  const sessionE1rm = Math.max(medianEst, maxSuccessfulBumpEst);
 
   let newE1rm = prevE1rm;
   let progressionState = prev.progressionState || 'hold';
@@ -835,35 +1081,44 @@ function updateAthleteLiftFromStep(athlete, step, session = null) {
 
   if (isDiscounted) {
     // Protect chronic strength & progression state on deload / fatigued / light days
-    newE1rm = Math.max(prevE1rm, bestE1rm);
+    newE1rm = Math.max(prevE1rm, sessionE1rm);
   } else {
-    if (bestE1rm >= prevE1rm || !(prevE1rm > 0)) {
-      newE1rm = bestE1rm;
+    if (sessionE1rm >= prevE1rm || !(prevE1rm > 0)) {
+      newE1rm = sessionE1rm;
     } else {
-      newE1rm = Math.round((prevE1rm * 0.65 + bestE1rm * 0.35) * 100) / 100;
+      newE1rm = Math.round((prevE1rm * 0.65 + sessionE1rm * 0.35) * 100) / 100;
     }
-    lastWorkingKg = topWorkKg;
+
+    if (topWorkKg > firstWorkKg + 0.05 && missedAllAtTop) {
+      // Intra-session bump was slightly too ambitious -> retain starting working weight
+      lastWorkingKg = firstWorkKg;
+      progressionState = 'hold';
+    } else {
+      lastWorkingKg = topWorkKg;
+      progressionState = hitTopOnAll
+        ? 'step_up'
+        : hitMinOnAll
+        ? 'hold'
+        : missedAllAtTop
+        ? 'step_down'
+        : 'hold';
+    }
     lastRepMax = repMax;
-    progressionState = hitTopOnAll
-      ? 'step_up'
-      : hitMinOnAll
-      ? 'hold'
-      : missedAll
-      ? 'step_down'
-      : 'hold';
   }
 
   athlete.lifts[machine.id] = {
     e1rm: newE1rm,
+    tareKg: machine.tareKg || 0,
     lastWeight: lastSet.weightKg,
     lastWorkingKg,
     lastRepMax,
     progressionState,
+    calibrated: Boolean(prev.calibrated || !isDiscounted),
     lastReps: workDone.map((x) => x.actualReps || x.targetReps),
-    lastAt: Date.now(),
+    lastAt: nowTs,
     history: [
       ...(prev.history || []).slice(-11),
-      { date: Date.now(), e1rm: newE1rm, weightKg: lastSet.weightKg, discounted: isDiscounted },
+      { date: nowTs, e1rm: newE1rm, weightKg: lastSet.weightKg, discounted: isDiscounted },
     ],
   };
 
@@ -1095,7 +1350,7 @@ export function completeCurrentStep(session, athlete) {
 function advanceEntityMesocycle(entity, targetDays) {
   const meso = entity.mesocycle || { week: 1, sessionInWeek: 1, totalCompleted: 0 };
   meso.totalCompleted = (meso.totalCompleted || 0) + 1;
-  const cycleLen = entity.goal === 'max_strength' ? 8 : 4;
+  const cycleLen = entity.goal === 'max_strength' ? 8 : 5;
 
   if (meso.sessionInWeek >= targetDays) {
     meso.sessionInWeek = 1;
@@ -1111,7 +1366,7 @@ function advanceEntityMesocycle(entity, targetDays) {
 }
 
 export function finalizeSessionToPlan(state, session, wearableSnap = null) {
-  const now = Date.now();
+  const now = Math.max(Date.now(), session?.startedAt || 0, session?.createdAt || 0);
   const athlete = state.athlete;
 
   const completedLifts = session.steps.filter(
@@ -1130,7 +1385,37 @@ export function finalizeSessionToPlan(state, session, wearableSnap = null) {
     advanceEntityMesocycle(athlete, targetDays);
     athlete.lastWorkoutAt = now;
     athlete.lastSplitId = session.splitId;
+    if (session.splitId === 'upper_push_pull' || session.splitId === 'power_vo2') {
+      athlete.lastUpperSplitId = session.splitId;
+    }
     if (state.partner?.enabled) {
+      if (!state.partner.lifts) state.partner.lifts = {};
+      if (!session.isDeload) {
+        for (const st of completedLifts) {
+          const pm = st.partner?.stationId ? getMachineById(st.partner.stationId) : null;
+          if (!pm || pm.loadType === 'cardio' || pm.loadType === 'bodyweight') continue;
+          const prevP = state.partner.lifts[pm.id] || { hits: 0, history: [] };
+          const wKg = Number(st.partner.weightKg) || pm.baselineWorkKg;
+          const nextHits = (Number(prevP.hits) || 0) + 1;
+          const stepUp = nextHits >= 2;
+          const baseE1 = resolveMachineE1rm(pm, prevP);
+          const nextW = stepUp ? stepMachineLoadKg(pm, wKg, +1) : wKg;
+          const nextE1 = stepUp
+            ? Math.max(baseE1, estimate1RM(totalMechanicalKg(pm, nextW), st.partner.reps || 10, 2))
+            : baseE1;
+          state.partner.lifts[pm.id] = {
+            e1rm: nextE1,
+            tareKg: pm.tareKg || 0,
+            lastWeight: wKg,
+            lastWorkingKg: wKg,
+            lastRepMax: (st.partner.reps || 10) + 1,
+            progressionState: stepUp ? 'step_up' : 'hold',
+            hits: stepUp ? 0 : nextHits,
+            calibrated: true,
+            lastAt: now,
+          };
+        }
+      }
       advanceEntityMesocycle(state.partner, targetDays);
     }
   } else {

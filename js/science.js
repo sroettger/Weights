@@ -23,17 +23,17 @@ export const GOAL_PROFILES = {
     compoundRestSec: 150,
     posteriorRestSec: 105,
     isolationRestSec: 75,
-    priorityMovements: ['vert_pull', 'horiz_pull', 'knee_flex', 'squat', 'hinge', 'core', 'horiz_push', 'scapular', 'calf'],
+    priorityMovements: ['vert_pull', 'horiz_pull', 'knee_flex', 'squat', 'hinge', 'vert_push', 'horiz_push', 'core', 'scapular', 'calf'],
   },
   body_focus: {
     id: 'body_focus',
     name: 'Target Body Parts',
     short: 'Body Focus',
-    tagline: 'Extra sets on chosen areas (4w cycle)',
+    tagline: 'Extra sets on chosen areas (5w cycle)',
     compoundRestSec: 115,
     posteriorRestSec: 90,
     isolationRestSec: 70,
-    priorityMovements: ['hinge', 'squat', 'vert_pull', 'horiz_pull', 'horiz_push', 'knee_flex', 'core', 'scapular'],
+    priorityMovements: ['hinge', 'squat', 'vert_pull', 'horiz_pull', 'horiz_push', 'vert_push', 'knee_flex', 'core', 'scapular'],
   },
   fat_loss: {
     id: 'fat_loss',
@@ -43,17 +43,17 @@ export const GOAL_PROFILES = {
     compoundRestSec: 120,
     posteriorRestSec: 90,
     isolationRestSec: 65,
-    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'horiz_pull', 'hinge', 'knee_flex', 'core'],
+    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'horiz_pull', 'hinge', 'vert_push', 'knee_flex', 'core'],
   },
   hypertrophy: {
     id: 'hypertrophy',
     name: 'Muscle Growth',
     short: 'Build Muscle',
-    tagline: '8–12 reps · Balanced volume (4w cycle)',
+    tagline: '8–12 reps · Balanced volume (5w cycle)',
     compoundRestSec: 120,
     posteriorRestSec: 95,
     isolationRestSec: 75,
-    priorityMovements: ['squat', 'horiz_push', 'vert_pull', 'horiz_pull', 'hinge', 'knee_flex', 'knee_ext', 'pec_fly', 'core', 'calf'],
+    priorityMovements: ['squat', 'horiz_push', 'vert_pull', 'horiz_pull', 'vert_push', 'hinge', 'knee_flex', 'knee_ext', 'pec_fly', 'core', 'calf'],
   },
 };
 
@@ -98,13 +98,13 @@ export const PAIN_LOCATIONS = [
 
 /**
  * 8-Week 2-Block Climber Macrocycle:
- * - Weeks 1–4 = Block 1 (W1–W2 8–10 Structural Base -> W3 6–8 Heavy Tendon Strain -> W4 Deload)
+ * - Weeks 1–4 = Block 1 (W1–W2 8–10 Structural Base -> W3 6–8 Heavy Force/Tendon Strain Bridge -> W4 Deload)
  * - Weeks 5–8 = Block 2 (W5 5–7 Bridge -> W6 4–6 Force -> W7 3–5 Neural Peak -> W8 Deload)
  */
 export const MESOCYCLE_WEEKS = {
   1: { week: 1, totalWeeks: 8, block: 1, blockName: 'Base Phase', name: 'Base W1', headerTag: 'Base · W1/8', summary: '8–10 rep structural & muscle base', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.0, setMult: 1.0, rir: 2, deload: false },
   2: { week: 2, totalWeeks: 8, block: 1, blockName: 'Base Phase', name: 'Build W2', headerTag: 'Base · W2/8', summary: '8–10 rep progressive base', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.02, setMult: 1.0, rir: 2, deload: false },
-  3: { week: 3, totalWeeks: 8, block: 1, blockName: 'Base Phase', name: 'Tendon W3', headerTag: 'Tendon · W3/8', summary: '6–8 rep heavy tendon-stiffening week', compoundWindow: [6, 8], posteriorWindow: [8, 10], isolationWindow: [12, 15], loadDelta: 0.02, setMult: 1.0, rir: 1, deload: false },
+  3: { week: 3, totalWeeks: 8, block: 1, blockName: 'Base Phase', name: 'Heavy W3', headerTag: 'Heavy · W3/8', summary: '6–8 rep heavy force & tendon strain', compoundWindow: [6, 8], posteriorWindow: [8, 10], isolationWindow: [12, 15], loadDelta: 0.02, setMult: 1.0, rir: 1, deload: false },
   4: { week: 4, totalWeeks: 8, block: 1, blockName: 'Base Deload', name: 'Deload W4', headerTag: 'Deload · W4/8', summary: 'Light recovery week (−45% sets, −10% load)', compoundWindow: [8, 8], posteriorWindow: [8, 10], isolationWindow: [12, 12], loadDelta: -0.10, setMult: 0.5, rir: 3, deload: true },
   5: { week: 5, totalWeeks: 8, block: 2, blockName: 'Neural Strength', name: 'Bridge W5', headerTag: 'Neural · W5/8', summary: '5–7 rep heavy strength bridge', compoundWindow: [5, 7], posteriorWindow: [6, 8], isolationWindow: [10, 12], loadDelta: 0.0, setMult: 1.0, rir: 2, deload: false },
   6: { week: 6, totalWeeks: 8, block: 2, blockName: 'Neural Strength', name: 'Force W6', headerTag: 'Neural · W6/8', summary: '4–6 rep high-force recruitment', compoundWindow: [4, 6], posteriorWindow: [6, 8], isolationWindow: [10, 12], loadDelta: 0.02, setMult: 1.0, rir: 2, deload: false },
@@ -113,19 +113,21 @@ export const MESOCYCLE_WEEKS = {
 };
 
 /**
- * 4-Week Standard Mesocycle for Hypertrophy, Body Focus, and Weight Loss goals.
+ * 5-Week (4:1 Work:Deload) Standard Mesocycle for Hypertrophy, Body Focus, and Weight Loss goals
+ * (Coleman et al., 2024; Bell et al., 2023 — avoids spending 25% of training weeks deloading).
  */
 export const STANDARD_MESO_WEEKS = {
-  1: { week: 1, totalWeeks: 4, block: 1, blockName: 'Standard Cycle', name: 'Base W1', headerTag: 'Base · W1/4', summary: '8–12 rep baseline volume', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.0, setMult: 1.0, rir: 2, deload: false },
-  2: { week: 2, totalWeeks: 4, block: 1, blockName: 'Standard Cycle', name: 'Build W2', headerTag: 'Build · W2/4', summary: 'Progressive overload week', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.02, setMult: 1.0, rir: 2, deload: false },
-  3: { week: 3, totalWeeks: 4, block: 1, blockName: 'Standard Cycle', name: 'Push W3', headerTag: 'Push · W3/4', summary: 'Peak volume & effort before deload', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.03, setMult: 1.0, rir: 1, deload: false },
-  4: { week: 4, totalWeeks: 4, block: 1, blockName: 'Recovery Deload', name: 'Deload W4', headerTag: 'Deload · W4/4', summary: 'Recovery deload (−45% sets, −10% load)', compoundWindow: [8, 8], posteriorWindow: [10, 10], isolationWindow: [12, 12], loadDelta: -0.10, setMult: 0.5, rir: 3, deload: true },
+  1: { week: 1, totalWeeks: 5, block: 1, blockName: 'Standard Cycle', name: 'Base W1', headerTag: 'Base · W1/5', summary: '8–12 rep baseline volume', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.0, setMult: 1.0, rir: 2, deload: false },
+  2: { week: 2, totalWeeks: 5, block: 1, blockName: 'Standard Cycle', name: 'Build W2', headerTag: 'Build · W2/5', summary: 'Progressive overload week', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.015, setMult: 1.0, rir: 2, deload: false },
+  3: { week: 3, totalWeeks: 5, block: 1, blockName: 'Standard Cycle', name: 'Progress W3', headerTag: 'Progress · W3/5', summary: 'Sustained progressive overload', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.025, setMult: 1.0, rir: 2, deload: false },
+  4: { week: 4, totalWeeks: 5, block: 1, blockName: 'Standard Cycle', name: 'Push W4', headerTag: 'Push · W4/5', summary: 'Peak effort before recovery deload', compoundWindow: [8, 10], posteriorWindow: [10, 12], isolationWindow: [12, 15], loadDelta: 0.03, setMult: 1.0, rir: 1, deload: false },
+  5: { week: 5, totalWeeks: 5, block: 1, blockName: 'Recovery Deload', name: 'Deload W5', headerTag: 'Deload · W5/5', summary: 'Recovery deload (−45% sets, −10% load)', compoundWindow: [8, 8], posteriorWindow: [10, 10], isolationWindow: [12, 12], loadDelta: -0.10, setMult: 0.5, rir: 3, deload: true },
 };
 
 export function getMesocyclePhase(weekNum = 1, goalId = 'max_strength') {
   if (goalId && goalId !== 'max_strength') {
-    const w4 = ((Math.max(1, Math.round(weekNum)) - 1) % 4) + 1;
-    return STANDARD_MESO_WEEKS[w4];
+    const w5 = ((Math.max(1, Math.round(weekNum)) - 1) % 5) + 1;
+    return STANDARD_MESO_WEEKS[w5];
   }
   const w8 = ((Math.max(1, Math.round(weekNum)) - 1) % 8) + 1;
   return MESOCYCLE_WEEKS[w8];
@@ -340,12 +342,14 @@ export function nudgeWeightKg(machine, currentKg, direction = 1, unit = 'kg') {
 }
 
 /**
- * Evaluate autonomic & muscular readiness using RHR, resting HRV (RMSSD), and hours since last session.
+ * Evaluate autonomic & muscular readiness using RHR, individualized resting HRV (SWC; Plews et al., 2013),
+ * single-night + 7-day cumulative sleep debt (Craven et al., 2022), and dose-scaled recent climbing/training.
  */
 export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()) {
   const baseRhr = Number(athlete.baselineRhr) || 58;
   const todayRhr = Number(athlete.todayRhr) || baseRhr;
   const baseHrv = Number(athlete.baselineHrv) || 58;
+  const hrvSd = Number(athlete.baselineHrvSd) || 0;
   // Use resting HRV only (never live exercising RMSSD, which drops during vagal withdrawal)
   const restHrv = Number(athlete.todayHrv) || null;
 
@@ -367,18 +371,35 @@ export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()
   }
 
   if (restHrv && baseHrv > 0) {
-    const ratio = restHrv / baseHrv;
-    if (ratio >= 1.05) {
-      score += 6;
-      reasons.push(`HRV ${restHrv}ms`);
-    } else if (ratio <= 0.74) {
-      score -= 22;
-      reasons.push(`HRV low`);
-    } else if (ratio <= 0.86) {
-      score -= 10;
-      reasons.push(`HRV ${restHrv}ms`);
+    if (hrvSd >= 3) {
+      // Individualized Smallest Worthwhile Change (SWC) using personal 28d HRV SD
+      const z = (restHrv - baseHrv) / hrvSd;
+      if (z >= 0.5) {
+        score += 6;
+        reasons.push(`HRV ${restHrv}ms`);
+      } else if (z <= -1.5) {
+        score -= 22;
+        reasons.push('HRV low');
+      } else if (z <= -0.75) {
+        score -= 10;
+        reasons.push(`HRV ${restHrv}ms`);
+      } else {
+        reasons.push(`HRV ${restHrv}ms`);
+      }
     } else {
-      reasons.push(`HRV ${restHrv}ms`);
+      const ratio = restHrv / baseHrv;
+      if (ratio >= 1.05) {
+        score += 6;
+        reasons.push(`HRV ${restHrv}ms`);
+      } else if (ratio <= 0.74) {
+        score -= 22;
+        reasons.push(`HRV low`);
+      } else if (ratio <= 0.86) {
+        score -= 10;
+        reasons.push(`HRV ${restHrv}ms`);
+      } else {
+        reasons.push(`HRV ${restHrv}ms`);
+      }
     }
   }
 
@@ -398,6 +419,17 @@ export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()
     }
   }
 
+  const sleep7d = Number(athlete.sleepAvg7d);
+  if (Number.isFinite(sleep7d) && sleep7d > 0) {
+    if (sleep7d < 5.8) {
+      score -= 10;
+      reasons.push(`7d sleep ${sleep7d}h`);
+    } else if (sleep7d < 6.5) {
+      score -= 5;
+      reasons.push(`7d sleep ${sleep7d}h`);
+    }
+  }
+
   const lastAt = athlete.lastWorkoutAt || null;
   const hoursSince = lastAt ? Math.max(0, (now - lastAt) / 3600000) : 72;
   if (hoursSince < 18) score -= 18;
@@ -405,8 +437,9 @@ export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()
   const climbAt = Number(athlete.recentClimbingAt) || 0;
   if (climbAt > 0 && now >= climbAt) {
     const climbHours = (now - climbAt) / 3600000;
+    const climbMin = Number(athlete.climbingMin72h) || 60;
     if (climbHours < 18) {
-      score -= 8;
+      score -= climbMin >= 90 ? 11 : climbMin < 40 ? 4 : 8;
       reasons.push('Climbed <18h');
     }
   }
@@ -423,6 +456,30 @@ export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()
     return { score, tier: 'fatigued', label: 'Slightly Tired', loadMult: 0.95, setMult: 0.85, summary: reasons.join(' · '), hoursSince };
   }
   return { score, tier: 'recover', label: 'Low Recovery', loadMult: 0.88, setMult: 0.7, summary: reasons.join(' · '), hoursSince };
+}
+
+/**
+ * Tanaka et al. (2001) age-predicted maximal heart rate (`208 - 0.7 * age`).
+ */
+export function estimateMaxHrFromAge(age) {
+  const a = Math.max(14, Math.min(95, Number(age) || 34));
+  return Math.round(208 - 0.7 * a);
+}
+
+/**
+ * Climber vertical pull strength-to-bodyweight ratio (Stien et al., 2022; Langer et al., 2023).
+ */
+export function computeRelativePullInfo(athlete) {
+  const bw = Math.max(35, Math.min(180, Number(athlete?.bodyweightKg) || 70));
+  const latE1 = Number(athlete?.lifts?.m_lat_pull?.e1rm) || 0;
+  const closeE1 = Number(athlete?.lifts?.m_pullup?.e1rm) || 0;
+  const bestPullKg = Math.round(Math.max(latE1, closeE1, 52) * 10) / 10;
+  const ratio = Math.round((bestPullKg / bw) * 100) / 100;
+  let tierLabel = 'Foundation (<0.85× BW)';
+  if (ratio >= 1.35) tierLabel = 'Elite Lock-Off (≥1.35× BW)';
+  else if (ratio >= 1.15) tierLabel = 'Advanced Climber (≥1.15× BW)';
+  else if (ratio >= 0.95) tierLabel = 'Solid Pull Base (~1.0× BW)';
+  return { bodyweightKg: bw, pullE1rmKg: bestPullKg, ratio, tierLabel };
 }
 
 /**
@@ -513,10 +570,10 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       rawSets = machine.id === 'm_cable_pull' || machine.movement === 'core' ? 3 : 2;
     }
   } else {
-    // Hypertrophy, Body Focus, Weight Loss (with 4-week progressive + deload cycle)
+    // Hypertrophy, Body Focus, Weight Loss (with 5-week 4:1 progressive + deload cycle)
     if (tier === 't1_upper' || tier === 't2_lean_legs') {
       [repMin, repMax] = meso.deload ? [8, 8] : athlete.goal === 'hypertrophy' ? [8, 12] : [8, 10];
-      rawSets = athlete.goal === 'hypertrophy' && (athlete.targetMinutes || 45) >= 45 ? 4 : 3;
+      rawSets = athlete.goal === 'hypertrophy' && (athlete.targetMinutes || 45) >= 50 ? 4 : 3;
     } else if (tier === 't3_posterior') {
       [repMin, repMax] = meso.deload ? [10, 10] : [10, 12];
       rawSets = 3;
@@ -525,7 +582,8 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       rawSets = athlete.goal === 'fat_loss' ? 2 : 3;
     }
     if (athlete.goal === 'body_focus') {
-      rawSets = isFocusMatch ? 4 : 2;
+      // 3 sets on focus stations keeps weekly muscle volume in the 12–16 set MAV sweet spot (vs 32-set overreaching)
+      rawSets = isFocusMatch ? 3 : 2;
     }
     // Enforce 2-set lumbar safety cap across ALL goals
     if (machine.id === 'm_lower_back') {
@@ -534,8 +592,10 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
   }
 
   if (machine.loadType === 'bodyweight') {
-    repMin = Math.max(10, repMin);
-    repMax = Math.max(meso.deload ? 10 : 14, repMax);
+    const repBonus = Math.max(0, Math.min(12, Number(liftRec?.repBonus) || 0));
+    const effBonus = meso.deload ? Math.floor(repBonus / 2) : repBonus;
+    repMin = Math.max(10, repMin) + effBonus;
+    repMax = Math.max(meso.deload ? 10 : 14, repMax) + effBonus;
   }
 
   const targetReps = Math.round((repMin + repMax) / 2);

@@ -285,13 +285,14 @@ export class WearableManager {
       this.live.sessionCount += 1;
       if (bpm > this.live.sessionPeak) this.live.sessionPeak = bpm;
 
-      // Rough active calorie estimate between samples (Keytel-style approximation)
+      // Body-mass-scaled active calorie estimate between samples (ACSM / Keytel HRR scaling)
       if (prevAt) {
         const dtMin = Math.min(0.25, Math.max(0, (now - prevAt) / 60000));
         const profile = this.getProfile();
         const rhr = profile.restingHr || 60;
+        const bwScale = Math.max(40, Math.min(150, Number(profile.bodyweightKg) || 70)) / 70;
         const intensity = Math.max(0, (bpm - rhr) / Math.max(40, (profile.maxHr || 188) - rhr));
-        const kcalPerMin = 1.4 + intensity * 10.5;
+        const kcalPerMin = (1.35 + intensity * 10.4) * bwScale;
         this.live.estKcal += kcalPerMin * dtMin;
       }
     }
@@ -943,6 +944,14 @@ export class WearableManager {
     return nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
   }
 
+  static _computeStdDev(values) {
+    const nums = values.filter((v) => Number.isFinite(v) && v > 0);
+    if (nums.length < 3) return null;
+    const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+    const variance = nums.reduce((acc, x) => acc + (x - mean) * (x - mean), 0) / nums.length;
+    return Math.sqrt(variance);
+  }
+
   static _parseProtoDurationSec(val) {
     if (typeof val === 'number') return val;
     const m = String(val || '').match(/^(-?\d+(?:\.\d+)?)s$/);
@@ -1247,6 +1256,7 @@ export class WearableManager {
       rhrDaysCount: 0,
       hrvMs: null,
       baselineHrv28d: null,
+      baselineHrvSd: null,
       hrvDaysCount: 0,
       sleep: null,
       vo2Max: null,
@@ -1277,7 +1287,7 @@ export class WearableManager {
       }
     }
 
-    // 2. Daily HRV (RMSSD) + 28-day median baseline
+    // 2. Daily HRV (RMSSD) + 28-day median & personal SD (Smallest Worthwhile Change)
     if (hrvRes.status === 'fulfilled' && Array.isArray(hrvRes.value?.dataPoints)) {
       const pts = [...hrvRes.value.dataPoints]
         .map((dp) => ({
@@ -1294,8 +1304,11 @@ export class WearableManager {
       if (pts.length) {
         summary.hrvMs = Math.round(pts[0].v);
         summary.hrvDaysCount = pts.length;
-        const med = WearableManager._computeMedian(pts.map((x) => x.v));
+        const vals = pts.map((x) => x.v);
+        const med = WearableManager._computeMedian(vals);
         if (med) summary.baselineHrv28d = Math.round(med);
+        const sd = WearableManager._computeStdDev(vals);
+        if (sd && pts.length >= 5) summary.baselineHrvSd = Math.round(sd * 10) / 10;
       }
     }
 
@@ -1377,7 +1390,7 @@ export class WearableManager {
   }
 
   /**
-   * Apply synced Google Health summary onto `state.athlete` (today + 28d rolling baselines + sleep + climbing).
+   * Apply synced Google Health summary onto `state.athlete` (today + 28d rolling baselines + SD + 7d sleep + 72h load).
    */
   static applySummaryToAthlete(athlete, summary) {
     if (!athlete || !summary) return;
@@ -1389,9 +1402,13 @@ export class WearableManager {
     if (summary.baselineHrv28d && summary.hrvDaysCount >= 4) {
       athlete.baselineHrv = summary.baselineHrv28d;
     }
+    if (summary.baselineHrvSd && summary.hrvDaysCount >= 5) {
+      athlete.baselineHrvSd = summary.baselineHrvSd;
+    }
     if (summary.sleep?.lastNightHours) {
       athlete.sleepHours = summary.sleep.lastNightHours;
       athlete.sleepEfficiency = summary.sleep.efficiencyPct || null;
+      if (summary.sleep.avgHours7d) athlete.sleepAvg7d = summary.sleep.avgHours7d;
     }
     if (summary.vo2Max) athlete.vo2Max = summary.vo2Max;
     if (summary.todayAzm !== null && summary.todayAzm !== undefined) {
@@ -1400,8 +1417,15 @@ export class WearableManager {
     if (summary.weeklyAzm !== null && summary.weeklyAzm !== undefined) {
       athlete.weeklyAzm = summary.weeklyAzm;
     }
+    athlete.climbingMin72h = Number(summary.climbingMin72h) || 0;
+    athlete.cardioMin72h = Number(summary.cardioMin72h) || 0;
     if (summary.lastClimbingAt) {
       athlete.recentClimbingAt = summary.lastClimbingAt;
+    } else if (
+      athlete.recentClimbingAt &&
+      (summary.syncedAt || Date.now()) - athlete.recentClimbingAt >= 72 * 3600000
+    ) {
+      athlete.recentClimbingAt = null;
     }
   }
 
@@ -1421,11 +1445,12 @@ export class WearableManager {
     const endDate = new Date(Math.max(startMs + 60_000, endMs));
     const isRecovery = /recovery|cardio\s*&\s*core/i.test(String(historyEntry.splitName || ''));
     const exerciseType = isRecovery ? 'AEROBIC_WORKOUT' : 'STRENGTH_TRAINING';
+    const bwScale = Math.max(40, Math.min(150, Number(options.bodyweightKg) || 70)) / 70;
 
     const estKcal =
       Number(historyEntry.estKcal) > 0
         ? Math.round(Number(historyEntry.estKcal))
-        : Math.round((durationSec / 60) * (isRecovery ? 5.6 : 6.2));
+        : Math.round((durationSec / 60) * (isRecovery ? 5.6 : 6.1) * bwScale);
 
     const metricsSummary = {
       caloriesKcal: estKcal,

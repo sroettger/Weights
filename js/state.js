@@ -61,6 +61,16 @@ function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
   for (const [id, rec] of Object.entries(merged)) {
     const m = getMachineById(id);
     if (!m || !rec) continue;
+    if (m.loadType === 'bodyweight') {
+      out[id] = {
+        ...rec,
+        e1rm: 0,
+        repBonus: Math.max(0, Math.min(12, Number(rec.repBonus) || 0)),
+        progressionState: rec.progressionState || 'hold',
+        calibrated: true,
+      };
+      continue;
+    }
     const rawLastWork = Number(rec.lastWorkingKg ?? rec.lastWeight ?? m.baselineWorkKg) || m.baselineWorkKg;
     const lastWork = snapMachineLoadKg(m, rawLastWork);
     const lastRep = Number(rec.lastRepMax ?? rec.lastReps?.[0] ?? m.baselineReps) || m.baselineReps;
@@ -68,6 +78,7 @@ function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
     if (m.loadType === 'plate_per_side' && rec.tareKg !== (m.tareKg || 0)) {
       upgradedE1rm = estimate1RM(totalMechanicalKg(m, lastWork), lastRep, 2);
     }
+    const hasRealHistory = Array.isArray(rec.history) && rec.history.length >= 2;
     out[id] = {
       ...rec,
       e1rm: upgradedE1rm,
@@ -76,6 +87,7 @@ function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
       lastWorkingKg: lastWork,
       lastRepMax: lastRep,
       progressionState: rec.progressionState || 'hold',
+      calibrated: Boolean(rec.calibrated || hasRealHistory),
     };
   }
   return out;
@@ -107,7 +119,7 @@ function upgradeActiveSessionLoads(session) {
 export function createDefaultState(now = Date.now()) {
   const day = 86400000;
   return {
-    version: 8,
+    version: 9,
     gymName: 'Manegg Motion',
     settings: {
       unit: 'kg',
@@ -118,6 +130,8 @@ export function createDefaultState(now = Date.now()) {
     },
     athlete: {
       name: 'You',
+      bodyweightKg: 70,
+      age: 34,
       goal: 'max_strength',
       cardioGoal: 'cardio_health',
       focusAreas: ['pull', 'core'],
@@ -126,13 +140,17 @@ export function createDefaultState(now = Date.now()) {
       baselineRhr: 58,
       todayRhr: 58,
       baselineHrv: 58,
+      baselineHrvSd: null,
       todayHrv: null,
       sleepHours: null,
+      sleepAvg7d: null,
       sleepEfficiency: null,
       vo2Max: null,
       todayAzm: null,
       weeklyAzm: null,
       recentClimbingAt: null,
+      climbingMin72h: 0,
+      cardioMin72h: 0,
       maxHr: 188,
       inSeasonNeuralOnly: false,
       lastWorkoutAt: now - 3 * day,
@@ -149,6 +167,7 @@ export function createDefaultState(now = Date.now()) {
     partner: {
       enabled: false,
       name: 'Partner',
+      bodyweightKg: 65,
       goal: 'body_focus',
       focusAreas: ['glutes', 'core'],
       cardioGoal: 'fat_burn',

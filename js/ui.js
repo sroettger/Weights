@@ -22,6 +22,7 @@ import {
   MESOCYCLE_WEEKS,
   STANDARD_MESO_WEEKS,
   getMesocyclePhase,
+  computeRelativePullInfo,
   getHrBand,
   getStepLabel,
   buildRepChoices,
@@ -136,7 +137,7 @@ function renderBriefingStage(state, session, wearableSnap, briefingView = 'plan'
   const phaseLine =
     athlete.goal === 'max_strength'
       ? `Block ${meso.block} · ${meso.blockName} (Week ${meso.week} of 8)`
-      : `${GOAL_PROFILES[athlete.goal]?.short || 'Plan'} · ${meso.name} (Week ${meso.week} of 4)`;
+      : `${GOAL_PROFILES[athlete.goal]?.short || 'Plan'} · ${meso.name} (Week ${meso.week} of ${meso.totalWeeks || 5})`;
 
   const splitBtns = Object.values(SPLIT_TEMPLATES)
     .map(
@@ -587,6 +588,29 @@ function renderRestStage(state, session, timerSnap, wearableSnap) {
             : ''
         }
 
+        ${
+          !isTransitionToNewStation &&
+          step?.type === 'lift' &&
+          info &&
+          !info.isWarmup &&
+          info.workNumber === 2 &&
+          machine?.loadType !== 'bodyweight' &&
+          machine?.loadType !== 'cardio' &&
+          !state.athlete.lifts?.[step.stationId]?.calibrated &&
+          !session.isDeload
+            ? `
+          <div class="list-card" style="flex-direction:column;align-items:stretch;gap:7px;">
+            <span class="spec-tile-sub" style="font-weight:700;">First time tracking ${esc(machine.shortName)} — how did Set 1 feel?</span>
+            <div class="seg-row">
+              <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="easy">Too Light (+2)</button>
+              <button type="button" class="seg-btn is-active" data-action="calibrate-lift" data-calibrate="good">Spot On</button>
+              <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="hard">Too Heavy (−2)</button>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
         <div class="cue-line">
           <span><strong>Up next:</strong> ${esc(nextLine)}</span>
         </div>
@@ -681,6 +705,7 @@ export function renderGoalModalBody(state) {
   const p = state.partner;
   const curMeso = getMesocyclePhase(a.mesocycle?.week || 1, a.goal);
   const curWeek = curMeso.week;
+  const relPull = computeRelativePullInfo(a);
 
   return `
     <form id="goal-form" class="sheet-section" style="gap:14px;">
@@ -724,16 +749,17 @@ export function renderGoalModalBody(state) {
               )
               .join('')}
           </div>
-          <div style="margin-top:4px;">
+          <div style="margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <button type="button" class="seg-btn ${a.inSeasonNeuralOnly ? 'is-active' : ''}" data-action="toggle-in-season">
-              In-Season Climbing Mode (Repeat W5–W8 Only): ${a.inSeasonNeuralOnly ? 'On' : 'Off'}
+              In-Season Mode (W5–W8 Only): ${a.inSeasonNeuralOnly ? 'On' : 'Off'}
             </button>
+            <span class="chip is-prime" title="Estimated 1RM vertical pull relative to bodyweight">Pull ${relPull.ratio}× BW (${relPull.pullE1rmKg} kg)</span>
           </div>
         </div>
       `
           : `
         <div class="sheet-section">
-          <span class="sheet-label">4-Week Progressive &amp; Deload Cycle</span>
+          <span class="sheet-label">5-Week Progressive &amp; Deload Cycle</span>
           <div class="seg-row">
             ${Object.values(STANDARD_MESO_WEEKS)
               .map(
@@ -772,22 +798,30 @@ export function renderGoalModalBody(state) {
       </div>
 
       <div class="sheet-section">
-        <span class="sheet-label">Weekly Cadence &amp; Recovery</span>
-        <div class="field-grid-2">
+        <span class="sheet-label">Cadence, Body Profile &amp; Recovery</span>
+        <div class="field-grid-3">
           <div class="field">
             <label for="in-days">Gym days/wk</label>
             <input id="in-days" name="daysPerWeek" class="field-input mono" type="number" min="2" max="6" value="${a.daysPerWeek || 3}" />
           </div>
           <div class="field">
-            <label for="in-rhr">Today RHR (bpm)</label>
+            <label for="in-bw">Bodyweight (kg)</label>
+            <input id="in-bw" name="bodyweightKg" class="field-input mono" type="number" step="0.5" min="35" max="180" value="${a.bodyweightKg || 70}" />
+          </div>
+          <div class="field">
+            <label for="in-age">Age</label>
+            <input id="in-age" name="age" class="field-input mono" type="number" min="14" max="95" value="${a.age || 34}" />
+          </div>
+          <div class="field">
+            <label for="in-rhr">Today RHR</label>
             <input id="in-rhr" name="todayRhr" class="field-input mono" type="number" min="35" max="110" value="${a.todayRhr || 58}" />
           </div>
           <div class="field">
-            <label for="in-hrv">Today Resting HRV (ms)</label>
+            <label for="in-hrv">Today HRV (ms)</label>
             <input id="in-hrv" name="todayHrv" class="field-input mono" type="number" min="15" max="180" placeholder="Optional" value="${a.todayHrv || ''}" />
           </div>
           <div class="field">
-            <label for="in-base-hrv">Baseline HRV (ms)</label>
+            <label for="in-base-hrv">Base HRV (ms)</label>
             <input id="in-base-hrv" name="baselineHrv" class="field-input mono" type="number" min="15" max="180" value="${a.baselineHrv || 58}" />
           </div>
         </div>
@@ -921,7 +955,7 @@ export function renderFloorModalBody(state, session, editPins = false, selectedE
     <div class="sheet-section">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <span class="spec-tile-sub">${
-          editPins ? 'Tap or drag any pin · Pick Matrix model below' : 'Sec 1 Matrix models verified · Sec 2 awaiting photos'
+          editPins ? 'Tap or drag any pin · Pick Matrix model below' : 'Sec 1 & Middle Section Matrix models verified · Sec 3 preview'
         }</span>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn ${editPins ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="toggle-floor-edit">
@@ -1301,7 +1335,7 @@ export function renderWearableModalBody(state, snap) {
           <ol class="setup-steps" style="margin-top:6px;">
             <li>In <strong>Google Cloud Console → APIs &amp; Services → Library</strong>, enable <strong>Google Health API</strong>.</li>
             <li>
-              In <strong>Google Auth Platform / OAuth Consent Screen</strong>, add these 4 scopes &amp; add your Gmail under <strong>Test Users</strong> (tip: click <strong>Publish App</strong> so refresh tokens never expire after 7 days):
+              In <strong>Google Auth Platform → Audience / Data Access</strong>, add these 4 scopes &amp; add your Gmail under <strong>Test Users</strong> (keep Publishing status in <strong>Testing</strong> mode — do not click Publish App):
               <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <code class="mono" style="font-size:0.68rem;opacity:0.85;">sleep.readonly · activity_and_fitness (read+write) · health_metrics.readonly</code>
                 <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.7rem;" data-action="gh-copy-scopes">Copy 4 Scopes</button>
