@@ -382,17 +382,22 @@ button {
   font-size: clamp(2.15rem, 9vw, 2.95rem);
   font-weight: 800;
   letter-spacing: -0.04em;
-  line-height: 1.04;
+  line-height: 1.06;
+}
+
+.hero-value.is-combo {
+  font-size: clamp(1.52rem, 6.2vw, 2.15rem);
+  letter-spacing: -0.03em;
+  white-space: nowrap;
 }
 
 .hero-sub {
   display: block;
-  margin-top: 4px;
+  margin-top: 5px;
   font-size: 0.78rem;
   font-weight: 700;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
 }
 
 /* 3 Crisp Spec Tiles */

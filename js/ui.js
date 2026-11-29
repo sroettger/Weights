@@ -443,7 +443,7 @@ function renderActiveStepStage(state, session, timerSnap, wearableSnap) {
                 : `<span style="width:48px;"></span>`
             }
             <div class="hero-center">
-              <span class="hero-value">${esc(load.primary)}</span>
+              <span class="hero-value ${load.primary.length > 8 ? 'is-combo' : ''}">${esc(load.primary)}</span>
               <span class="hero-sub">${esc(load.sub)}</span>
             </div>
             ${
@@ -515,7 +515,7 @@ function renderActiveStepStage(state, session, timerSnap, wearableSnap) {
 
 function renderRestStage(state, session, timerSnap, wearableSnap) {
   const step = getActiveStep(session);
-  const machine = getMachineById(step?.stationId);
+  const machine = getEffectiveMachineSpec(getMachineById(step?.stationId), state.floorOverrides);
   const unit = state.settings.unit;
   const info = step?.type === 'lift' ? getCurrentSetInfo(step) : null;
 

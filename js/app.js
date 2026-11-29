@@ -6,6 +6,7 @@ import { loadState, saveState, createDefaultState } from './state.js';
 import {
   GYM_MACHINES,
   getMachineById,
+  getEffectiveMachineSpec,
   getEffectivePos,
   getEffectiveFloorDims,
   buildFloorDiffSummary,
@@ -473,7 +474,7 @@ document.addEventListener('click', (event) => {
       const step = getActiveStep(sess);
       const info = getCurrentSetInfo(step);
       if (step && info) {
-        const machine = getMachineById(step.stationId);
+        const machine = getEffectiveMachineSpec(getMachineById(step.stationId), state.floorOverrides);
         for (let i = info.arrayIndex; i < step.sets.length; i += 1) {
           const s = step.sets[i];
           if (!s.done && s.kind === info.set.kind) {

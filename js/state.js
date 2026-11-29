@@ -3,24 +3,31 @@
  */
 
 import { GYM_MACHINES, getMachineById } from './floor.js';
-import { totalMechanicalKg, estimate1RM, resolveMachineE1rm } from './science.js';
+import { totalMechanicalKg, estimate1RM, resolveMachineE1rm, snapMachineLoadKg } from './science.js';
 
-export const STORAGE_KEY = 'weights_ai_coach_v10';
-const LEGACY_KEYS = ['weights_ai_coach_v9', 'weights_ai_coach_v8', 'weights_ai_coach_v7', 'weights_ai_coach_v6', 'weights_ai_coach_v5'];
+export const STORAGE_KEY = 'weights_ai_coach_v11';
+const LEGACY_KEYS = [
+  'weights_ai_coach_v10',
+  'weights_ai_coach_v9',
+  'weights_ai_coach_v8',
+  'weights_ai_coach_v7',
+  'weights_ai_coach_v6',
+  'weights_ai_coach_v5',
+];
 
 function buildSeedLifts(now) {
   const day = 86400000;
   const seed = {
     m_calf: { weight: 7.5, reps: 12, daysAgo: 3 },
-    m_leg_ext: { weight: 35, reps: 12, daysAgo: 3 },
+    m_leg_ext: { weight: 36, reps: 12, daysAgo: 3 },
     m_leg_press: { weight: 12.5, reps: 8, daysAgo: 3 },
-    m_leg_curl: { weight: 35, reps: 10, daysAgo: 3 },
-    m_lower_back: { weight: 25, reps: 12, daysAgo: 3 },
-    m_low_row: { weight: 35, reps: 10, daysAgo: 5 },
-    m_lat_pull: { weight: 40, reps: 10, daysAgo: 5 },
-    m_chest_press: { weight: 35, reps: 10, daysAgo: 5 },
+    m_leg_curl: { weight: 36, reps: 10, daysAgo: 3 },
+    m_lower_back: { weight: 25.3, reps: 12, daysAgo: 3 },
+    m_low_row: { weight: 34.3, reps: 10, daysAgo: 5 },
+    m_lat_pull: { weight: 39, reps: 10, daysAgo: 5 },
+    m_chest_press: { weight: 36, reps: 10, daysAgo: 5 },
     m_smith_incline: { weight: 7.5, reps: 8, daysAgo: 5 },
-    m_butterfly: { weight: 30, reps: 12, daysAgo: 5 },
+    m_butterfly: { weight: 29.3, reps: 12, daysAgo: 5 },
   };
 
   const lifts = {};
@@ -28,19 +35,20 @@ function buildSeedLifts(now) {
     if (m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
     const s = seed[m.id];
     if (s) {
-      const totalKg = totalMechanicalKg(m, s.weight);
+      const snappedW = snapMachineLoadKg(m, s.weight);
+      const totalKg = totalMechanicalKg(m, snappedW);
       const e1rm = estimate1RM(totalKg, s.reps, 2);
       const ts = now - s.daysAgo * day;
       lifts[m.id] = {
         e1rm,
         tareKg: m.tareKg || 0,
-        lastWeight: s.weight,
-        lastWorkingKg: s.weight,
+        lastWeight: snappedW,
+        lastWorkingKg: snappedW,
         lastRepMax: s.reps,
         progressionState: 'hold',
         lastReps: [s.reps, s.reps, s.reps],
         lastAt: ts,
-        history: [{ date: ts, e1rm, weightKg: s.weight }],
+        history: [{ date: ts, e1rm, weightKg: snappedW }],
       };
     }
   }
@@ -53,7 +61,8 @@ function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
   for (const [id, rec] of Object.entries(merged)) {
     const m = getMachineById(id);
     if (!m || !rec) continue;
-    const lastWork = Number(rec.lastWorkingKg ?? rec.lastWeight ?? m.baselineWorkKg) || m.baselineWorkKg;
+    const rawLastWork = Number(rec.lastWorkingKg ?? rec.lastWeight ?? m.baselineWorkKg) || m.baselineWorkKg;
+    const lastWork = snapMachineLoadKg(m, rawLastWork);
     const lastRep = Number(rec.lastRepMax ?? rec.lastReps?.[0] ?? m.baselineReps) || m.baselineReps;
     let upgradedE1rm = resolveMachineE1rm(m, rec);
     if (m.loadType === 'plate_per_side' && rec.tareKg !== (m.tareKg || 0)) {
@@ -63,6 +72,7 @@ function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
       ...rec,
       e1rm: upgradedE1rm,
       tareKg: m.tareKg || 0,
+      lastWeight: snapMachineLoadKg(m, Number(rec.lastWeight ?? lastWork) || lastWork),
       lastWorkingKg: lastWork,
       lastRepMax: lastRep,
       progressionState: rec.progressionState || 'hold',
@@ -71,10 +81,33 @@ function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
   return out;
 }
 
+/**
+ * Upgrade any in-progress activeSession in place so mid-workout page reloads immediately
+ * display exact Matrix pin + 2.3 kg add-on settings without losing logged sets!
+ */
+function upgradeActiveSessionLoads(session) {
+  if (!session || !Array.isArray(session.steps)) return null;
+  for (const st of session.steps) {
+    if (st?.type !== 'lift' || !Array.isArray(st.sets)) continue;
+    const m = getMachineById(st.stationId);
+    if (!m || m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
+    const allowZero = m.loadType === 'plate_per_side' && (Number(m.tareKg) || 0) >= 15;
+    for (const s of st.sets) {
+      if (Number(s.weightKg) > 0 || allowZero) {
+        s.weightKg = snapMachineLoadKg(m, s.weightKg, {
+          mainPinOnly: s.kind === 'warmup',
+          allowZero,
+        });
+      }
+    }
+  }
+  return session;
+}
+
 export function createDefaultState(now = Date.now()) {
   const day = 86400000;
   return {
-    version: 7,
+    version: 8,
     gymName: 'Manegg Motion',
     settings: {
       unit: 'kg',
@@ -142,8 +175,8 @@ export function createDefaultState(now = Date.now()) {
         peakBpm: 152,
         estKcal: 285,
         highlights: [
-          { name: 'Seated Leg Press', summary: '2×9 @ 12.5 kg', e1rmGain: 0 },
-          { name: 'Seated Leg Curl', summary: '3×10 @ 35 kg', e1rmGain: 0 },
+          { name: '45° Sled Leg Press', summary: '2×9 @ 12.5 kg/side', e1rmGain: 0 },
+          { name: 'Seated Leg Curl', summary: '3×10 @ 36 kg', e1rmGain: 0 },
         ],
       },
     ],
@@ -173,6 +206,7 @@ export function loadState() {
         const legacyRaw = localStorage.getItem(oldKey);
         if (legacyRaw) {
           const legacy = JSON.parse(legacyRaw);
+          const keepLiveSession = oldKey === 'weights_ai_coach_v10';
           return {
             ...defaults,
             settings: { ...defaults.settings, ...(legacy.settings || {}) },
@@ -193,9 +227,10 @@ export function loadState() {
               lifts: upgradeLiftsMap(legacy.partner?.lifts, {}),
             },
             wearable: { ...defaults.wearable, ...(legacy.wearable || {}) },
-            floorOverrides: {},
+            floorOverrides: keepLiveSession ? { ...(legacy.floorOverrides || {}) } : {},
             history: Array.isArray(legacy.history) ? legacy.history : defaults.history,
-            activeSession: null,
+            activeSession: keepLiveSession ? upgradeActiveSessionLoads(legacy.activeSession) : null,
+            timer: keepLiveSession ? { ...defaults.timer, ...(legacy.timer || {}) } : defaults.timer,
           };
         }
       }
@@ -222,6 +257,7 @@ export function loadState() {
       },
       wearable: { ...defaults.wearable, ...(parsed.wearable || {}) },
       floorOverrides: { ...(parsed.floorOverrides || {}) },
+      activeSession: upgradeActiveSessionLoads(parsed.activeSession),
       timer: { ...defaults.timer, ...(parsed.timer || {}) },
     };
   } catch {

@@ -20,6 +20,8 @@ import {
   displayedFromTotalKg,
   estimate1RM,
   roundToStep,
+  snapMachineLoadKg,
+  stepMachineLoadKg,
   getStepLabel,
   nudgeWeightKg,
   resolveMachineE1rm,
@@ -220,13 +222,12 @@ function pickCardioMachine(athlete, protocol, meso, floorOverrides = {}, now = D
 
 function calcWarmupDisplayedKg(machine, workDisplayedKg, fraction) {
   if (!machine || machine.loadType === 'bodyweight' || workDisplayedKg <= 0) return 0;
-  const stepInc = machine.stepKg || 2.5;
   const totalWork = totalMechanicalKg(machine, workDisplayedKg);
   const rawDisp = displayedFromTotalKg(machine, totalWork * fraction);
   const allowZero = machine.loadType === 'plate_per_side' && (Number(machine.tareKg) || 0) >= 15;
-  const rounded = roundToStep(rawDisp, stepInc, allowZero);
-  if (rounded >= workDisplayedKg && workDisplayedKg > stepInc) {
-    return roundToStep(workDisplayedKg - stepInc, stepInc, allowZero);
+  const rounded = snapMachineLoadKg(machine, rawDisp, { mainPinOnly: true, allowZero });
+  if (rounded >= workDisplayedKg) {
+    return stepMachineLoadKg(machine, workDisplayedKg, -1, { mainPinOnly: true, allowZero });
   }
   return rounded;
 }
@@ -237,8 +238,9 @@ export function buildLiftSets(machine, rx) {
   if (rx.warmupCount >= 2) {
     const w1 = calcWarmupDisplayedKg(machine, rx.weightKg, 0.5);
     let w2 = calcWarmupDisplayedKg(machine, rx.weightKg, 0.75);
-    if (w2 <= w1 && rx.weightKg - w1 >= (machine.stepKg || 2.5) * 2) {
-      w2 = roundToStep(w1 + (machine.stepKg || 2.5), machine.stepKg || 2.5);
+    if (w2 <= w1) {
+      const nextMainPin = stepMachineLoadKg(machine, w1, +1, { mainPinOnly: true });
+      if (nextMainPin < rx.weightKg) w2 = nextMainPin;
     }
     sets.push({
       kind: 'warmup',
@@ -1361,7 +1363,7 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
           s.repMin = Math.max(10, s.repMin + 2);
           s.repMax = Math.max(12, s.repMax + 2);
           s.targetReps = Math.round((s.repMin + s.repMax) / 2);
-          if (s.weightKg > 0) s.weightKg = roundToStep(s.weightKg * 0.9, m?.stepKg || 2.5);
+          if (s.weightKg > 0) s.weightKg = snapMachineLoadKg(m, s.weightKg * 0.9);
         }
       }
     }
@@ -1375,7 +1377,9 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
       const workSets = st.sets.filter((s) => s.kind === 'work');
       if (workSets.length >= 3) st.sets.pop();
       for (const s of st.sets) {
-        if (s.weightKg > 0) s.weightKg = roundToStep(s.weightKg * 0.92, m?.stepKg || 2.5);
+        if (s.weightKg > 0) {
+          s.weightKg = snapMachineLoadKg(m, s.weightKg * 0.92, { mainPinOnly: s.kind === 'warmup' });
+        }
       }
     }
     notes.push('−8% weight & −1 set (chronic 1RM protected)');

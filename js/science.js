@@ -187,14 +187,126 @@ export function roundToStep(valueKg, stepKg = 2.5, allowZero = false) {
 }
 
 /**
- * Unit-aware load step metadata & clean gym-increment nudger (`2.5 kg` in kg mode; `5 lb` stack / `2.5 lb` plate in lb mode).
+ * Photometrically verified Matrix Fitness metric weight-stack pin stickers & 2.3 kg (5 lb) add-ons:
+ * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row): 4.5, 11, 18, 25, 32, 39, 45, 52... kg + up to 2 × 2.3 kg
+ * - `ultra_standard` (Matrix Ultra G7-S single stations): 4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45... kg + 2.3 kg add-on
+ * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley): 2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25... kg
+ */
+export const MATRIX_STACK_PINS = {
+  magnum_heavy: [4.5, 11, 18, 25, 32, 39, 45, 52, 59, 66, 73, 79, 86, 93, 100, 107, 113, 120, 127, 134],
+  ultra_standard: [
+    4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45, 50, 54, 59, 64, 68, 73, 77, 82, 86, 91, 95, 100, 104,
+    108, 113, 118, 122, 127, 132, 136,
+  ],
+  crossover_2to1: [2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25, 27, 30, 32, 34, 36, 39, 41, 43, 45, 48, 50, 52],
+};
+
+const LADDER_CACHE = new Map();
+
+export function getMachineLoadLadder(machine, { mainPinOnly = false, allowZero = false } = {}) {
+  if (!machine || machine.loadType === 'cardio' || machine.loadType === 'bodyweight') return [];
+
+  if (machine.loadType === 'plate_per_side') {
+    const key = `plate:${allowZero ? 1 : 0}`;
+    if (!LADDER_CACHE.has(key)) {
+      const list = [];
+      if (allowZero) list.push({ kg: 0, pin: 0, addons: 0, addonKg: 0 });
+      for (let w = 2.5; w <= 180; w += 2.5) {
+        list.push({ kg: w, pin: w, addons: 0, addonKg: 0 });
+      }
+      LADDER_CACHE.set(key, list);
+    }
+    return LADDER_CACHE.get(key);
+  }
+
+  const mode = machine.stackMode || 'ultra_standard';
+  const key = `stack:${mode}:${mainPinOnly ? 1 : 0}`;
+  if (!LADDER_CACHE.has(key)) {
+    const pins = MATRIX_STACK_PINS[mode] || MATRIX_STACK_PINS.ultra_standard;
+    const maxAddons = mainPinOnly ? 0 : mode === 'magnum_heavy' ? 2 : mode === 'ultra_standard' ? 1 : 0;
+    const list = [];
+    for (const pin of pins) {
+      for (let a = 0; a <= maxAddons; a += 1) {
+        const kg = Math.round((pin + a * 2.3) * 10) / 10;
+        list.push({ kg, pin, addons: a, addonKg: 2.3 });
+      }
+    }
+    list.sort((x, y) => x.kg - y.kg);
+    LADDER_CACHE.set(key, list);
+  }
+  return LADDER_CACHE.get(key);
+}
+
+export function findNearestLadderEntry(machine, rawKg, opts = {}) {
+  const ladder = getMachineLoadLadder(machine, opts);
+  if (!ladder.length) return null;
+  const target = Math.max(0, Number(rawKg) || 0);
+  let best = ladder[0];
+  let bestDiff = Math.abs(best.kg - target);
+  for (let i = 1; i < ladder.length; i += 1) {
+    const d = Math.abs(ladder[i].kg - target);
+    if (d < bestDiff - 1e-6) {
+      best = ladder[i];
+      bestDiff = d;
+    }
+  }
+  return best;
+}
+
+export function snapMachineLoadKg(machine, rawKg, opts = {}) {
+  const entry = findNearestLadderEntry(machine, rawKg, opts);
+  if (entry) return entry.kg;
+  return roundToStep(rawKg, machine?.stepKg || 2.5, Boolean(opts.allowZero));
+}
+
+export function stepMachineLoadKg(machine, currentKg, direction = 1, opts = {}) {
+  const ladder = getMachineLoadLadder(machine, opts);
+  const dir = direction >= 0 ? 1 : -1;
+  if (!ladder.length) {
+    const step = machine?.stepKg || 2.5;
+    return Math.max(opts.allowZero ? 0 : step, Math.round(((Number(currentKg) || 0) + dir * step) * 100) / 100);
+  }
+  const cur = Number(currentKg) || 0;
+  if (dir > 0) {
+    for (let i = 0; i < ladder.length; i += 1) {
+      if (ladder[i].kg > cur + 0.08) return ladder[i].kg;
+    }
+    return ladder[ladder.length - 1].kg;
+  }
+  for (let i = ladder.length - 1; i >= 0; i -= 1) {
+    if (ladder[i].kg < cur - 0.08) return ladder[i].kg;
+  }
+  return ladder[0].kg;
+}
+
+export function formatPlateBreakdown(perSideKg) {
+  let rem = Math.round((Number(perSideKg) || 0) * 100) / 100;
+  if (rem <= 0) return '0 kg';
+  const plates = [20, 15, 10, 5, 2.5, 1.25];
+  const parts = [];
+  for (const p of plates) {
+    let count = 0;
+    while (rem >= p - 0.01) {
+      count += 1;
+      rem = Math.round((rem - p) * 100) / 100;
+    }
+    if (count === 1) parts.push(`${p}`);
+    else if (count > 1) parts.push(`${count}×${p}`);
+  }
+  if (rem >= 0.1) parts.push(`${Math.round(rem * 10) / 10}`);
+  return `${parts.join(' + ')} kg`;
+}
+
+/**
+ * Unit-aware load step metadata & physical Matrix pin / Olympic plate nudger.
  */
 export function getStepLabel(machine, unit = 'kg') {
   if (unit === 'lb') {
     const stepLb = machine?.loadType === 'plate_per_side' ? 2.5 : 5;
     return `${stepLb} lb`;
   }
-  return `${machine?.stepKg || 2.5} kg`;
+  if (machine?.loadType === 'plate_per_side') return '2.5 kg/side';
+  return '2.3 kg';
 }
 
 export function nudgeWeightKg(machine, currentKg, direction = 1, unit = 'kg') {
@@ -211,8 +323,7 @@ export function nudgeWeightKg(machine, currentKg, direction = 1, unit = 'kg') {
     nextLb = Math.max(stepLb, nextLb);
     return Math.round((nextLb / 2.20462) * 1000) / 1000;
   }
-  const stepKg = machine?.stepKg || 2.5;
-  return Math.max(stepKg, Math.round(((Number(currentKg) || 0) + dir * stepKg) * 100) / 100);
+  return stepMachineLoadKg(machine, currentKg, dir);
 }
 
 /**
@@ -405,27 +516,27 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
 
   let weightKg = 0;
   let pct1RM = 0.75;
-  const stepInc = machine.stepKg || 2.5;
 
   if (machine.loadType !== 'bodyweight' && currentE1rm > 0) {
     const rawTotalKg =
       inverseEpleyKg(currentE1rm, targetReps, rir) * (1 + meso.loadDelta * 0.6) * loadMult * rustMult;
     const rawDisplayedKg = displayedFromTotalKg(machine, rawTotalKg);
-    weightKg = roundToStep(rawDisplayedKg, stepInc);
+    weightKg = snapMachineLoadKg(machine, rawDisplayedKg);
 
-    // Step-aware Double Progression (eliminates rounding dead zones & yo-yo drops)
+    // Step-aware Double Progression along physical Matrix ladder (zero dead zones or yo-yo drops)
     const lastWorkKg = Number(liftRec?.lastWorkingKg ?? liftRec?.lastWeight) || 0;
     const lastRepMax = Number(liftRec?.lastRepMax) || repMax;
     const progState = liftRec?.progressionState || null;
 
     if (!isDiscounted && lastWorkKg > 0 && repMax <= lastRepMax) {
+      const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
       if (progState === 'step_up') {
-        const minStepped = roundToStep(lastWorkKg + stepInc, stepInc);
+        const minStepped = stepMachineLoadKg(machine, snappedLast, +1);
         if (weightKg < minStepped) weightKg = minStepped;
       } else if (progState === 'hold' && repMax === lastRepMax) {
-        if (weightKg < lastWorkKg) weightKg = lastWorkKg;
+        if (weightKg < snappedLast) weightKg = snappedLast;
       } else if (progState === 'step_down' && repMax === lastRepMax) {
-        const steppedDown = roundToStep(lastWorkKg - stepInc, stepInc);
+        const steppedDown = stepMachineLoadKg(machine, snappedLast, -1);
         if (weightKg > steppedDown) weightKg = steppedDown;
       }
     }
@@ -590,22 +701,60 @@ export function formatLoad(machine, weightKg, unit = 'kg') {
   if ((Number(weightKg) || 0) <= 0 && machine.loadType === 'plate_per_side') {
     const tare = Number(machine.tareKg) || 15;
     const tareDisp = unit === 'lb' ? `${Math.round(tare * 2.20462)} lb` : `${tare} kg`;
-    return { primary: `0 ${unit}`, sub: `empty bar/sled (${tareDisp})` };
+    return { primary: unit === 'lb' ? '0 lb' : '0 kg/side', sub: `Empty bar/sled (${tareDisp})` };
   }
-  const factor = unit === 'lb' ? 2.20462 : 1;
-  const rawVal = (Number(weightKg) || 0) * factor;
-  // Snap close half-pound / integer values cleanly in lb mode
-  const raw =
-    unit === 'lb'
-      ? Math.abs(rawVal - Math.round(rawVal * 2) / 2) < 0.12
+  if (unit === 'lb') {
+    const rawVal = (Number(weightKg) || 0) * 2.20462;
+    const raw =
+      Math.abs(rawVal - Math.round(rawVal * 2) / 2) < 0.12
         ? Math.round(rawVal * 2) / 2
-        : Math.round(rawVal * 10) / 10
-      : Math.round(rawVal * 10) / 10;
-  const numStr = Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
-  if (machine.loadType === 'plate_per_side') {
-    return { primary: `${numStr} ${unit}`, sub: 'plates per side' };
+        : Math.round(rawVal * 10) / 10;
+    const numStr = Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
+    if (machine.loadType === 'plate_per_side') {
+      return { primary: `${numStr} lb`, sub: 'plates per side' };
+    }
+    return { primary: `${numStr} lb`, sub: 'weight stack pin' };
   }
-  return { primary: `${numStr} ${unit}`, sub: 'weight stack pin' };
+
+  // Exact metric Matrix Fitness pin + 2.3 kg add-on & Olympic plate formatting
+  if (machine.loadType === 'plate_per_side') {
+    const raw = Math.round((Number(weightKg) || 0) * 100) / 100;
+    const numStr = Number.isInteger(raw) ? String(raw) : String(raw);
+    const breakdown = formatPlateBreakdown(raw);
+    const totalKg = Math.round(totalMechanicalKg(machine, raw));
+    return {
+      primary: `${numStr} kg/side`,
+      sub: `Each side: ${breakdown} · (${totalKg} kg total)`,
+    };
+  }
+
+  const entry = findNearestLadderEntry(machine, weightKg);
+  if (entry) {
+    const pinStr = Number.isInteger(entry.pin) ? String(entry.pin) : entry.pin.toFixed(1);
+    if (entry.addons === 0) {
+      return {
+        primary: `${pinStr} kg`,
+        sub:
+          machine.stackMode === 'crossover_2to1'
+            ? `Pin at ${pinStr} · Pulley #15–16`
+            : `Pin at ${pinStr} · no add-on`,
+      };
+    }
+    if (entry.addons === 1) {
+      return {
+        primary: `${pinStr} + 2.3 kg`,
+        sub: `Pin at ${pinStr} + one 2.3 kg weight (${entry.kg} kg)`,
+      };
+    }
+    return {
+      primary: `${pinStr} + 2×2.3 kg`,
+      sub: `Pin at ${pinStr} + two 2.3 kg weights (${entry.kg} kg)`,
+    };
+  }
+
+  const raw = Math.round((Number(weightKg) || 0) * 10) / 10;
+  const numStr = Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
+  return { primary: `${numStr} kg`, sub: 'weight stack pin' };
 }
 
 export function formatRepRange(repMin, repMax, fallbackReps = 8) {
