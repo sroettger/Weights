@@ -6,6 +6,9 @@ import { GYM_MACHINES, getMachineById } from './floor.js';
 import { totalMechanicalKg, estimate1RM, resolveMachineE1rm, snapMachineLoadKg } from './science.js';
 import { generateSyncDeviceId } from './sync.js';
 
+export const DEFAULT_GOOGLE_CLIENT_ID =
+  '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
+
 export const STORAGE_KEY = 'weights_ai_coach_v11';
 const LEGACY_KEYS = [
   'weights_ai_coach_v10',
@@ -15,6 +18,11 @@ const LEGACY_KEYS = [
   'weights_ai_coach_v6',
   'weights_ai_coach_v5',
 ];
+
+let onSaveListener = null;
+export function setSaveStateListener(fn) {
+  onSaveListener = typeof fn === 'function' ? fn : null;
+}
 
 function buildSeedLifts(now) {
   const day = 86400000;
@@ -56,7 +64,7 @@ function buildSeedLifts(now) {
   return lifts;
 }
 
-function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
+export function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
   const merged = { ...fallbackLifts, ...(rawLifts || {}) };
   const out = {};
   for (const [id, rec] of Object.entries(merged)) {
@@ -244,17 +252,28 @@ export function createDefaultState(now = Date.now()) {
     partnerSync: {
       deviceId: generateSyncDeviceId(),
     },
+    cloudSync: {
+      sub: '',
+      email: '',
+      name: '',
+      picture: '',
+      driveFileId: '',
+      lastSyncedAt: 0,
+      lastError: '',
+      driveApiEnableUrl: '',
+    },
     wearable: {
       deviceType: 'fitbit_air',
       restingHr: 58,
       maxHr: 188,
-      googleHealthClientId: '',
+      googleHealthClientId: DEFAULT_GOOGLE_CLIENT_ID,
       googleHealthClientSecret: '',
       googleHealthAutoWrite: true,
       googleHealthAuth: null,
       googleHealthSummary: null,
       uploadedSessionIds: {},
     },
+    updatedAt: 0,
     floorOverrides: {},
     activeSession: null,
     history: [
@@ -302,8 +321,13 @@ export function loadState() {
         if (legacyRaw) {
           const legacy = JSON.parse(legacyRaw);
           const keepLiveSession = oldKey === 'weights_ai_coach_v10';
+          const legWearable = { ...defaults.wearable, ...(legacy.wearable || {}) };
+          if (!legWearable.googleHealthClientId) {
+            legWearable.googleHealthClientId = DEFAULT_GOOGLE_CLIENT_ID;
+          }
           return {
             ...defaults,
+            updatedAt: Number(legacy.updatedAt) || Date.now(),
             settings: { ...defaults.settings, ...(legacy.settings || {}) },
             athlete: {
               ...defaults.athlete,
@@ -326,7 +350,8 @@ export function loadState() {
             partnerSync: {
               deviceId: legacy.partnerSync?.deviceId || defaults.partnerSync.deviceId,
             },
-            wearable: { ...defaults.wearable, ...(legacy.wearable || {}) },
+            cloudSync: { ...defaults.cloudSync, ...(legacy.cloudSync || {}) },
+            wearable: legWearable,
             floorOverrides: keepLiveSession ? { ...(legacy.floorOverrides || {}) } : {},
             history: Array.isArray(legacy.history) ? legacy.history : defaults.history,
             activeSession: keepLiveSession ? upgradeActiveSessionLoads(legacy.activeSession) : null,
@@ -338,9 +363,14 @@ export function loadState() {
     }
 
     const parsed = JSON.parse(raw);
+    const mergedWearable = { ...defaults.wearable, ...(parsed.wearable || {}) };
+    if (!mergedWearable.googleHealthClientId) {
+      mergedWearable.googleHealthClientId = DEFAULT_GOOGLE_CLIENT_ID;
+    }
     return {
       ...defaults,
       ...parsed,
+      updatedAt: Number(parsed.updatedAt) || 0,
       settings: { ...defaults.settings, ...(parsed.settings || {}) },
       athlete: {
         ...defaults.athlete,
@@ -360,7 +390,8 @@ export function loadState() {
       partnerSync: {
         deviceId: parsed.partnerSync?.deviceId || defaults.partnerSync.deviceId,
       },
-      wearable: { ...defaults.wearable, ...(parsed.wearable || {}) },
+      cloudSync: { ...defaults.cloudSync, ...(parsed.cloudSync || {}) },
+      wearable: mergedWearable,
       floorOverrides: { ...(parsed.floorOverrides || {}) },
       activeSession: upgradeActiveSessionLoads(parsed.activeSession),
       timer: { ...defaults.timer, ...(parsed.timer || {}) },
@@ -370,9 +401,15 @@ export function loadState() {
   }
 }
 
-export function saveState(state) {
+export function saveState(state, { touchUpdatedAt = true, skipCloudHook = false } = {}) {
   try {
+    if (touchUpdatedAt && state) {
+      state.updatedAt = Date.now();
+    }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (!skipCloudHook && onSaveListener) {
+      onSaveListener(state);
+    }
   } catch {
     // Ignore storage quota errors
   }

@@ -188,9 +188,7 @@ export function renderOnboardingStage(state, draft = null) {
     experience: 'moderate',
   };
 
-  const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
-  const ghAuth = state.wearable?.googleHealthAuth;
-  const isGhConnected = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
+  const cloudEmail = String(state.cloudSync?.email || '').trim();
 
   const expLevels = [
     { id: 'beginner', label: 'New / Light' },
@@ -203,19 +201,21 @@ export function renderOnboardingStage(state, draft = null) {
       <div class="onboard-card">
         <div class="deck-status-row">
           <span class="deck-status-pill">● Custom Coach Setup</span>
-          <span class="mono" style="color:var(--text-secondary);">~20 sec</span>
+          ${
+            cloudEmail
+              ? `<span class="mono" style="color:var(--accent-green);font-size:0.74rem;">✓ ${esc(cloudEmail)}</span>`
+              : `<button type="button" class="deck-foot-link is-walk" data-action="google-signin">☁️ Sign in with Google →</button>`
+          }
         </div>
 
         <div>
           <h2 class="deck-station-title">Build Your Custom Plan</h2>
-          <div class="deck-station-sub">Set your goals and profile so weights, exercises, and recovery adapt to you.</div>
+          <div class="deck-station-sub">${
+            cloudEmail
+              ? 'Choose your goals below — your plan &amp; workouts will auto-sync across devices.'
+              : 'Set your goals below, or sign in with Google above to restore an existing plan.'
+          }</div>
         </div>
-
-        ${
-          hasGhCreds && !isGhConnected
-            ? `<div class="deck-station-cue is-adapted">✓ Google Health OAuth ready — connect your account in 1 tap after setup</div>`
-            : ''
-        }
 
         <div class="field-grid-3">
           <div class="field">
@@ -316,8 +316,17 @@ function renderBriefingStage(state, session, partnerSnap = null) {
   const rd = session.readiness;
   const isWarn = rd.tier !== 'prime' && rd.tier !== 'ready';
   const ghAuth = state.wearable?.googleHealthAuth;
-  const isGhSynced = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
-  const hasGhCredsOnly = !isGhSynced && Boolean(state.wearable?.googleHealthClientId);
+  const hasActiveToken = Boolean(
+    ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now())
+  );
+  const isGhSynced = Boolean(hasActiveToken && state.wearable?.googleHealthSummary);
+  const cloudEmail = String(state.cloudSync?.email || '').trim();
+  const hasDriveScope = String(ghAuth?.scope || '').includes('drive.appdata');
+  const needsGoogleSignIn = !cloudEmail || (!hasDriveScope && !hasActiveToken);
+  const needsQuickTokenRefresh =
+    Boolean(cloudEmail) &&
+    !hasActiveToken &&
+    Date.now() - (Number(state.cloudSync?.lastSyncedAt) || 0) > 6 * 3600 * 1000;
 
   const statusText = isGhSynced ? `Google Health Synced · ${rd.label}` : `${rd.label}${rd.summary ? ` · ${rd.summary}` : ''}`;
   const phaseLabel =
@@ -418,8 +427,10 @@ function renderBriefingStage(state, session, partnerSnap = null) {
           👥 Partner Mode
         </button>
         ${
-          hasGhCredsOnly
-            ? `<button type="button" class="deck-foot-link is-walk" data-action="gh-quick-connect">🔗 Connect Google Health →</button>`
+          needsGoogleSignIn
+            ? `<button type="button" class="deck-foot-link is-walk" data-action="google-signin">☁️ Sign in with Google →</button>`
+            : needsQuickTokenRefresh
+            ? `<button type="button" class="deck-foot-link is-walk" data-action="google-quick-sync">🔄 Sync Cloud →</button>`
             : ''
         }
       </div>
@@ -1453,53 +1464,34 @@ export function renderWearableModalBody(state, snap) {
             <button type="button" class="btn btn-secondary btn-sm" data-action="gh-disconnect">Disconnect</button>
           </div>
         `
-            : ''
-        }
-
-        ${
-          hasGhCreds
-            ? `<button type="button" class="btn btn-secondary btn-sm" data-action="share-device-invite">
-                📲 Share Setup &amp; Google Health Link for 2nd Phone ↗
-              </button>`
-            : ''
+            : `
+          <button type="button" class="btn btn-primary" data-action="google-signin">
+            Sign in with Google · Connect Health &amp; Cloud Sync →
+          </button>
+        `
         }
 
         ${ghGridHtml}
 
-        <details class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;" ${isGhConnected ? '' : 'open'}>
+        <details class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
           <summary style="cursor:pointer;font-size:0.82rem;font-weight:700;">
-            ${isGhConnected ? 'OAuth Credentials & Setup Checklist' : '3-Min Google Cloud PKCE Setup Checklist'}
+            Advanced OAuth Client Override (Optional)
           </summary>
-
-          <ol class="setup-steps" style="margin-top:6px;">
-            <li>In <strong>Google Cloud Console → APIs &amp; Services → Library</strong>, enable <strong>Google Health API</strong>.</li>
-            <li>
-              In <strong>Google Auth Platform → Audience / Data Access</strong>, add these 4 scopes &amp; add each user's Gmail under <strong>Test Users</strong> (keep Publishing status in <strong>Testing</strong> mode):
-              <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <code class="mono" style="font-size:0.68rem;opacity:0.85;">sleep.readonly · activity_and_fitness (read+write) · health_metrics.readonly</code>
-                <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.7rem;" data-action="gh-copy-scopes">Copy 4 Scopes</button>
-              </div>
-            </li>
-            <li>
-              In <strong>Credentials → Create OAuth client ID → Web application</strong>, add Authorized Redirect URI:
-              <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <code class="mono" style="font-size:0.7rem;word-break:break-all;">${esc(redirectUri)}</code>
-                <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.7rem;" data-action="gh-copy-redirect">Copy URI</button>
-              </div>
-            </li>
-          </ol>
+          <div class="spec-tile-sub">
+            Built-in Google OAuth Client ID is pre-configured out of the box. Optional: enter a Client Secret below only if you want offline PKCE refresh tokens on this device.
+          </div>
 
           <form id="google-health-form" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
             <div class="field">
-              <label for="gh-client-id">OAuth Client ID (or paste downloaded Google JSON here)</label>
-              <input id="gh-client-id" name="clientId" class="field-input mono" type="text" placeholder="...apps.googleusercontent.com or paste {&quot;web&quot;:...}" value="${esc(state.wearable.googleHealthClientId || '')}" />
+              <label for="gh-client-id">OAuth Client ID (or paste downloaded Google JSON)</label>
+              <input id="gh-client-id" name="clientId" class="field-input mono" type="text" placeholder="...apps.googleusercontent.com" value="${esc(state.wearable.googleHealthClientId || '')}" />
             </div>
             <div class="field">
-              <label for="gh-client-secret">Client Secret (enables permanent PKCE offline refresh)</label>
-              <input id="gh-client-secret" name="clientSecret" class="field-input mono" type="password" autocomplete="off" placeholder="GOCSPX-... (auto-filled if you paste JSON above)" value="${esc(state.wearable.googleHealthClientSecret || '')}" />
+              <label for="gh-client-secret">Client Secret (optional — enables offline refresh)</label>
+              <input id="gh-client-secret" name="clientSecret" class="field-input mono" type="password" autocomplete="off" placeholder="GOCSPX-... (optional)" value="${esc(state.wearable.googleHealthClientSecret || '')}" />
             </div>
-            <button type="submit" class="btn btn-primary btn-sm">
-              ${isGhConnected ? 'Reconnect / Refresh Consent' : 'Connect Google Health (PKCE)'}
+            <button type="submit" class="btn btn-secondary btn-sm">
+              Save &amp; Re-Authenticate
             </button>
           </form>
         </details>
@@ -1759,8 +1751,72 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
     ? `Active temporary group with ${session.livePartnerName || session.tempGroup?.peerName || 'Partner'}`
     : 'Find partner on local network for a temporary shared workout';
 
+  const cloud = state.cloudSync || {};
+  const isSignedIn = Boolean(cloud.email);
+  const hasDriveScope = String(ghAuth?.scope || '').includes('drive.appdata');
+  const cloudSyncedText = cloud.lastSyncedAt
+    ? `Synced ${formatRelativeDays(cloud.lastSyncedAt)}`
+    : 'Not synced yet';
+
+  const accountSectionHtml = isSignedIn
+    ? `
+      <div class="sheet-section">
+        <span class="sheet-label">Google Account &amp; Cloud Sync</span>
+        <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="min-width:0;">
+              <strong style="font-size:0.88rem;">${esc(cloud.name || cloud.email)}</strong>
+              <div class="spec-tile-sub" style="word-break:break-all;">${esc(cloud.email)} · ${esc(cloudSyncedText)}</div>
+            </div>
+            <span class="chip ${cloud.lastError ? 'is-warn' : 'is-prime'}">${
+        cloud.lastError ? 'Setup Needed' : 'Cloud Active'
+      }</span>
+          </div>
+
+          ${
+            cloud.driveApiEnableUrl
+              ? `
+            <div class="cue-line is-adapted" style="flex-direction:column;align-items:flex-start;gap:6px;">
+              <span>1-time setup: Enable <strong>Google Drive API</strong> in your Cloud project so workouts save to <code>appDataFolder</code>:</span>
+              <a href="${esc(cloud.driveApiEnableUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">
+                Enable Google Drive API ↗
+              </a>
+            </div>`
+              : cloud.lastError
+              ? `<div class="cue-line"><span>${esc(cloud.lastError)}</span></div>`
+              : ''
+          }
+
+          <div class="pill-row">
+            ${
+              !hasDriveScope
+                ? `<button type="button" class="btn btn-primary btn-sm" data-action="google-signin">Authorize Cloud Backup →</button>`
+                : `<button type="button" class="btn btn-primary btn-sm" data-action="google-sync-now">Sync Now</button>`
+            }
+            <button type="button" class="btn btn-secondary btn-sm" data-action="google-switch-account">Switch Account</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="google-signout">Sign Out</button>
+          </div>
+        </div>
+      </div>
+    `
+    : `
+      <div class="sheet-section">
+        <span class="sheet-label">Google Account &amp; Cloud Sync</span>
+        <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+          <div class="spec-tile-sub">
+            Sign in with Google to automatically store and sync your custom plan, lift weights, and workout history across phones &amp; laptops (plus connect Google Health).
+          </div>
+          <button type="button" class="btn btn-primary" data-action="google-signin">
+            ☁️ Sign in with Google →
+          </button>
+        </div>
+      </div>
+    `;
+
   return `
     <div class="sheet-section" style="gap:14px;">
+      ${accountSectionHtml}
+
       <div class="sheet-section">
         <span class="sheet-label">Coaching &amp; Health</span>
         <div class="settings-menu-group">
@@ -2059,15 +2115,13 @@ export function renderPartnerModalBody(state, session, partnerSnap = null) {
 
       <div class="list-card" style="flex-direction:column;align-items:stretch;gap:7px;">
         <div>
-          <span class="sheet-label">Set Up App on a 2nd Phone</span>
+          <span class="sheet-label">Install on Another Device</span>
           <div class="spec-tile-sub" style="margin-top:2px;">
-            First time installing on your partner's phone? Share a setup link${
-              hasGhCreds ? ' with your Google Health OAuth Client ID/Secret pre-filled' : ''
-            } so she gets her own custom plan &amp; Google Health login.
+            Your partner can open the app directly on their phone, build their custom plan, and sign in with their own Google account.
           </div>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" data-action="share-device-invite">
-          📲 Share 1-Time App${hasGhCreds ? ' &amp; Google Health' : ''} Setup Link ↗
+          📲 Share App Link ↗
         </button>
       </div>
     </div>

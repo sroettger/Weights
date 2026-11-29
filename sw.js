@@ -1,4 +1,4 @@
-const CACHE_NAME = 'weights-ai-coach-v26';
+const CACHE_NAME = 'weights-ai-coach-v27';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './css/styles.css',
   './js/app.js',
   './js/audio.js',
+  './js/cloud-sync.js',
   './js/floor.js',
   './js/form-coach.js',
   './js/matrix-catalog.js',
