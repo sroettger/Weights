@@ -17,38 +17,46 @@ class GymFeedback {
   }
 
   ensureAudio() {
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
+    try {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.ctx = new AudioCtx();
+        }
       }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    } catch {
+      return null;
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
   }
 
   playTone(freq, duration = 0.12, startOffset = 0, gainPeak = 0.14, type = 'sine') {
-    const ctx = this.ensureAudio();
-    if (!ctx) return;
+    try {
+      const ctx = this.ensureAudio();
+      if (!ctx) return;
 
-    const now = ctx.currentTime + startOffset;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+      const now = ctx.currentTime + startOffset;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
 
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
 
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    } catch {
+      // Never allow Web Audio quirks to interrupt workout flow
+    }
   }
 
   playSetComplete(soundEnabled) {
@@ -56,6 +64,10 @@ class GymFeedback {
     if (!soundEnabled) return;
     this.playTone(587.33, 0.09, 0, 0.09, 'triangle');
     this.playTone(880, 0.12, 0.06, 0.1, 'sine');
+  }
+
+  playLogConfirm(soundEnabled) {
+    this.playSetComplete(soundEnabled);
   }
 
   playCountdownTick(soundEnabled) {

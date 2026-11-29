@@ -487,7 +487,7 @@ document.addEventListener('click', (event) => {
     }
     case 'log-reps': {
       feedback.ensureAudio();
-      feedback.playLogConfirm(state.settings.sound);
+      feedback.playSetComplete(state.settings.sound);
       const actualReps = parseInt(btn.dataset.reps, 10) || 8;
       const outcome = recordLiftSetAndAdapt(
         sess,

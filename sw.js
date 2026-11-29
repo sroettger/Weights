@@ -1,4 +1,4 @@
-const CACHE_NAME = 'weights-ai-coach-v16';
+const CACHE_NAME = 'weights-ai-coach-v17';
 const ASSETS = [
   './',
   './index.html',
@@ -42,7 +42,7 @@ self.addEventListener('fetch', (event) => {
   // Network-first so deployed updates take effect immediately on reload,
   // with instant offline cache fallback for basement/no-signal gyms.
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((response) => {
         if (response && response.ok) {
           const copy = response.clone();
