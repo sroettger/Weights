@@ -1,26 +1,21 @@
 /**
  * Weights — Manegg Motion Architectural Floor Plan & Official Matrix Fitness Catalog Mapping (28m × 18m)
  *
- * Verified against BOTH photo batches — including the 9 mirror-free Section 1 photos (`PXL_20261125_*.jpg`):
- * 1. North Wall (y = 0.8m, x = 0.8..10.4m — NO NE hallway; earlier apparent hallway was East Mirror #1 reflection):
- *    NW Door (1.6..2.5m) -> MG-MR47 MEGA Power Rack (4.6m) -> WC Women (6.2..7.1m) -> WC Men (7.7..8.6m)
- *    -> First-Aid/AED + Grey corner pilaster (9.4m) -> meets East Mirror #1 wall at x = 10.4m.
- * 2. East Building Core & West-Facing Mirrors (Steps INWARD / Westward, not Eastward!):
- *    - Mirror Wall #1 (x = 10.4m, y = 0.8..8.4m): MG-A78 Olympic Flat Bench backed against North end (y = 3.2m, facing West)
- *      + MG-A538 3-Tier Dumbbell Rack (y = 4.2..8.2m) + MG-A62 Scott Preacher (6.5, 4.5) + 2 × MG-A85 Adjustable Benches.
- *    - 1.0m INWARD (Westward) wall step at y = 8.4m (x = 10.4m -> 9.4m) right South of the Dumbbell Rack!
- *    - Mirror Wall #2 (x = 9.4m, y = 8.4..12.1m): sits directly behind the 4-Stack's Lat Pulldown seat.
- *    - Raw Concrete Column + wipe bin (x = 9.4m, y = 12.1m), then WIDE 4.7m South-East opening (y = 12.5..17.2m) into Section 2!
- * 3. West Courtyard Window Wall (x = 0.8m for y = 0.8..9.9m, stepping 0.8m INWARD/East to x = 1.6m for y = 9.9..17.2m):
- *    MG-A52 45° Back Ext (2.0m) -> MG-PL62 Smith Machine (4.9m) -> Wipe bin/pilaster (6.4m) -> MG-PL70 45° Leg Press (8.3m)
- *    -> [0.8m inward step at y = 9.9m] -> MG-PL12 Vertical Bench Press (11.7m) -> MG-A79 Olympic Incline Bench (14.2m)
- *    -> Double Glass Courtyard Exit Doors in SW corner (y = 14.9..16.9m).
- * 4. Center-South Cable Island (centered at x = 6.8m):
- *    MG-5STACK 4-Stack Core at (6.8, 9.8) [West: Low Row; East: Lat Pulldown; North: Triceps Pushdown; South: Hi-Lo #1]
- *    bridged South to MG-924 Crossover Column at (6.8, 13.6) + standalone MG-PL77 Seated Calf right at (7.8, 14.4)!
- * 5. South Courtyard Window Wall (y = 17.2m):
- *    MG-PL76 Standing Calf ("MANEGG MOTION" glass, x = 3.1m) -> MG-A96 GHD Bench (x = 5.7m) -> Pilaster (7.0m)
- *    -> G7-S78 Ultra Glute (x = 8.9m) -> Ultra Console Pair + G7-S74/75 Hip Adductor/Abductor entering Section 2.
+ * Verified against Section 1 (`PXL_20261125_*.jpg`) AND Middle Section / Section 2 (`PXL_20261129_*.jpg`):
+ * 1. U-Shaped Building Footprint around Central Concrete Core (`x = 9.4..20.6m, y = 0.8..12.1m`):
+ *    - West Wing (Section 1, `x = 0.8..10.4m, y = 0.8..17.2m`): NW Door -> MG-MR47 Power Rack -> WC Women/Men
+ *      -> East Mirror #1 (`x = 10.4m`) -> 1.0m inward step at `y = 8.4m` -> East Mirror #2 (`x = 9.4m`) behind Lat Pulldown
+ *      -> Concrete Corner Column at `(9.4, 12.1)`.
+ *    - Middle Corridor (Section 2, `x = 8.2..20.8m, y = 12.1..17.2m` — 5.1m wide, zero mirrors!):
+ *      * North Raw-Concrete Core Wall (`y = 12.1m, x = 9.4..20.6m`) — 6 Matrix Ultra Console stations (W -> E):
+ *        G7-S70 Seated Leg Press (10.8m) -> G7-S71 Leg Ext (12.8m) -> G7-S72 Seated Leg Curl (14.4m)
+ *        -> G7-S52 Back Ext (16.1m) -> G7-S13 Chest Press (17.9m) -> G7-S22 Pec Fly / Rear Delt (19.8m, at East concrete corner!).
+ *      * South Courtyard Window Wall (`y = 17.2m`) — 6 Matrix Ultra Console stations (W -> E):
+ *        Back-to-back G7-S74 Hip Adductor (8.9m, facing E) + G7-S75 Hip Abductor (10.7m, facing W)
+ *        -> G7-S78 Standing Glute (13.0m) -> G7-S51 Ab Crunch (15.1m) -> G7-S55 Rotary Torso (16.9m)
+ *        -> Open "MANEGG MOTION" window bay -> G7-S23 Shoulder Press (19.9m) -> SE Glass Courtyard Door (`x = 20.9..21.8m`).
+ *    - East Wing (Section 3, `x = 20.6..27.4m, y = 0.8..17.2m` — visible beyond `x = 20.6m` concrete corner):
+ *      3 × E-ONYX Ellipticals + Rower along SE window, Treadmills + AirBike along East window, ClimbMills + Functional Trainer North.
  */
 
 import { getMatrixModel } from './matrix-catalog.js';
@@ -34,21 +29,22 @@ export const FLOOR_DIMS = {
   westStepIn: 0.8,
   eastStepY: 8.4,
   eastStepIn: 1.0,
+  sec2OpenY: 12.1,
+  coreEastX: 19.4,
 };
 
 export const FLOOR_ZONES = [
   { id: 'racks_db', code: '1A', name: 'Free Weights & Racks', x: 0.8, y: 0.8, w: 9.6, h: 7.6 },
   { id: 'window_plate', code: '1B', name: 'West & South Window · Magnum Plate-Loaded', x: 0.8, y: 3.6, w: 3.8, h: 13.6 },
   { id: 'pull', code: '1C', name: '4-Stack Cable & Crossover', x: 4.2, y: 8.8, w: 4.8, h: 6.0 },
-  { id: 'ultra_seam', code: '2A', name: 'South Window · Ultra Console Row', x: 8.0, y: 13.0, w: 6.4, h: 4.2 },
-  { id: 'push', code: '2A', name: 'Section 2 · Press & Fly', x: 15.8, y: 8.6, w: 11.4, h: 4.0 },
-  { id: 'lower', code: '2B', name: 'Section 2 · Lower Body', x: 15.8, y: 12.8, w: 11.4, h: 4.4 },
-  { id: 'core', code: '2C', name: 'Section 2 · Core & Mat', x: 15.8, y: 5.4, w: 11.4, h: 3.2 },
-  { id: 'cardio', code: '2D', name: 'Cardio Deck (Unmapped)', x: 15.8, y: 0.8, w: 11.4, h: 4.4 },
+  { id: 'lower', code: '2A', name: 'Middle Section · Concrete Wall (Ultra Legs)', x: 9.5, y: 12.1, w: 6.0, h: 2.4 },
+  { id: 'push', code: '2B', name: 'Middle Section · Concrete & Window (Ultra Upper)', x: 17.2, y: 12.1, w: 4.0, h: 5.1 },
+  { id: 'core', code: '2C', name: 'Middle Section · Ultra Core, Back & Hip', x: 8.2, y: 14.8, w: 9.4, h: 2.4 },
+  { id: 'cardio', code: '3A', name: 'Section 3 · East Cardio & Turf Wing', x: 21.0, y: 0.8, w: 6.2, h: 16.4 },
 ];
 
 export const FLOOR_FIXTURES = [
-  // North & Free-Weight Bay (Verified in PXL_20261125_082452589 & 082548467)
+  // Section 1: North & Free-Weight Bay (Verified in PXL_20261125_082452589 & 082548467)
   { id: 'fx_hyper', matrixCode: 'MG-A52', label: '45° Back', x: 1.25, y: 1.5, w: 1.34, h: 0.76 },
   { id: 'fx_rack', matrixCode: 'MG-MR47', label: 'Power Rack', x: 3.6, y: 0.95, w: 2.07, h: 2.06 },
   { id: 'fx_bb_tree', matrixCode: 'MG-A98', label: 'Barbells', x: 3.65, y: 3.85, w: 1.45, h: 0.9 },
@@ -57,24 +53,32 @@ export const FLOOR_FIXTURES = [
   { id: 'fx_db_b1', matrixCode: 'MG-A85', label: '', x: 5.35, y: 5.45, w: 1.35, h: 0.75 },
   { id: 'fx_db_b2', matrixCode: 'MG-A85', label: '', x: 5.75, y: 7.05, w: 1.35, h: 0.75 },
   { id: 'fx_db_rack', matrixCode: 'MG-A538', label: 'Dumbbells', x: 9.4, y: 4.15, w: 0.85, h: 4.1 },
-  // West & South Courtyard Window Walls (Verified in PXL_20261125_082458833, 082506722, 082542446, 082551976)
+  // Section 1: West & South Courtyard Window Walls + Center Cable Island
   { id: 'fx_pl_press', matrixCode: 'MG-PL12', label: 'Vert Press', x: 1.95, y: 10.85, w: 1.47, h: 1.69 },
   { id: 'fx_inc_bb', matrixCode: 'MG-A79', label: 'Incline Bar', x: 2.35, y: 13.45, w: 1.75, h: 1.28 },
   { id: 'fx_ghd', matrixCode: 'MG-A96', label: 'GHD', x: 4.85, y: 15.85, w: 1.65, h: 0.85 },
-  // Center Cable Island + Seated Calf + South-East Ultra Seam
   { id: 'fx_4stack', matrixCode: 'MG-5STACK', label: '4-Stack', x: 6.15, y: 9.15, w: 1.3, h: 1.3 },
-  { id: 'fx_seated_calf', matrixCode: 'MG-PL77', label: 'Seated Calf', x: 7.3, y: 13.95, w: 1.35, h: 0.8 },
-  { id: 'fx_glute_kick', matrixCode: 'G7-S78', label: 'Glute Kick', x: 8.45, y: 15.65, w: 0.9, h: 1.32 },
-  { id: 'fx_ultra_col', matrixCode: 'G7-S74', label: 'Hip Add', x: 10.05, y: 13.15, w: 1.35, h: 1.4 },
-  { id: 'fx_hip_abd', matrixCode: 'G7-S75', label: 'Hip Abd', x: 11.45, y: 15.15, w: 1.73, h: 1.82 },
+  { id: 'fx_seated_calf', matrixCode: 'MG-PL77', label: 'Seated Calf', x: 7.35, y: 14.0, w: 1.35, h: 0.8 },
+  // Section 2: South Window Row Matrix Ultra Fixtures (Verified in PXL_20261129_135134388..135213917)
+  { id: 'fx_hip_add', matrixCode: 'G7-S74', label: 'Hip Add', x: 8.15, y: 15.65, w: 1.5, h: 1.05 },
+  { id: 'fx_hip_abd', matrixCode: 'G7-S75', label: 'Hip Abd', x: 9.95, y: 15.65, w: 1.5, h: 1.05 },
+  { id: 'fx_glute_kick', matrixCode: 'G7-S78', label: 'Glute Kick', x: 12.25, y: 15.75, w: 1.5, h: 0.95 },
+  { id: 'fx_rotary_torso', matrixCode: 'G7-S55', label: 'Torso Rot', x: 16.3, y: 15.6, w: 1.18, h: 1.25 },
+  // Section 3 Preview: Visible SE Window Elliptical Trio (`zoom_hip_thrust_se.jpg`)
+  { id: 'fx_ellip_1', matrixCode: 'E-ONYX', label: 'Elliptical', x: 22.1, y: 15.3, w: 1.1, h: 1.4 },
+  { id: 'fx_ellip_2', matrixCode: 'E-ONYX', label: '', x: 23.4, y: 15.3, w: 1.1, h: 1.4 },
+  { id: 'fx_ellip_3', matrixCode: 'E-ONYX', label: '', x: 24.7, y: 15.3, w: 1.1, h: 1.4 },
 ];
 
 export const FLOOR_PILLARS = [
   { x: 0.85, y: 3.15, w: 0.5, h: 0.5 }, // West wall pilaster 1
   { x: 0.85, y: 6.35, w: 0.5, h: 0.5 }, // West wall pilaster 2 (+ black wipe bin)
   { x: 9.35, y: 0.85, w: 0.5, h: 0.5 }, // NE grey corner pilaster next to Men's WC & AED
-  { x: 6.95, y: 16.65, w: 0.5, h: 0.5 }, // South window pilaster
-  { x: 9.1, y: 11.95, w: 0.65, h: 0.65 }, // Raw concrete column at Section 2 entrance (+ wipe bin)
+  { x: 6.95, y: 16.65, w: 0.5, h: 0.5 }, // South window pilaster #1 (east of GHD)
+  { x: 9.1, y: 11.8, w: 0.6, h: 0.6 }, // Raw concrete corner column at Section 2 entrance (+ wipe bin)
+  { x: 13.85, y: 16.75, w: 0.45, h: 0.45 }, // South window ochre mullion (+ white trash bin)
+  { x: 18.9, y: 11.6, w: 0.5, h: 0.5 }, // East corner of raw concrete core wall (between G7-S13 & G7-S22)
+  { x: 21.3, y: 9.6, w: 0.55, h: 0.55 }, // Section 3 freestanding grey column (visible behind G7-S22)
 ];
 
 export const GYM_MACHINES = [
@@ -248,7 +252,7 @@ export const GYM_MACHINES = [
     tier: 't4_isolation',
     zone: 'pull',
     sectionMapped: true,
-    pos: { x: 6.8, y: 13.6 },
+    pos: { x: 6.8, y: 13.4 },
     widthM: 1.1,
     depthM: 0.95,
     facingDeg: 0,
@@ -265,86 +269,32 @@ export const GYM_MACHINES = [
     jointStress: { fingers: 0.25, shoulder: 0.1, lower_back: 0.05, knee: 0 },
   },
 
-  // === SECTION 2 & CARDIO WING (MATRIX ULTRA G7-S & ONYX — AWAITING SECTION 2 PHOTOS) ===
+  // === MIDDLE SECTION (SECTION 2): PHOTO-VERIFIED MATRIX ULTRA CONSOLE STATIONS (`PXL_20261129_*.jpg`) ===
   {
-    id: 'm_butterfly',
-    matrixCode: 'G7-S22',
-    name: 'Pec Fly · Butterfly',
-    gymLabel: 'Butterfly · Matrix G7-S22',
-    shortName: 'Butterfly',
-    muscleTag: 'Chest Isolation',
-    tier: 't4_isolation',
-    zone: 'push',
-    sectionMapped: false,
-    labelAnchor: 'above',
-    pos: { x: 17.6, y: 9.6 },
-    widthM: 1.74,
-    depthM: 1.44,
+    id: 'm_seated_leg_press',
+    matrixCode: 'G7-S70',
+    name: 'Seated Leg Press',
+    gymLabel: 'Beinpresse sitzend · Matrix G7-S70',
+    shortName: 'Seat Leg Press',
+    muscleTag: 'Quads & Glutes (Console)',
+    tier: 't2_lean_legs',
+    zone: 'lower',
+    sectionMapped: true,
+    pos: { x: 10.7, y: 12.8 },
+    widthM: 2.06,
+    depthM: 1.14,
     facingDeg: 270,
     loadType: 'stack',
-    stackMode: 'ultra_standard',
-    movement: 'pec_fly',
-    compound: false,
-    stepKg: 2.3,
-    baselineWorkKg: 29.3,
-    baselineReps: 12,
-    setup: 'Matrix G7-S22 console station · Seat so hands sit slightly below shoulder height',
-    cue: 'Soft bend in elbows · Sweep arms together in a wide hug',
-    muscles: { chest: 1.0, shoulders: 0.3 },
-    jointStress: { fingers: 0.05, shoulder: 0.5, lower_back: 0, knee: 0 },
-  },
-  {
-    id: 'm_chest_press',
-    matrixCode: 'G7-S13',
-    name: 'Seated Chest Press',
-    gymLabel: 'Brustpresse · Matrix G7-S13',
-    shortName: 'Chest Press',
-    muscleTag: 'Chest & Triceps (Shoulder-Safe)',
-    tier: 't1_upper',
-    zone: 'push',
-    sectionMapped: false,
-    pos: { x: 17.6, y: 11.8 },
-    widthM: 1.41,
-    depthM: 1.4,
-    facingDeg: 270,
-    loadType: 'stack',
-    stackMode: 'ultra_standard',
-    movement: 'horiz_push',
+    stackMode: 'ultra_leg_press',
+    movement: 'squat',
     compound: true,
     stepKg: 2.3,
-    baselineWorkKg: 36,
+    baselineWorkKg: 73,
     baselineReps: 10,
-    setup: 'Seat 4 (handles at mid-chest) · Use vertical neutral grips on Matrix G7-S13',
-    cue: 'Keep shoulder blades pinned to pad · Press forward smoothly',
-    muscles: { chest: 1.0, triceps: 0.6, shoulders: 0.45 },
-    jointStress: { fingers: 0.1, shoulder: 0.25, lower_back: 0, knee: 0 },
-  },
-  {
-    id: 'm_leg_curl',
-    matrixCode: 'G7-S72',
-    name: 'Seated Leg Curl',
-    gymLabel: 'Beinbeuger · Matrix G7-S72',
-    shortName: 'Leg Curl',
-    muscleTag: 'Back of Thighs · Heel-Hook Power',
-    tier: 't3_posterior',
-    zone: 'lower',
-    sectionMapped: false,
-    labelAnchor: 'above',
-    pos: { x: 14.8, y: 15.6 },
-    widthM: 1.17,
-    depthM: 1.49,
-    facingDeg: 0,
-    loadType: 'stack',
-    stackMode: 'ultra_standard',
-    movement: 'knee_flex',
-    compound: false,
-    stepKg: 2.3,
-    baselineWorkKg: 36,
-    baselineReps: 10,
-    setup: 'Back pad 4 · Roller behind ankles · Lock thigh pad tight on lap',
-    cue: 'Pull heels all the way under the seat (builds heel-hook strength)',
-    muscles: { hamstrings: 1.0, calves: 0.2 },
-    jointStress: { fingers: 0, shoulder: 0, lower_back: 0.05, knee: 0.25 },
+    setup: 'North concrete wall #1 · Thumb-switch sled (1–8) so knees start ~90° · Feet mid MATRIX plate',
+    cue: 'Anchor hips with side handles · Press smoothly without locking knees',
+    muscles: { quads: 1.0, glutes: 0.7, adductors: 0.35 },
+    jointStress: { fingers: 0, shoulder: 0, lower_back: 0.1, knee: 0.55 },
   },
   {
     id: 'm_leg_ext',
@@ -355,11 +305,12 @@ export const GYM_MACHINES = [
     muscleTag: 'Front of Thighs (Quads)',
     tier: 't4_isolation',
     zone: 'lower',
-    sectionMapped: false,
-    pos: { x: 17.8, y: 15.6 },
-    widthM: 1.26,
-    depthM: 1.22,
-    facingDeg: 0,
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 12.6, y: 12.9 },
+    widthM: 1.22,
+    depthM: 1.26,
+    facingDeg: 270,
     loadType: 'stack',
     stackMode: 'ultra_standard',
     movement: 'knee_ext',
@@ -367,11 +318,173 @@ export const GYM_MACHINES = [
     stepKg: 2.3,
     baselineWorkKg: 36,
     baselineReps: 12,
-    setup: 'Back pad 4 · Pad rests on front of ankles above shoes',
+    setup: 'North concrete wall #2 (facing West) · Back pad 4 · Shin pad rests on front of ankles above shoes',
     cue: 'Kick legs straight up · Hold 1s at top, lower under control',
     muscles: { quads: 1.0 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0, knee: 0.7 },
   },
+  {
+    id: 'm_leg_curl',
+    matrixCode: 'G7-S72',
+    name: 'Seated Leg Curl',
+    gymLabel: 'Beinbeuger · Matrix G7-S72',
+    shortName: 'Leg Curl',
+    muscleTag: 'Back of Thighs · Heel-Hook Power',
+    tier: 't3_posterior',
+    zone: 'lower',
+    sectionMapped: true,
+    pos: { x: 14.3, y: 12.9 },
+    widthM: 1.49,
+    depthM: 1.17,
+    facingDeg: 90,
+    loadType: 'stack',
+    stackMode: 'ultra_standard',
+    movement: 'knee_flex',
+    compound: false,
+    stepKg: 2.3,
+    baselineWorkKg: 36,
+    baselineReps: 10,
+    setup: 'North concrete wall #3 (facing East) · Back pad 4 · Roller behind ankles · Lock thigh pad snug',
+    cue: 'Pull heels all the way under the seat (builds heel-hook strength)',
+    muscles: { hamstrings: 1.0, calves: 0.2 },
+    jointStress: { fingers: 0, shoulder: 0, lower_back: 0.05, knee: 0.25 },
+  },
+  {
+    id: 'm_lower_back',
+    matrixCode: 'G7-S52',
+    name: 'Seated Back Extension',
+    gymLabel: 'Rückenstrecker · Matrix G7-S52',
+    shortName: 'Back Ext',
+    muscleTag: 'Lower Back Posture',
+    tier: 't3_posterior',
+    zone: 'core',
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 16.0, y: 12.9 },
+    widthM: 1.28,
+    depthM: 1.2,
+    facingDeg: 90,
+    loadType: 'stack',
+    stackMode: 'ultra_standard',
+    movement: 'hinge',
+    compound: false,
+    stepKg: 2.3,
+    baselineWorkKg: 25.3,
+    baselineReps: 12,
+    setup: 'North concrete wall #4 · Upper-back roller across shoulder blades · Brace feet on dual curved plates',
+    cue: 'Brace abs · Hinge back to upright posture (do not arch past straight)',
+    muscles: { lower_back: 1.0, glutes: 0.4, hamstrings: 0.3 },
+    jointStress: { fingers: 0, shoulder: 0, lower_back: 0.75, knee: 0 },
+  },
+  {
+    id: 'm_chest_press',
+    matrixCode: 'G7-S13',
+    name: 'Seated Chest Press',
+    gymLabel: 'Brustpresse · Matrix G7-S13',
+    shortName: 'Chest Press',
+    muscleTag: 'Chest & Triceps (Shoulder-Safe)',
+    tier: 't1_upper',
+    zone: 'push',
+    sectionMapped: true,
+    pos: { x: 18.2, y: 13.0 },
+    widthM: 1.41,
+    depthM: 1.4,
+    facingDeg: 180,
+    loadType: 'stack',
+    stackMode: 'ultra_standard',
+    movement: 'horiz_push',
+    compound: true,
+    stepKg: 2.3,
+    baselineWorkKg: 36,
+    baselineReps: 10,
+    setup: 'North concrete wall #5 · Seat 4 (handles mid-chest) · Use foot-assist start pedal & vertical neutral grips',
+    cue: 'Keep shoulder blades pinned to pad · Press converging arms forward smoothly',
+    muscles: { chest: 1.0, triceps: 0.6, shoulders: 0.45 },
+    jointStress: { fingers: 0.1, shoulder: 0.25, lower_back: 0, knee: 0 },
+  },
+  {
+    id: 'm_butterfly',
+    matrixCode: 'G7-S22',
+    name: 'Pec Fly · Butterfly',
+    gymLabel: 'Butterfly / Reverse · Matrix G7-S22',
+    shortName: 'Butterfly',
+    muscleTag: 'Chest & Rear Delt Fly',
+    tier: 't4_isolation',
+    zone: 'push',
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 20.2, y: 13.0 },
+    widthM: 1.65,
+    depthM: 1.44,
+    facingDeg: 180,
+    loadType: 'stack',
+    stackMode: 'ultra_standard',
+    movement: 'pec_fly',
+    compound: false,
+    stepKg: 2.3,
+    baselineWorkKg: 29.3,
+    baselineReps: 12,
+    setup: 'East corner of concrete wall (#6) · Overhead cam arms in front · Seat so hands sit slightly below shoulders',
+    cue: 'Soft bend in elbows · Sweep arms together in a wide hug',
+    muscles: { chest: 1.0, shoulders: 0.3 },
+    jointStress: { fingers: 0.05, shoulder: 0.5, lower_back: 0, knee: 0 },
+  },
+  {
+    id: 'm_ab_crunch',
+    matrixCode: 'G7-S51',
+    name: 'Seated Ab Crunch',
+    gymLabel: 'Bauchpresse · Matrix G7-S51',
+    shortName: 'Ab Crunch',
+    muscleTag: 'Upper & Mid Abs',
+    tier: 't4_isolation',
+    zone: 'core',
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 15.1, y: 16.2 },
+    widthM: 1.21,
+    depthM: 1.39,
+    facingDeg: 0,
+    loadType: 'stack',
+    stackMode: 'ultra_standard',
+    movement: 'core',
+    compound: false,
+    stepKg: 2.3,
+    baselineWorkKg: 27,
+    baselineReps: 12,
+    setup: 'South window row (between Glute & Rotary Torso) · Seat 3 · Elbows on pads · Open palms (zero grip)',
+    cue: 'Exhale hard and curl ribs down toward pelvis — zero arm pull',
+    muscles: { core: 1.0 },
+    jointStress: { fingers: 0.1, shoulder: 0.1, lower_back: 0.25, knee: 0 },
+  },
+  {
+    id: 'm_shoulder_press',
+    matrixCode: 'G7-S23',
+    name: 'Converging Shoulder Press',
+    gymLabel: 'Schulterpresse · Matrix G7-S23',
+    shortName: 'Shoulder Press',
+    muscleTag: 'Shoulders & Triceps',
+    tier: 't1_upper',
+    zone: 'push',
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 19.9, y: 16.1 },
+    widthM: 1.5,
+    depthM: 1.45,
+    facingDeg: 90,
+    loadType: 'stack',
+    stackMode: 'ultra_standard',
+    movement: 'horiz_push',
+    compound: true,
+    stepKg: 2.3,
+    baselineWorkKg: 23,
+    baselineReps: 10,
+    setup: 'South window row (next to SE glass door) · Seat so handles start at ear height · Inner neutral grips',
+    cue: 'Keep ribs down & back glued to pad · Press overhead without shrugging',
+    muscles: { shoulders: 1.0, triceps: 0.65, chest: 0.35 },
+    jointStress: { fingers: 0.1, shoulder: 0.55, lower_back: 0.1, knee: 0 },
+  },
+
+  // === SECTION 3: EAST CARDIO & FUNCTIONAL WING (PARTIAL PREVIEW — AWAITING SECTION 3 PHOTOS) ===
   {
     id: 'm_hip_thrust',
     matrixCode: 'MG-PL78',
@@ -380,9 +493,9 @@ export const GYM_MACHINES = [
     shortName: 'Hip Thrust',
     muscleTag: 'Glutes & Hip Tension',
     tier: 't2_lean_legs',
-    zone: 'lower',
+    zone: 'cardio',
     sectionMapped: false,
-    pos: { x: 21.6, y: 15.2 },
+    pos: { x: 23.4, y: 5.2 },
     widthM: 1.33,
     depthM: 1.68,
     facingDeg: 0,
@@ -399,32 +512,6 @@ export const GYM_MACHINES = [
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.2, knee: 0.15 },
   },
   {
-    id: 'm_lower_back',
-    matrixCode: 'G7-S52',
-    name: 'Seated Back Extension',
-    gymLabel: 'Rückenstrecker · Matrix G7-S52',
-    shortName: 'Back Ext',
-    muscleTag: 'Lower Back Posture',
-    tier: 't3_posterior',
-    zone: 'core',
-    sectionMapped: false,
-    pos: { x: 25.2, y: 11.8 },
-    widthM: 1.2,
-    depthM: 1.28,
-    facingDeg: 270,
-    loadType: 'stack',
-    stackMode: 'ultra_standard',
-    movement: 'hinge',
-    compound: false,
-    stepKg: 2.3,
-    baselineWorkKg: 25.3,
-    baselineReps: 12,
-    setup: 'Roller across shoulder blades · Feet braced on platform',
-    cue: 'Brace abs · Hinge back to upright posture (do not arch past straight)',
-    muscles: { lower_back: 1.0, glutes: 0.4, hamstrings: 0.3 },
-    jointStress: { fingers: 0, shoulder: 0, lower_back: 0.75, knee: 0 },
-  },
-  {
     id: 'm_abs_mat',
     matrixCode: 'TURF-MAT',
     name: 'Floor Mat · Hollow Leg Lowers',
@@ -432,9 +519,9 @@ export const GYM_MACHINES = [
     shortName: 'Mat Core',
     muscleTag: 'Deep Core Tension',
     tier: 't4_isolation',
-    zone: 'core',
+    zone: 'cardio',
     sectionMapped: false,
-    pos: { x: 21.6, y: 7.6 },
+    pos: { x: 25.8, y: 4.2 },
     widthM: 1.0,
     depthM: 1.8,
     facingDeg: 0,
@@ -450,32 +537,6 @@ export const GYM_MACHINES = [
     jointStress: { fingers: 0, shoulder: 0.05, lower_back: 0.15, knee: 0 },
   },
   {
-    id: 'm_ab_crunch',
-    matrixCode: 'G7-S51',
-    name: 'Seated Ab Crunch',
-    gymLabel: 'Bauchpresse · Matrix G7-S51',
-    shortName: 'Ab Crunch',
-    muscleTag: 'Upper & Mid Abs',
-    tier: 't4_isolation',
-    zone: 'core',
-    sectionMapped: false,
-    pos: { x: 25.2, y: 7.6 },
-    widthM: 1.21,
-    depthM: 1.39,
-    facingDeg: 270,
-    loadType: 'stack',
-    stackMode: 'ultra_standard',
-    movement: 'core',
-    compound: false,
-    stepKg: 2.3,
-    baselineWorkKg: 27,
-    baselineReps: 12,
-    setup: 'Seat 3 · Elbows on pads · Open palms (do not grip handles)',
-    cue: 'Exhale hard and curl ribs down toward pelvis — zero arm pull',
-    muscles: { core: 1.0 },
-    jointStress: { fingers: 0.1, shoulder: 0.1, lower_back: 0.25, knee: 0 },
-  },
-  {
     id: 'c_treadmill',
     matrixCode: 'T-ONYX',
     name: 'Treadmill',
@@ -485,17 +546,17 @@ export const GYM_MACHINES = [
     tier: 'cardio',
     zone: 'cardio',
     sectionMapped: false,
-    pos: { x: 18.2, y: 3.4 },
+    pos: { x: 25.8, y: 9.2 },
     widthM: 0.91,
     depthM: 2.15,
-    facingDeg: 0,
+    facingDeg: 90,
     loadType: 'cardio',
     movement: 'cardio_run',
     compound: false,
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 15,
-    setup: '1.5–2% incline · Light quick steps',
+    setup: 'East window row · 1.5–2% incline · Light quick steps',
     cue: 'Steady nasal breathing in Zone 2; strong drive on intervals',
     muscles: { cardio: 1.0, calves: 0.3, legs: 0.3 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.2, knee: 0.45 },
@@ -510,17 +571,17 @@ export const GYM_MACHINES = [
     tier: 'cardio',
     zone: 'cardio',
     sectionMapped: false,
-    pos: { x: 20.8, y: 3.4 },
+    pos: { x: 21.8, y: 7.6 },
     widthM: 0.85,
     depthM: 1.65,
-    facingDeg: 0,
+    facingDeg: 270,
     loadType: 'cardio',
     movement: 'cardio_stairs',
     compound: false,
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 15,
-    setup: 'Level 6–8 · Tall posture, light fingertips on rails',
+    setup: 'Section 3 NW · Level 6–8 · Tall posture, light fingertips on rails',
     cue: 'Step whole foot onto each stair — do not lean weight on rails',
     muscles: { cardio: 1.0, glutes: 0.5, quads: 0.4, calves: 0.3 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.15, knee: 0.35 },
@@ -535,17 +596,17 @@ export const GYM_MACHINES = [
     tier: 'cardio',
     zone: 'cardio',
     sectionMapped: false,
-    pos: { x: 23.4, y: 3.4 },
+    pos: { x: 26.2, y: 15.6 },
     widthM: 0.61,
     depthM: 2.44,
-    facingDeg: 0,
+    facingDeg: 90,
     loadType: 'cardio',
     movement: 'cardio_row',
     compound: false,
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 10,
-    setup: 'Side damper 4–5 · Foot strap across mid-shoe',
+    setup: 'SE corner window · Side damper 4–5 · Foot strap across mid-shoe',
     cue: 'Push legs first, then lean back, then pull handle to ribs',
     muscles: { cardio: 1.0, back: 0.4, legs: 0.4 },
     jointStress: { fingers: 0.35, shoulder: 0.15, lower_back: 0.35, knee: 0.2 },
@@ -554,16 +615,16 @@ export const GYM_MACHINES = [
     id: 'c_bike',
     matrixCode: 'U-ONYX',
     name: 'Stationary Bike',
-    gymLabel: 'Fahrrad · Matrix Onyx Bike',
+    gymLabel: 'Fahrrad · Matrix Cycle',
     shortName: 'Bike',
     muscleTag: 'Low-Impact Cardio',
     tier: 'cardio',
     zone: 'cardio',
     sectionMapped: false,
-    pos: { x: 25.8, y: 3.4 },
+    pos: { x: 23.6, y: 9.8 },
     widthM: 0.65,
     depthM: 1.1,
-    facingDeg: 0,
+    facingDeg: 90,
     loadType: 'cardio',
     movement: 'cardio_bike',
     compound: false,
@@ -592,6 +653,8 @@ export function getEffectiveFloorDims(floorOverrides = {}) {
     westStepIn: Number.isFinite(Number(rm.westStepIn)) ? Number(rm.westStepIn) : FLOOR_DIMS.westStepIn,
     eastStepY: Number(rm.eastStepY) || FLOOR_DIMS.eastStepY,
     eastStepIn: Number.isFinite(Number(rm.eastStepIn)) ? Number(rm.eastStepIn) : FLOOR_DIMS.eastStepIn,
+    sec2OpenY: Number(rm.sec2OpenY) || FLOOR_DIMS.sec2OpenY,
+    coreEastX: Number(rm.coreEastX) || FLOOR_DIMS.coreEastX,
   };
 }
 
@@ -608,6 +671,7 @@ function inferStackModeFromCode(code, fallbackMode) {
   if (!code) return fallbackMode;
   if (code === 'MG-924' || code === 'G7-S24') return 'crossover_2to1';
   if (code === 'MG-5STACK') return 'magnum_heavy';
+  if (code === 'G7-S70') return 'ultra_leg_press';
   if (code.startsWith('G7-S')) return 'ultra_standard';
   return fallbackMode;
 }
@@ -680,6 +744,23 @@ export function distanceMeters(mA, mB, floorOverrides = {}) {
   if (!mA || !mB || mA.id === mB.id) return 0;
   const a = getEffectivePos(mA, floorOverrides);
   const b = getEffectivePos(mB, floorOverrides);
+  const dims = getEffectiveFloorDims(floorOverrides);
+  const eastIn = Math.max(6.5, dims.sec1Width - dims.eastStepIn);
+  const coreE = dims.coreEastX;
+  const openY = dims.sec2OpenY;
+  const crossesCore =
+    ((a.x < eastIn && b.x > coreE) || (b.x < eastIn && a.x > coreE)) &&
+    (a.y < openY || b.y < openY);
+  if (crossesCore) {
+    const westGate = { x: eastIn - 0.6, y: openY + 1.8 };
+    const eastGate = { x: coreE + 0.8, y: openY + 1.8 };
+    const first = a.x < b.x ? [a, westGate, eastGate, b] : [a, eastGate, westGate, b];
+    let total = 0;
+    for (let i = 1; i < first.length; i += 1) {
+      total += Math.hypot(first[i].x - first[i - 1].x, first[i].y - first[i - 1].y);
+    }
+    return Math.round(total * 10) / 10;
+  }
   return Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10;
 }
 
@@ -735,10 +816,10 @@ export function findBestSubstitute(targetMachine, opts = {}) {
 }
 
 /**
- * Renders the mirror-free photo-verified 2D architectural floor plan of Manegg Motion:
- * - Closed North-East corner at x = 10.4m (WC + AED + East Mirror #1)
- * - 1.0m Westward (inward) East Wall step at y = 8.4m (x = 10.4m -> 9.4m) with Mirror #2 behind Lat Pulldown
- * - Wide 4.7m South-East opening (y = 12.5..17.2m) past the Raw Concrete Column into Section 2
+ * Renders the photo-verified U-shaped 2D architectural floor plan of Manegg Motion:
+ * - Section 1 (West Wing, x = 0.8..10.4m) + East Mirrors stepping inward to x = 9.4m
+ * - Middle Section (Section 2, x = 9.4..20.8m, y = 12.1..17.2m) along the Raw Concrete Core Wall & South Windows
+ * - Section 3 (East Cardio & Functional Wing, x = 20.6..27.2m, y = 0.8..17.2m)
  */
 export function renderFloorPlanSvg({
   activeId = null,
@@ -764,21 +845,22 @@ export function renderFloorPlanSvg({
 
   const s1W = dims.sec1Width; // 10.4m (East Mirror #1)
   const s1D = dims.sec1Depth; // 17.2m (South Window Wall)
-  const eastInX = Math.max(6.5, s1W - dims.eastStepIn); // 9.4m (East Mirror #2 after inward step!)
+  const eastInX = Math.max(6.5, s1W - dims.eastStepIn); // 9.4m (East Mirror #2)
   const eastStepY = dims.eastStepY; // 8.4m
-  const openY = 12.4; // Concrete column / start of wide Section 2 opening
-  const sec2Start = Math.min(dims.width - 4, s1W + 4.4); // ~14.8m
+  const openY = dims.sec2OpenY; // 12.1m (Raw Concrete Core Wall of Middle Section!)
+  const coreEastX = Math.min(dims.width - 3, dims.coreEastX); // 20.6m (East corner of concrete core)
   const westIn = 0.8 + dims.westStepIn; // 1.6m
+  const eastWallX = dims.width - 0.8; // 27.2m
 
-  // Exact Section 1 mapped floor polygon (closed NE corner + inward East step + wide SE opening)
-  const sec1Pts = [
+  // Continuous mapped floor polygon: Section 1 + Middle Section (Section 2)
+  const mappedPts = [
     [0.8, 0.8],
     [s1W, 0.8],
     [s1W, eastStepY],
     [eastInX, eastStepY],
     [eastInX, openY],
-    [sec2Start, openY],
-    [sec2Start, s1D],
+    [coreEastX + 0.3, openY],
+    [coreEastX + 0.3, s1D],
     [westIn, s1D],
     [westIn, dims.westStepY],
     [0.8, dims.westStepY],
@@ -786,11 +868,11 @@ export function renderFloorPlanSvg({
     .map(([x, y]) => `${sx(x).toFixed(1)},${sy(y).toFixed(1)}`)
     .join(' ');
 
-  // Building Core / WC & Mirror Block occupying the North-East quadrant (north of the SE Section 2 opening)
+  // Central Building Core (WCs, Locker Rooms & South Raw-Concrete Wall)
   const corePts = [
     [s1W, 0.8],
-    [sec2Start, 0.8],
-    [sec2Start, openY],
+    [coreEastX, 0.8],
+    [coreEastX, openY],
     [eastInX, openY],
     [eastInX, eastStepY],
     [s1W, eastStepY],
@@ -798,38 +880,42 @@ export function renderFloorPlanSvg({
     .map(([x, y]) => `${sx(x).toFixed(1)},${sy(y).toFixed(1)}`)
     .join(' ');
 
-  const sec2RectX = sec2Start + 0.3;
-  const sec2RectW = Math.max(2, dims.width - sec2RectX - 0.8);
+  const sec3X = coreEastX + 0.3;
+  const sec3W = Math.max(2, eastWallX - sec3X);
 
   const archSvg = `
-    <!-- Section 1 Mapped Floor + Building Core + Section 2 Unmapped Wing -->
-    <polygon points="${sec1Pts}" class="fp-sec1-bg" />
+    <!-- Section 1 + Section 2 Verified Floor + Central Concrete Core + Section 3 East Wing -->
+    <polygon points="${mappedPts}" class="fp-sec1-bg" />
     <polygon points="${corePts}" class="fp-mirror-wall" opacity="0.45" />
-    <rect x="${sx(sec2RectX).toFixed(1)}" y="${sy(0.8).toFixed(1)}" width="${sx(sec2RectW).toFixed(1)}" height="${sy(s1D - 0.8).toFixed(1)}" rx="8" class="fp-sec2-bg" />
+    <rect x="${sx(sec3X).toFixed(1)}" y="${sy(0.8).toFixed(1)}" width="${sx(sec3W).toFixed(1)}" height="${sy(s1D - 0.8).toFixed(1)}" rx="6" class="fp-sec2-bg" />
 
-    <!-- North Wall + Stepped West Window Wall + South Window Wall -->
-    <polyline points="${sx(s1W)},${sy(0.8)} ${sx(0.8)},${sy(0.8)} ${sx(0.8)},${sy(dims.westStepY)} ${sx(westIn)},${sy(dims.westStepY)} ${sx(westIn)},${sy(s1D)} ${sx(sec2Start)},${sy(s1D)}" class="fp-wall" />
+    <!-- Outer Perimeter Walls (West Wing + Continuous South Courtyard Wall) -->
+    <polyline points="${sx(s1W)},${sy(0.8)} ${sx(0.8)},${sy(0.8)} ${sx(0.8)},${sy(dims.westStepY)} ${sx(westIn)},${sy(dims.westStepY)} ${sx(westIn)},${sy(s1D)} ${sx(eastWallX)},${sy(s1D)}" class="fp-wall" />
 
-    <!-- East Mirror Wall #1 (x=10.4m) -> 1.0m INWARD (Westward) Step at y=8.4m -> Mirror Wall #2 (x=9.4m) to Concrete Column -->
-    <polyline points="${sx(s1W)},${sy(0.8)} ${sx(s1W)},${sy(eastStepY)} ${sx(eastInX)},${sy(eastStepY)} ${sx(eastInX)},${sy(openY)}" class="fp-wall" />
+    <!-- East Mirror #1 -> 1.0m Inward Step -> Mirror #2 -> Raw Concrete Core Wall (y=12.1m, x=9.4..20.6m) -->
+    <polyline points="${sx(s1W)},${sy(0.8)} ${sx(s1W)},${sy(eastStepY)} ${sx(eastInX)},${sy(eastStepY)} ${sx(eastInX)},${sy(openY)} ${sx(coreEastX)},${sy(openY)} ${sx(coreEastX)},${sy(0.8)}" class="fp-wall" />
     <line x1="${sx(s1W - 0.18)}" y1="${sy(1.4)}" x2="${sx(s1W - 0.18)}" y2="${sy(eastStepY - 0.15)}" class="fp-mirror-glass" />
-    <line x1="${sx(eastInX - 0.18)}" y1="${sy(eastStepY + 0.2)}" x2="${sx(eastInX - 0.18)}" y2="${sy(openY - 0.45)}" class="fp-mirror-glass" />
+    <line x1="${sx(eastInX - 0.18)}" y1="${sy(eastStepY + 0.2)}" x2="${sx(eastInX - 0.18)}" y2="${sy(openY - 0.35)}" class="fp-mirror-glass" />
 
-    <!-- Courtyard Window Bays (West Wall + South Wall) -->
+    <!-- Courtyard Window Bays (West Wall + Section 1 & Middle Section South Windows + East Glass Wall) -->
     <line x1="${sx(0.8)}" y1="${sy(1.3)}" x2="${sx(0.8)}" y2="${sy(2.95)}" class="fp-window" />
     <line x1="${sx(0.8)}" y1="${sy(3.7)}" x2="${sx(0.8)}" y2="${sy(6.15)}" class="fp-window" />
     <line x1="${sx(0.8)}" y1="${sy(6.95)}" x2="${sx(0.8)}" y2="${sy(dims.westStepY - 0.25)}" class="fp-window" />
     <line x1="${sx(westIn)}" y1="${sy(dims.westStepY + 0.35)}" x2="${sx(westIn)}" y2="${sy(13.2)}" class="fp-window" />
     <line x1="${sx(2.2)}" y1="${sy(s1D)}" x2="${sx(4.3)}" y2="${sy(s1D)}" class="fp-window" />
     <line x1="${sx(4.7)}" y1="${sy(s1D)}" x2="${sx(6.75)}" y2="${sy(s1D)}" class="fp-window" />
-    <line x1="${sx(7.55)}" y1="${sy(s1D)}" x2="${sx(10.2)}" y2="${sy(s1D)}" class="fp-window" />
-    <line x1="${sx(10.7)}" y1="${sy(s1D)}" x2="${sx(sec2Start - 0.2)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(7.55)}" y1="${sy(s1D)}" x2="${sx(10.1)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(10.6)}" y1="${sy(s1D)}" x2="${sx(13.6)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(14.5)}" y1="${sy(s1D)}" x2="${sx(17.2)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(17.7)}" y1="${sy(s1D)}" x2="${sx(20.4)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(22.1)}" y1="${sy(s1D)}" x2="${sx(eastWallX - 0.3)}" y2="${sy(s1D)}" class="fp-window" />
 
-    <!-- Doors (NW Door, 2 WC Doors on North Wall, Double Glass Exit Doors in SW Corner) -->
+    <!-- Doors (NW Door, 2 WC Doors, SW Double Glass Exit, and Verified SE Glass Courtyard Door!) -->
     <line x1="${sx(1.6)}" y1="${sy(0.8)}" x2="${sx(2.5)}" y2="${sy(0.8)}" class="fp-door" />
     <line x1="${sx(6.2)}" y1="${sy(0.8)}" x2="${sx(7.1)}" y2="${sy(0.8)}" class="fp-door" />
     <line x1="${sx(7.7)}" y1="${sy(0.8)}" x2="${sx(8.6)}" y2="${sy(0.8)}" class="fp-door" />
     <line x1="${sx(westIn)}" y1="${sy(14.9)}" x2="${sx(westIn)}" y2="${sy(16.9)}" class="fp-door" />
+    <line x1="${sx(20.85)}" y1="${sy(s1D)}" x2="${sx(21.75)}" y2="${sy(s1D)}" class="fp-door" />
 
     <!-- Structural Columns -->
     ${FLOOR_PILLARS.map(
@@ -838,16 +924,15 @@ export function renderFloorPlanSvg({
     ).join('')}
 
     <!-- North–South Overhead Cable Crossover Bridge (4-Stack Tower -> South Crossover Column) -->
-    <line x1="${sx(6.8)}" y1="${sy(10.45)}" x2="${sx(6.8)}" y2="${sy(13.6)}" stroke="var(--border-strong)" stroke-width="2.6" />
+    <line x1="${sx(6.8)}" y1="${sy(10.45)}" x2="${sx(6.8)}" y2="${sy(13.4)}" stroke="var(--border-strong)" stroke-width="2.6" />
 
     ${
       !compact
         ? `
       <text x="${sx(7.4)}" y="${sy(1.48)}" text-anchor="middle" class="fp-arch-label">WC</text>
-      <text x="${sx((s1W + sec2Start) / 2)}" y="${sy(6.2)}" text-anchor="middle" class="fp-arch-label">WC / Mirrors</text>
-      <text x="${sx((eastInX + sec2Start) / 2 + 0.4)}" y="${sy(12.9)}" text-anchor="middle" class="fp-arch-label">Sec 2 →</text>
-      <text x="${sx(sec2RectX + sec2RectW / 2)}" y="${sy(1.85)}" text-anchor="middle" class="fp-zone-label">Sec 2 &amp; Cardio (Next Photos)</text>
-      <line x1="${sx(sec2RectX + 0.4)}" y1="${sy(5.4)}" x2="${sx(dims.width - 1.2)}" y2="${sy(5.4)}" stroke="var(--border)" stroke-dasharray="4 4" />
+      <text x="${sx((s1W + coreEastX) / 2)}" y="${sy(6.6)}" text-anchor="middle" class="fp-arch-label">Building Core (Concrete Wall)</text>
+      <text x="${sx((eastInX + coreEastX) / 2)}" y="${sy(14.65)}" text-anchor="middle" class="fp-arch-label">Middle Section · Matrix Ultra</text>
+      <text x="${sx(sec3X + sec3W / 2)}" y="${sy(1.85)}" text-anchor="middle" class="fp-zone-label">Sec 3 (Cardio)</text>
     `
         : ''
     }
@@ -872,6 +957,16 @@ export function renderFloorPlanSvg({
       }).join('')
     : '';
 
+  const buildCorridorPts = (p1, p2) => {
+    const crossesCore =
+      ((p1.x < eastInX && p2.x > coreEastX) || (p2.x < eastInX && p1.x > coreEastX)) &&
+      (p1.y < openY || p2.y < openY);
+    if (!crossesCore) return [p1, p2];
+    const wGate = { x: eastInX - 0.5, y: openY + 2.1 };
+    const eGate = { x: coreEastX + 0.7, y: openY + 2.1 };
+    return p1.x < p2.x ? [p1, wGate, eGate, p2] : [p1, eGate, wGate, p2];
+  };
+
   let pathSvg = '';
   if (prevId && activeId && prevId !== activeId) {
     const pM = getMachineById(prevId);
@@ -879,17 +974,25 @@ export function renderFloorPlanSvg({
     if (pM && aM) {
       const p1 = getEffectivePos(pM, floorOverrides);
       const p2 = getEffectivePos(aM, floorOverrides);
-      pathSvg += `<line x1="${sx(p1.x).toFixed(1)}" y1="${sy(p1.y).toFixed(1)}" x2="${sx(p2.x).toFixed(1)}" y2="${sy(p2.y).toFixed(1)}" class="fp-walk-line" />`;
+      const segPts = buildCorridorPts(p1, p2)
+        .map((pt) => `${sx(pt.x).toFixed(1)},${sy(pt.y).toFixed(1)}`)
+        .join(' ');
+      pathSvg += `<polyline points="${segPts}" fill="none" class="fp-walk-line" />`;
     }
   } else if (routeIds.length >= 2) {
-    const pts = routeIds
+    const rawNodes = routeIds
       .map((id) => getMachineById(id))
       .filter(Boolean)
-      .map((m) => {
-        const p = getEffectivePos(m, floorOverrides);
-        return `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`;
-      })
-      .join(' ');
+      .map((m) => getEffectivePos(m, floorOverrides));
+    const expanded = [];
+    for (let i = 0; i < rawNodes.length; i += 1) {
+      if (i === 0) expanded.push(rawNodes[0]);
+      else {
+        const seg = buildCorridorPts(rawNodes[i - 1], rawNodes[i]);
+        expanded.push(...seg.slice(1));
+      }
+    }
+    const pts = expanded.map((pt) => `${sx(pt.x).toFixed(1)},${sy(pt.y).toFixed(1)}`).join(' ');
     pathSvg += `<polyline points="${pts}" class="fp-route-line" />`;
   }
 

@@ -187,9 +187,10 @@ export function roundToStep(valueKg, stepKg = 2.5, allowZero = false) {
 }
 
 /**
- * Photometrically verified Matrix Fitness metric weight-stack pin stickers & 2.3 kg (5 lb) add-ons:
- * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row): 4.5, 11, 18, 25, 32, 39, 45, 52... kg + up to 2 × 2.3 kg
- * - `ultra_standard` (Matrix Ultra G7-S single stations): 4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45... kg + 2.3 kg add-on
+ * Photometrically & spec-verified Matrix Fitness metric weight-stack pin stickers & micro-weights:
+ * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row): 4.5, 11, 18, 25, 32, 39, 45, 52... kg + up to 2 × 2.3 kg rubber add-ons
+ * - `ultra_standard` (Matrix Ultra G7-S single stations): 4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45... kg + rotating 2.3 kg dial
+ * - `ultra_leg_press` (Matrix Ultra G7-S70 Seated Leg Press): 9, 18, 27, 36, 45, 54, 64, 73... 180 kg + rotating 2.3 / 4.5 / 6.8 kg dial
  * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley): 2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25... kg
  */
 export const MATRIX_STACK_PINS = {
@@ -197,6 +198,9 @@ export const MATRIX_STACK_PINS = {
   ultra_standard: [
     4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45, 50, 54, 59, 64, 68, 73, 77, 82, 86, 91, 95, 100, 104,
     108, 113, 118, 122, 127, 132, 136,
+  ],
+  ultra_leg_press: [
+    9, 18, 27, 36, 45, 54, 64, 73, 82, 91, 100, 109, 118, 127, 136, 145, 154, 163, 172, 180,
   ],
   crossover_2to1: [2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25, 27, 30, 32, 34, 36, 39, 41, 43, 45, 48, 50, 52],
 };
@@ -223,12 +227,21 @@ export function getMachineLoadLadder(machine, { mainPinOnly = false, allowZero =
   const key = `stack:${mode}:${mainPinOnly ? 1 : 0}`;
   if (!LADDER_CACHE.has(key)) {
     const pins = MATRIX_STACK_PINS[mode] || MATRIX_STACK_PINS.ultra_standard;
-    const maxAddons = mainPinOnly ? 0 : mode === 'magnum_heavy' ? 2 : mode === 'ultra_standard' ? 1 : 0;
+    const dialOffsets = mainPinOnly
+      ? [0]
+      : mode === 'ultra_leg_press'
+      ? [0, 2.3, 4.5, 6.8]
+      : mode === 'magnum_heavy'
+      ? [0, 2.3, 4.6]
+      : mode === 'ultra_standard'
+      ? [0, 2.3]
+      : [0];
     const list = [];
     for (const pin of pins) {
-      for (let a = 0; a <= maxAddons; a += 1) {
-        const kg = Math.round((pin + a * 2.3) * 10) / 10;
-        list.push({ kg, pin, addons: a, addonKg: 2.3 });
+      for (let a = 0; a < dialOffsets.length; a += 1) {
+        const off = dialOffsets[a];
+        const kg = Math.round((pin + off) * 10) / 10;
+        list.push({ kg, pin, addons: a, addonKg: off });
       }
     }
     list.sort((x, y) => x.kg - y.kg);
@@ -731,13 +744,23 @@ export function formatLoad(machine, weightKg, unit = 'kg') {
   const entry = findNearestLadderEntry(machine, weightKg);
   if (entry) {
     const pinStr = Number.isInteger(entry.pin) ? String(entry.pin) : entry.pin.toFixed(1);
+    const isUltraDial = machine.stackMode === 'ultra_standard' || machine.stackMode === 'ultra_leg_press';
     if (entry.addons === 0) {
       return {
         primary: `${pinStr} kg`,
         sub:
           machine.stackMode === 'crossover_2to1'
             ? `Pin at ${pinStr} · Pulley #15–16`
+            : isUltraDial
+            ? `Pin at ${pinStr} · top dial at 0`
             : `Pin at ${pinStr} · no add-on`,
+      };
+    }
+    if (isUltraDial) {
+      const dialStr = Number.isInteger(entry.addonKg) ? String(entry.addonKg) : entry.addonKg.toFixed(1);
+      return {
+        primary: `${pinStr} + ${dialStr} kg`,
+        sub: `Pin at ${pinStr} · turn top dial to ${dialStr} kg (${entry.kg} kg)`,
       };
     }
     if (entry.addons === 1) {

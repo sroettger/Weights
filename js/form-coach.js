@@ -63,6 +63,82 @@ export const MACHINE_GUIDES = {
     ],
   },
 
+  m_seated_leg_press: {
+    pivot: 'Thumb-switch sled carriage so knees start at ~90° with heels flat on MATRIX footplate',
+    steps: [
+      'Sit tall with lower back & hips pressed into angled backrest; adjust 8-position sled',
+      'Place feet hip-to-shoulder width in middle of textured MATRIX footplate',
+      'Extend legs smoothly without snapping knees locked; control 2s return',
+    ],
+    feel: 'Quads & glutes',
+    avoid: 'Hips curling off seat at bottom or locking knees hard at full extension',
+    issues: [
+      {
+        id: 'knees_front',
+        chip: 'Front of knees feel pressure',
+        keywords: ['knee', 'knees', 'patella', 'front', 'joint'],
+        cause: 'Feet placed too low on the footplate or sled adjusted one notch too close.',
+        fixes: [
+          'Move feet 4–5 cm higher on the MATRIX footplate',
+          'Slide seat 1 notch back using the thumb switch so bottom knee angle stays ~90°',
+        ],
+        pinCue: 'Feet slightly higher · Start at ~90° knee bend',
+        suggestDropLoad: false,
+        swapId: 'm_leg_curl',
+      },
+      {
+        id: 'low_back_round',
+        chip: 'Tailbone / lower back rounds',
+        keywords: ['back', 'lumbar', 'tailbone', 'butt', 'hip'],
+        cause: 'Sled set too close, forcing lumbar flexion at the bottom.',
+        fixes: [
+          'Move sled carriage 1–2 notches further from footplate',
+          'Pull lightly UP on side handles to anchor pelvis into seat pad',
+        ],
+        pinCue: 'Anchor hips with side handles · Sled 1 notch back',
+        suggestDropLoad: false,
+      },
+    ],
+  },
+
+  m_shoulder_press: {
+    pivot: 'Seat height so handles start right at ear / upper-collarbone height',
+    steps: [
+      'Pin shoulder blades & head back against the angled Matrix G7-S23 pad',
+      'Use neutral (palms-in) grips for maximum climber shoulder comfort',
+      'Press converging arms overhead without shrugging traps; stop 2 cm shy of full lockout',
+    ],
+    feel: 'Front & side deltoids + triceps',
+    avoid: 'Arching lower back off pad or letting elbows flare behind torso at bottom',
+    issues: [
+      {
+        id: 'shoulder_pinch',
+        chip: 'Front shoulder pinch at bottom',
+        keywords: ['pinch', 'shoulder', 'front', 'impinge', 'cuff', 'rotator'],
+        cause: 'Wide pronated grip or seat set too high drops handles below shoulder joint capsule.',
+        fixes: [
+          'Switch to the inner NEUTRAL grips (palms facing each other — opens subacromial space)',
+          'Lower seat 1 notch so bottom stop keeps hands at chin/ear level',
+        ],
+        pinCue: 'Inner neutral grips · Keep forearms vertical',
+        suggestDropLoad: true,
+        swapId: 'm_chest_press',
+      },
+      {
+        id: 'back_arch',
+        chip: 'Lower back arching hard',
+        keywords: ['back', 'arch', 'lumbar', 'ribs'],
+        cause: 'Turning overhead press into an incline press by flaring ribs.',
+        fixes: [
+          'Plant feet firmly forward and brace abs to keep lower ribs down',
+          'Lower weight 1 notch for strict vertical shoulder drive',
+        ],
+        pinCue: 'Ribs down · Glutes & upper back glued to pad',
+        suggestDropLoad: true,
+      },
+    ],
+  },
+
   m_abs_mat: {
     pivot: 'Lumbar spine pressed flat into yoga mat (zero gap)',
     steps: [
@@ -903,6 +979,27 @@ export function renderFormDiagramSvg(machine) {
         <circle cx="64" cy="21" r="7.5" fill="var(--text)"/>
         <circle cx="64" cy="44" r="4.5" fill="var(--accent)"/>
         <path d="M114 44 L142 44 M136 39 L143 44 L136 49" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      `;
+      break;
+
+    case 'm_seated_leg_press':
+      art = `
+        <line x1="128" y1="30" x2="128" y2="86" stroke="var(--border-strong)" stroke-width="5" stroke-linecap="round"/>
+        <path d="M44 34 L56 72 L90 72" fill="none" stroke="var(--border-strong)" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M56 38 L66 68 L98 54 L124 62" fill="none" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="54" cy="24" r="7.5" fill="var(--text)"/>
+        <circle cx="98" cy="54" r="5" fill="var(--accent)"/>
+        <path d="M96 36 L120 36 M114 31 L121 36 L114 41" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      `;
+      break;
+
+    case 'm_shoulder_press':
+      art = `
+        <path d="M56 32 L64 74 L98 74 L98 92" fill="none" stroke="var(--border-strong)" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M68 42 L74 70 L106 70 L114 90 M70 46 L94 42 L92 18" fill="none" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="68" cy="28" r="7.5" fill="var(--text)"/>
+        <circle cx="70" cy="46" r="4.5" fill="var(--accent)"/>
+        <path d="M114 48 L114 18 M109 24 L114 17 L119 24" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
       `;
       break;
 
