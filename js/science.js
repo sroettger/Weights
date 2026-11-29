@@ -15,52 +15,198 @@
  */
 
 export const GOAL_PROFILES = {
+  hypertrophy: {
+    id: 'hypertrophy',
+    name: 'Build Muscle',
+    short: 'Build Muscle',
+    tagline: 'Grow & sculpt · 8–12 reps',
+    compoundRestSec: 120,
+    posteriorRestSec: 95,
+    isolationRestSec: 75,
+    priorityMovements: ['squat', 'horiz_push', 'vert_pull', 'horiz_pull', 'vert_push', 'hinge', 'knee_flex', 'knee_ext', 'pec_fly', 'core', 'calf'],
+  },
+  fat_loss: {
+    id: 'fat_loss',
+    name: 'Lose Fat',
+    short: 'Lose Fat',
+    tagline: 'Zone 2 burn + brisk pace',
+    compoundRestSec: 105,
+    posteriorRestSec: 85,
+    isolationRestSec: 65,
+    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'horiz_pull', 'hinge', 'vert_push', 'knee_flex', 'core'],
+  },
   max_strength: {
     id: 'max_strength',
     name: 'Max Strength & Power',
     short: 'Max Strength',
-    tagline: '8w Base → Neural Peak · High force, lean build',
+    tagline: 'Force & power · 3–8 reps',
     compoundRestSec: 150,
     posteriorRestSec: 105,
     isolationRestSec: 75,
     priorityMovements: ['vert_pull', 'horiz_pull', 'knee_flex', 'squat', 'hinge', 'vert_push', 'horiz_push', 'core', 'scapular', 'calf'],
+  },
+  endurance: {
+    id: 'endurance',
+    name: 'Cardio & Stamina',
+    short: 'Cardio & Health',
+    tagline: 'VO₂max & heart stamina',
+    compoundRestSec: 95,
+    posteriorRestSec: 80,
+    isolationRestSec: 60,
+    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'hinge', 'horiz_pull', 'vert_push', 'knee_flex', 'core'],
   },
   body_focus: {
     id: 'body_focus',
     name: 'Target Body Parts',
     short: 'Body Focus',
     tagline: 'Extra sets on chosen areas (5w cycle)',
+    legacy: true,
     compoundRestSec: 115,
     posteriorRestSec: 90,
     isolationRestSec: 70,
     priorityMovements: ['hinge', 'squat', 'vert_pull', 'horiz_pull', 'horiz_push', 'vert_push', 'knee_flex', 'core', 'scapular'],
   },
-  fat_loss: {
-    id: 'fat_loss',
-    name: 'Lean & Conditioning',
-    short: 'Weight Loss',
-    tagline: 'Preserve muscle · Heavy lifts + Zone 2',
-    compoundRestSec: 120,
-    posteriorRestSec: 90,
-    isolationRestSec: 65,
-    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'horiz_pull', 'hinge', 'vert_push', 'knee_flex', 'core'],
-  },
-  hypertrophy: {
-    id: 'hypertrophy',
-    name: 'Muscle Growth',
-    short: 'Build Muscle',
-    tagline: '8–12 reps · Balanced volume (5w cycle)',
-    compoundRestSec: 120,
-    posteriorRestSec: 95,
-    isolationRestSec: 75,
-    priorityMovements: ['squat', 'horiz_push', 'vert_pull', 'horiz_pull', 'vert_push', 'hinge', 'knee_flex', 'knee_ext', 'pec_fly', 'core', 'calf'],
-  },
 };
 
+export const SELECTABLE_GOAL_IDS = ['hypertrophy', 'fat_loss', 'max_strength', 'endurance'];
+export const SELECTABLE_GOALS = SELECTABLE_GOAL_IDS.map((id) => GOAL_PROFILES[id]);
+
+const GOAL_ANCHOR_PRIORITY = ['max_strength', 'hypertrophy', 'fat_loss', 'endurance', 'body_focus'];
+
+export function derivePrimaryGoalId(goalIds = []) {
+  const valid = (Array.isArray(goalIds) ? goalIds : []).filter((g) => Boolean(GOAL_PROFILES[g]));
+  for (const pref of GOAL_ANCHOR_PRIORITY) {
+    if (valid.includes(pref)) return pref;
+  }
+  return 'hypertrophy';
+}
+
+/**
+ * Resolve active training goals as a non-empty array while staying 100% compatible
+ * with legacy profiles or tests that set `athlete.goal = '...'` directly.
+ */
+export function normalizeAthleteGoals(athleteOrDraft) {
+  if (!athleteOrDraft) return ['max_strength'];
+  if (typeof athleteOrDraft === 'string') {
+    return GOAL_PROFILES[athleteOrDraft] ? [athleteOrDraft] : ['max_strength'];
+  }
+  const single = GOAL_PROFILES[athleteOrDraft.goal] ? athleteOrDraft.goal : '';
+  const rawArr = Array.isArray(athleteOrDraft.goals)
+    ? [...new Set(athleteOrDraft.goals.filter((g) => Boolean(GOAL_PROFILES[g])))]
+    : [];
+
+  if (rawArr.length > 0) {
+    // If legacy code mutated `athlete.goal` directly to something outside `athlete.goals`, honor `athlete.goal`
+    if (single && !rawArr.includes(single)) {
+      return [single];
+    }
+    return rawArr;
+  }
+  return [single || 'max_strength'];
+}
+
+export function getSelectableGoalsForUi(athleteOrDraft) {
+  const active = normalizeAthleteGoals(athleteOrDraft).map((g) => (g === 'body_focus' ? 'hypertrophy' : g));
+  const unique = [...new Set(active.filter((g) => SELECTABLE_GOAL_IDS.includes(g)))];
+  return unique.length ? unique : ['hypertrophy'];
+}
+
+export function hasAthleteGoal(athleteOrDraft, goalId) {
+  return normalizeAthleteGoals(athleteOrDraft).includes(goalId);
+}
+
+export function applySelectedGoals(target, nextGoalIds) {
+  const cleaned = [...new Set((nextGoalIds || []).filter((g) => Boolean(GOAL_PROFILES[g])))];
+  const finalGoals = cleaned.length ? cleaned : ['hypertrophy'];
+  if (target && typeof target === 'object') {
+    target.goals = finalGoals;
+    target.goal = derivePrimaryGoalId(finalGoals);
+  }
+  return finalGoals;
+}
+
+export function describeAthleteGoals(athleteOrDraft) {
+  const goals = normalizeAthleteGoals(athleteOrDraft);
+  const set = new Set(goals);
+  if (goals.length <= 1) {
+    const g = GOAL_PROFILES[goals[0]] || GOAL_PROFILES.hypertrophy;
+    return {
+      goals,
+      short: g.short,
+      name: g.name,
+      badge: 'Select 1 or combine',
+      isMulti: false,
+    };
+  }
+  if (set.size === 2 && set.has('hypertrophy') && set.has('fat_loss')) {
+    return {
+      goals,
+      short: 'Body Recomp',
+      name: 'Body Recomposition (Muscle + Fat Loss)',
+      badge: '✓ Body Recomp · Muscle + Fat Loss',
+      isMulti: true,
+    };
+  }
+  if (set.size === 3 && set.has('hypertrophy') && set.has('fat_loss') && set.has('endurance')) {
+    return {
+      goals,
+      short: 'Recomp + Cardio',
+      name: 'Body Recomp + VO₂ Stamina',
+      badge: '✓ Recomp + Cardio Stamina',
+      isMulti: true,
+    };
+  }
+  if (set.size === 2 && set.has('max_strength') && set.has('hypertrophy')) {
+    return {
+      goals,
+      short: 'Strength + Muscle',
+      name: 'Powerbuilding (Strength + Muscle)',
+      badge: '✓ Strength + Hypertrophy',
+      isMulti: true,
+    };
+  }
+  if (set.size === 2 && set.has('max_strength') && set.has('fat_loss')) {
+    return {
+      goals,
+      short: 'Lean Strength',
+      name: 'Lean Strength & Fat Burn',
+      badge: '✓ Lean Strength + Fat Loss',
+      isMulti: true,
+    };
+  }
+  if (set.size === 2 && set.has('fat_loss') && set.has('endurance')) {
+    return {
+      goals,
+      short: 'Fat Loss + Cardio',
+      name: 'Fat Loss & VO₂ Conditioning',
+      badge: '✓ Fat Burn + Cardio Stamina',
+      isMulti: true,
+    };
+  }
+  if (set.size === 2 && set.has('hypertrophy') && set.has('endurance')) {
+    return {
+      goals,
+      short: 'Muscle + Cardio',
+      name: 'Lean Muscle & VO₂ Stamina',
+      badge: '✓ Muscle + Cardio Stamina',
+      isMulti: true,
+    };
+  }
+  const labels = goals.map((id) => GOAL_PROFILES[id]?.short || id);
+  const joined = labels.length <= 2 ? labels.join(' + ') : `${labels[0]} + ${labels.length - 1} more`;
+  return {
+    goals,
+    short: joined,
+    name: labels.join(' + '),
+    badge: `✓ ${labels.join(' + ')}`,
+    isMulti: true,
+  };
+}
+
 export const FOCUS_AREAS = [
+  { id: 'glutes', label: 'Glutes', muscles: ['glutes', 'hamstrings'] },
+  { id: 'core', label: 'Core', muscles: ['core', 'lower_back'] },
   { id: 'pull', label: 'Back & Pull', muscles: ['lats', 'upper_back', 'biceps', 'forearms'] },
-  { id: 'core', label: 'Core Tension', muscles: ['core', 'lower_back'] },
-  { id: 'glutes', label: 'Glutes / Butt', muscles: ['glutes', 'hamstrings'] },
   { id: 'legs', label: 'Quads & Calves', muscles: ['quads', 'calves'] },
   { id: 'push', label: 'Chest & Shoulders', muscles: ['chest', 'shoulders', 'rear_delt'] },
 ];
@@ -124,8 +270,12 @@ export const STANDARD_MESO_WEEKS = {
   5: { week: 5, totalWeeks: 5, block: 1, blockName: 'Recovery Deload', name: 'Deload W5', headerTag: 'Deload · W5/5', summary: 'Recovery deload (−45% sets, −10% load)', compoundWindow: [8, 8], posteriorWindow: [10, 10], isolationWindow: [12, 12], loadDelta: -0.10, setMult: 0.5, rir: 3, deload: true },
 };
 
-export function getMesocyclePhase(weekNum = 1, goalId = 'max_strength') {
-  if (goalId && goalId !== 'max_strength') {
+export function getMesocyclePhase(weekNum = 1, goalOrAthlete = 'max_strength') {
+  const usesStrengthBlock =
+    typeof goalOrAthlete === 'object' && goalOrAthlete !== null
+      ? hasAthleteGoal(goalOrAthlete, 'max_strength')
+      : !goalOrAthlete || goalOrAthlete === 'max_strength';
+  if (!usesStrengthBlock) {
     const w5 = ((Math.max(1, Math.round(weekNum)) - 1) % 5) + 1;
     return STANDARD_MESO_WEEKS[w5];
   }
@@ -516,8 +666,16 @@ export function resolveMachineE1rm(machine, liftRec) {
  * using the 4 Movement Tiers + Block Periodization + Step-Aware Double Progression.
  */
 export function prescribeStation(machine, athlete, readiness, opts = {}) {
-  const goal = GOAL_PROFILES[athlete.goal] || GOAL_PROFILES.max_strength;
-  const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete.goal);
+  const activeGoals = normalizeAthleteGoals(athlete);
+  const wantsStrength = activeGoals.includes('max_strength');
+  const wantsMuscle = activeGoals.includes('hypertrophy');
+  const wantsFatLoss = activeGoals.includes('fat_loss');
+  const wantsEndurance = activeGoals.includes('endurance');
+  const isLegacyBodyFocus = activeGoals.length === 1 && activeGoals[0] === 'body_focus';
+
+  const primaryGoalId = derivePrimaryGoalId(activeGoals);
+  const goal = GOAL_PROFILES[primaryGoalId] || GOAL_PROFILES.max_strength;
+  const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete);
   const liftRec = athlete.lifts?.[machine.id] || null;
   const now = opts.now || Date.now();
 
@@ -548,14 +706,14 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
   let repMax = 10;
   let rawSets = 3;
 
-  if (athlete.goal === 'max_strength') {
+  if (wantsStrength) {
     if (tier === 't1_upper') {
       [repMin, repMax] = meso.compoundWindow;
       rawSets = 3;
     } else if (tier === 't2_lean_legs') {
       [repMin, repMax] = meso.compoundWindow;
-      // Keep lean-leg cap at 2 working sets across BOTH Block 1 and Block 2 (1 set on deloads)
-      rawSets = 2;
+      // Keep lean-leg cap at 2 sets for pure Max Strength; step up to 3 sets if Build Muscle is also selected
+      rawSets = wantsMuscle ? 3 : 2;
     } else if (tier === 't3_posterior') {
       if (machine.id === 'm_lower_back') {
         [repMin, repMax] = [10, 12];
@@ -567,21 +725,26 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
     } else {
       // Tier 4: Scapular cuff, core, calves, single-joint — NEVER drop below 10 reps!
       [repMin, repMax] = machine.id === 'm_cable_pull' ? [12, 15] : meso.isolationWindow;
-      rawSets = machine.id === 'm_cable_pull' || machine.movement === 'core' ? 3 : 2;
+      rawSets = wantsMuscle || machine.id === 'm_cable_pull' || machine.movement === 'core' ? 3 : 2;
     }
   } else {
-    // Hypertrophy, Body Focus, Weight Loss (with 5-week 4:1 progressive + deload cycle)
+    // Build Muscle, Lose Fat, Cardio & Stamina, Body Recomp (5-week 4:1 progressive + deload cycle)
+    const pureEndurance = wantsEndurance && !wantsMuscle && !wantsFatLoss;
     if (tier === 't1_upper' || tier === 't2_lean_legs') {
-      [repMin, repMax] = meso.deload ? [8, 8] : athlete.goal === 'hypertrophy' ? [8, 12] : [8, 10];
-      rawSets = athlete.goal === 'hypertrophy' && (athlete.targetMinutes || 45) >= 50 ? 4 : 3;
+      [repMin, repMax] = meso.deload ? [8, 8] : wantsMuscle ? [8, 12] : [8, 10];
+      rawSets = pureEndurance
+        ? 2
+        : wantsMuscle && !wantsFatLoss && !wantsEndurance && (athlete.targetMinutes || 45) >= 50
+        ? 4
+        : 3;
     } else if (tier === 't3_posterior') {
       [repMin, repMax] = meso.deload ? [10, 10] : [10, 12];
-      rawSets = 3;
+      rawSets = pureEndurance ? 2 : 3;
     } else {
       [repMin, repMax] = meso.deload ? [12, 12] : [12, 15];
-      rawSets = athlete.goal === 'fat_loss' ? 2 : 3;
+      rawSets = wantsMuscle ? 3 : 2;
     }
-    if (athlete.goal === 'body_focus') {
+    if (isLegacyBodyFocus) {
       // 3 sets on focus stations keeps weekly muscle volume in the 12–16 set MAV sweet spot (vs 32-set overreaching)
       rawSets = isFocusMatch ? 3 : 2;
     }
@@ -643,14 +806,25 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
     pct1RM = Math.min(0.94, Math.round((finalTotalKg / currentE1rm) * 100) / 100);
   }
 
+  let compoundRest = goal.compoundRestSec;
+  let posteriorRest = goal.posteriorRestSec;
+  let isolationRest = goal.isolationRestSec;
+
+  if (!wantsStrength && wantsMuscle && (wantsFatLoss || wantsEndurance)) {
+    // Body Recomp / Hybrid pacing: brisk metabolic density while preserving >=105s compound recovery
+    compoundRest = 105;
+    posteriorRest = 85;
+    isolationRest = 65;
+  }
+
   let restSec =
     tier === 't1_upper' || tier === 't2_lean_legs'
-      ? goal.compoundRestSec
+      ? compoundRest
       : tier === 't3_posterior'
-      ? goal.posteriorRestSec
-      : goal.isolationRestSec;
+      ? posteriorRest
+      : isolationRest;
 
-  if (athlete.goal === 'max_strength' && meso.block === 1 && meso.week <= 2 && (tier === 't1_upper' || tier === 't2_lean_legs')) {
+  if (wantsStrength && meso.block === 1 && meso.week <= 2 && (tier === 't1_upper' || tier === 't2_lean_legs')) {
     restSec = 120;
   }
   if (meso.deload) restSec = Math.max(60, restSec - 25);

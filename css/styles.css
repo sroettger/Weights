@@ -1193,6 +1193,35 @@ button {
   border-color: var(--accent);
 }
 
+.option-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.option-card .option-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.64rem;
+  font-weight: 900;
+  line-height: 1;
+  color: transparent;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.option-card.is-selected .option-check {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #06140d;
+}
+
 .field-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

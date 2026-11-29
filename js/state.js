@@ -204,6 +204,7 @@ export function createDefaultState(now = Date.now()) {
       age: 34,
       experience: 'moderate',
       goal: 'max_strength',
+      goals: ['max_strength'],
       cardioGoal: 'cardio_health',
       focusAreas: ['pull', 'core'],
       daysPerWeek: 3,

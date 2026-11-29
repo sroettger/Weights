@@ -14,6 +14,9 @@ import {
   GOAL_PROFILES,
   CARDIO_PROFILES,
   FOCUS_AREAS,
+  derivePrimaryGoalId,
+  normalizeAthleteGoals,
+  hasAthleteGoal,
   getMesocyclePhase,
   evaluateReadiness,
   totalMechanicalKg,
@@ -448,16 +451,21 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
   const cardio72h = Number(athlete?.cardioMin72h) || 0;
   const climb72h = Number(athlete?.climbingMin72h) || 0;
 
-  // Respect Zone 2 Fat Burn preference & avoid high-strain VO2 intervals during Deload weeks
+  const wantsFatLoss = hasAthleteGoal(athlete, 'fat_loss') || cardioProfile.id === 'fat_burn';
+  const wantsMuscle = hasAthleteGoal(athlete, 'hypertrophy') && !hasAthleteGoal(athlete, 'max_strength');
+  const wantsEndurance = hasAthleteGoal(athlete, 'endurance');
+
+  // Respect Zone 2 Fat Burn preference (unless Cardio & Stamina is explicitly combined) & avoid VO2 intervals on deloads
   const wantsVo2 =
     split.cardioMode === 'vo2_4x3' &&
-    cardioProfile.id === 'cardio_health' &&
-    !meso.deload;
+    !meso.deload &&
+    (wantsEndurance || (cardioProfile.id === 'cardio_health' && !wantsFatLoss));
 
   if (!wantsVo2) {
     // If athlete already banked heavy external aerobic volume via Google Health, prioritize lifting recovery
     if (
-      cardioProfile.id !== 'fat_burn' &&
+      !wantsFatLoss &&
+      !wantsEndurance &&
       (weeklyAzm >= 220 || cardio72h >= 75 || cardio72h + climb72h >= 160)
     ) {
       return { cardioMin: 0, protocol: 'none', hrBand: null, cue: '', heroLabel: '' };
@@ -466,11 +474,15 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
     let mins =
       targetMinutes <= 34
         ? 6
-        : cardioProfile.id === 'fat_burn'
+        : wantsFatLoss && wantsMuscle
+        ? targetMinutes >= 55
+          ? 15
+          : 11
+        : wantsFatLoss || wantsEndurance
         ? targetMinutes >= 55
           ? 16
           : 14
-        : athlete.goal === 'hypertrophy'
+        : wantsMuscle
         ? targetMinutes >= 55
           ? 10
           : 8
@@ -478,7 +490,7 @@ function resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, at
         ? 12
         : 10;
 
-    if (cardioProfile.id !== 'fat_burn' && (weeklyAzm >= 150 || cardio72h >= 45)) {
+    if (!wantsFatLoss && !wantsEndurance && (weeklyAzm >= 150 || cardio72h >= 45)) {
       mins = Math.max(6, mins - 4);
     }
 
@@ -537,35 +549,55 @@ export function createDynamicSession(state, options = {}) {
   const split = SPLIT_TEMPLATES[requestedSplit] || SPLIT_TEMPLATES.upper_push_pull;
   const targetMinutes = Number(options.durationMin || athlete.targetMinutes) || 45;
   const cardioProfile = CARDIO_PROFILES[athlete.cardioGoal] || CARDIO_PROFILES.cardio_health;
-  const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete.goal);
+  const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete);
+  const activeGoals = normalizeAthleteGoals(athlete);
+  const isLegacyBodyFocus = activeGoals.length === 1 && activeGoals[0] === 'body_focus';
 
   const cardioRx = resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, athlete);
   let cardioMin = cardioRx.cardioMin;
   const warmupMin = targetMinutes <= 34 ? 4 : 5;
 
   const baseCandidates =
-    athlete.goal === 'hypertrophy' && split.hypertrophyCandidates
+    hasAthleteGoal(athlete, 'hypertrophy') &&
+    !hasAthleteGoal(athlete, 'max_strength') &&
+    split.hypertrophyCandidates
       ? [...split.hypertrophyCandidates]
       : [...split.candidates];
 
   let candidateIds = [...baseCandidates];
 
-  // Balanced Body Focus: preserve first 2 split-skeleton compounds, then inject 1 station per chosen focusArea
-  // (preventing single-muscle 32-set/week pileups while guaranteeing core/glute/etc. areas always get scheduled!)
-  if (athlete.goal === 'body_focus' && split.cardioMode !== 'dedicated') {
-    const skeletonKeep = baseCandidates.slice(0, 2);
+  // Priority Body Areas: preserve primary split compounds, then promote/inject chosen focus areas
+  const hasExplicitFocus = Array.isArray(athlete.focusAreas) && athlete.focusAreas.length > 0;
+  if (
+    split.cardioMode !== 'dedicated' &&
+    (isLegacyBodyFocus || (hasExplicitFocus && !hasAthleteGoal(athlete, 'max_strength')))
+  ) {
+    const keepCount = isLegacyBodyFocus ? 2 : 3;
+    const maxInject = isLegacyBodyFocus ? 2 : 1;
+    const skeletonKeep = baseCandidates.slice(0, keepCount);
     const injected = [];
     const activeSet = new Set(skeletonKeep);
-    const areas = athlete.focusAreas?.length ? athlete.focusAreas : ['pull', 'core'];
+    const areas = hasExplicitFocus ? athlete.focusAreas : ['pull', 'core'];
 
-    const hitsArea = (m, area) => area?.muscles.some((mus) => (m?.muscles?.[mus] || 0) >= 0.7);
+    const hitsArea = (m, area) =>
+      area?.id === 'glutes'
+        ? (m?.muscles?.glutes || 0) >= 0.85
+        : area?.muscles.some((mus) => (m?.muscles?.[mus] || 0) >= 0.7);
+
+    const splitCompatibleAreas =
+      split.id === 'finger_safe_lower'
+        ? new Set(['glutes', 'legs'])
+        : split.id === 'upper_push_pull'
+        ? new Set(['pull', 'push', 'core'])
+        : null;
 
     for (const areaId of areas) {
-      if (injected.length >= 2) break;
+      if (injected.length >= maxInject) break;
+      if (!isLegacyBodyFocus && splitCompatibleAreas && !splitCompatibleAreas.has(areaId)) continue;
       const area = FOCUS_AREAS.find((f) => f.id === areaId);
       if (!area) continue;
       const existingHits = [...activeSet].filter((id) => hitsArea(getMachineById(id), area)).length;
-      if (existingHits >= 2) continue;
+      if (existingHits >= (isLegacyBodyFocus ? 2 : 1)) continue;
 
       // Prefer focus stations native to this split first for upper/lower coherence, then wider gym pool
       const pool = [
@@ -634,7 +666,11 @@ export function createDynamicSession(state, options = {}) {
     }
   }
 
-  const orderedLifts = orderStationsByPriorityAndFloor(chosenMachines, athlete.goal, floorOverrides);
+  const orderedLifts = orderStationsByPriorityAndFloor(
+    chosenMachines,
+    derivePrimaryGoalId(activeGoals),
+    floorOverrides
+  );
   const warmupSeed = orderedLifts[0] || getMachineById('m_abs_mat');
   const warmupMachine = pickWarmupMachine(athlete, split.id, warmupSeed, meso, floorOverrides, now);
 
@@ -1357,11 +1393,12 @@ export function completeCurrentStep(session, athlete) {
 function advanceEntityMesocycle(entity, targetDays) {
   const meso = entity.mesocycle || { week: 1, sessionInWeek: 1, totalCompleted: 0 };
   meso.totalCompleted = (meso.totalCompleted || 0) + 1;
-  const cycleLen = entity.goal === 'max_strength' ? 8 : 5;
+  const usesStrengthBlock = hasAthleteGoal(entity, 'max_strength');
+  const cycleLen = usesStrengthBlock ? 8 : 5;
 
   if (meso.sessionInWeek >= targetDays) {
     meso.sessionInWeek = 1;
-    if (entity.goal === 'max_strength' && entity.inSeasonNeuralOnly) {
+    if (usesStrengthBlock && entity.inSeasonNeuralOnly) {
       meso.week = meso.week < 5 || meso.week >= 8 ? 5 : meso.week + 1;
     } else {
       meso.week = (meso.week % cycleLen) + 1;

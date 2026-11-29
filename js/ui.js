@@ -16,11 +16,15 @@ import {
 } from './floor.js';
 import {
   GOAL_PROFILES,
+  SELECTABLE_GOALS,
   CARDIO_PROFILES,
   FOCUS_AREAS,
   PAIN_LOCATIONS,
   MESOCYCLE_WEEKS,
   STANDARD_MESO_WEEKS,
+  getSelectableGoalsForUi,
+  hasAthleteGoal,
+  describeAthleteGoals,
   getMesocyclePhase,
   computeRelativePullInfo,
   getHrBand,
@@ -182,15 +186,19 @@ export function renderOnboardingStage(state, draft = null) {
     name: state.athlete?.name && state.athlete.name !== 'You' ? state.athlete.name : '',
     bodyweightKg: state.athlete?.bodyweightKg || 65,
     age: state.athlete?.age || 33,
-    goal: 'body_focus',
+    goal: 'hypertrophy',
+    goals: ['hypertrophy', 'fat_loss'],
     focusAreas: ['glutes', 'core'],
-    cardioGoal: 'cardio_health',
+    cardioGoal: 'fat_burn',
     daysPerWeek: 3,
     targetMinutes: 45,
     experience: 'moderate',
   };
 
   const cloudEmail = String(state.cloudSync?.email || '').trim();
+  const selectedGoals = getSelectableGoalsForUi(d);
+  const goalSummary = describeAthleteGoals({ ...d, goals: selectedGoals, goal: selectedGoals[0] });
+  const isBalancedFocus = !Array.isArray(d.focusAreas) || d.focusAreas.length === 0;
 
   const expLevels = [
     { id: 'beginner', label: 'New / Light' },
@@ -214,8 +222,8 @@ export function renderOnboardingStage(state, draft = null) {
           <h2 class="deck-station-title">Build Your Custom Plan</h2>
           <div class="deck-station-sub">${
             cloudEmail
-              ? 'Choose your goals below — your plan &amp; workouts will auto-sync across devices.'
-              : 'Set your goals below, or sign in with Google above to restore an existing plan.'
+              ? 'Choose one or more goals below — your plan &amp; workouts auto-sync across devices.'
+              : 'Pick one or combine goals below, or sign in with Google above to restore a plan.'
           }</div>
         </div>
 
@@ -235,23 +243,29 @@ export function renderOnboardingStage(state, draft = null) {
         </div>
 
         <div class="sheet-section" style="gap:6px;">
-          <span class="sheet-label">Primary Goal</span>
+          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
+            <span class="sheet-label">Training Goals</span>
+            <span class="mono" style="font-size:0.68rem;color:${goalSummary.isMulti ? 'var(--accent-green)' : 'var(--text-muted)'};font-weight:${goalSummary.isMulti ? '700' : '500'};">${esc(goalSummary.badge)}</span>
+          </div>
           <div class="option-grid-2">
-            ${Object.values(GOAL_PROFILES)
-              .map(
-                (g) => `
-                <button type="button" class="option-card ${d.goal === g.id ? 'is-selected' : ''}" data-action="onboard-set-goal" data-goal="${g.id}">
-                  <strong>${esc(g.short)}</strong>
+            ${SELECTABLE_GOALS.map((g) => {
+              const isSel = selectedGoals.includes(g.id);
+              return `
+                <button type="button" class="option-card ${isSel ? 'is-selected' : ''}" data-action="onboard-set-goal" data-goal="${g.id}" aria-pressed="${isSel}">
+                  <div class="option-card-head">
+                    <strong>${esc(g.short)}</strong>
+                    <span class="option-check" aria-hidden="true">✓</span>
+                  </div>
                   <span>${esc(g.tagline)}</span>
-                </button>`
-              )
-              .join('')}
+                </button>`;
+            }).join('')}
           </div>
         </div>
 
         <div class="sheet-section" style="gap:6px;">
           <span class="sheet-label">Priority Areas</span>
           <div class="pill-row">
+            <button type="button" class="seg-btn ${isBalancedFocus ? 'is-active' : ''}" data-action="onboard-toggle-focus" data-area="balanced">Full Body</button>
             ${FOCUS_AREAS.map((f) => {
               const on = (d.focusAreas || []).includes(f.id);
               return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="onboard-toggle-focus" data-area="${f.id}">${esc(f.label)}</button>`;
@@ -314,7 +328,8 @@ export const PREWORKOUT_FEEDBACK_CHIPS = [
 function renderBriefingStage(state, session, partnerSnap = null) {
   const athlete = state.athlete;
   const unit = state.settings.unit;
-  const meso = getMesocyclePhase(session.mesoWeek || athlete.mesocycle?.week || 1, athlete.goal);
+  const meso = getMesocyclePhase(session.mesoWeek || athlete.mesocycle?.week || 1, athlete);
+  const goalDesc = describeAthleteGoals(athlete);
   const rd = session.readiness;
   const isWarn = rd.tier !== 'prime' && rd.tier !== 'ready';
   const ghAuth = state.wearable?.googleHealthAuth;
@@ -332,9 +347,9 @@ function renderBriefingStage(state, session, partnerSnap = null) {
 
   const statusText = isGhSynced ? `Google Health Synced · ${rd.label}` : `${rd.label}${rd.summary ? ` · ${rd.summary}` : ''}`;
   const phaseLabel =
-    athlete.goal === 'max_strength'
+    hasAthleteGoal(athlete, 'max_strength') && !goalDesc.isMulti
       ? `${meso.name} (W${meso.week}/8)`
-      : `${GOAL_PROFILES[athlete.goal]?.short || 'Plan'} · ${meso.name}`;
+      : `${goalDesc.short} · ${meso.name}`;
 
   const subParts = [];
   if (session.feedbackNote) {
@@ -871,10 +886,14 @@ function renderSummaryStage(state, session, wearableSnap) {
 
 export function renderGoalModalBody(state) {
   const a = state.athlete;
-  const curMeso = getMesocyclePhase(a.mesocycle?.week || 1, a.goal);
+  const curMeso = getMesocyclePhase(a.mesocycle?.week || 1, a);
   const curWeek = curMeso.week;
   const relPull = computeRelativePullInfo(a);
   const displayName = a.name && a.name !== 'You' ? a.name : '';
+  const selectedGoals = getSelectableGoalsForUi(a);
+  const goalSummary = describeAthleteGoals({ ...a, goals: selectedGoals, goal: selectedGoals[0] });
+  const usesStrengthBlock = hasAthleteGoal(a, 'max_strength');
+  const isBalancedFocus = !Array.isArray(a.focusAreas) || a.focusAreas.length === 0;
 
   return `
     <form id="goal-form" class="sheet-section" style="gap:14px;">
@@ -900,22 +919,27 @@ export function renderGoalModalBody(state) {
       </div>
 
       <div class="sheet-section">
-        <span class="sheet-label">Primary Training Goal</span>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
+          <span class="sheet-label">Training Goals</span>
+          <span class="mono" style="font-size:0.7rem;color:${goalSummary.isMulti ? 'var(--accent-green)' : 'var(--text-muted)'};font-weight:${goalSummary.isMulti ? '700' : '500'};">${esc(goalSummary.badge)}</span>
+        </div>
         <div class="option-grid-2">
-          ${Object.values(GOAL_PROFILES)
-            .map(
-              (g) => `
-              <button type="button" class="option-card ${a.goal === g.id ? 'is-selected' : ''}" data-action="set-athlete-goal" data-goal="${g.id}">
-                <strong>${esc(g.short)}</strong>
+          ${SELECTABLE_GOALS.map((g) => {
+            const isSel = selectedGoals.includes(g.id);
+            return `
+              <button type="button" class="option-card ${isSel ? 'is-selected' : ''}" data-action="set-athlete-goal" data-goal="${g.id}" aria-pressed="${isSel}">
+                <div class="option-card-head">
+                  <strong>${esc(g.short)}</strong>
+                  <span class="option-check" aria-hidden="true">✓</span>
+                </div>
                 <span>${esc(g.tagline)}</span>
-              </button>`
-            )
-            .join('')}
+              </button>`;
+          }).join('')}
         </div>
       </div>
 
       ${
-        a.goal === 'max_strength'
+        usesStrengthBlock
           ? `
         <div class="sheet-section">
           <span class="sheet-label">8-Week Strength &amp; Neural Block</span>
@@ -967,6 +991,7 @@ export function renderGoalModalBody(state) {
       <div class="sheet-section">
         <span class="sheet-label">Priority Body Areas</span>
         <div class="pill-row">
+          <button type="button" class="seg-btn ${isBalancedFocus ? 'is-active' : ''}" data-action="toggle-focus-area" data-area="balanced">Full Body</button>
           ${FOCUS_AREAS.map((f) => {
             const on = (a.focusAreas || []).includes(f.id);
             return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="toggle-focus-area" data-area="${f.id}">${esc(f.label)}</button>`;
@@ -1726,8 +1751,8 @@ export function renderFormModalBody(state, session, formUi = {}) {
 export function renderSettingsModalBody(state, session, wearableSnap) {
   const a = state.athlete;
   const p = state.partner;
-  const goal = GOAL_PROFILES[a.goal] || GOAL_PROFILES.max_strength;
-  const meso = getMesocyclePhase(a.mesocycle?.week || 1, a.goal);
+  const goalDesc = describeAthleteGoals(a);
+  const meso = getMesocyclePhase(a.mesocycle?.week || 1, a);
   const activeFlags = Object.keys(a.jointFlags || {}).filter(
     (k) => a.jointFlags[k] && Date.now() - a.jointFlags[k] < 7 * 86400000
   );
@@ -1752,7 +1777,7 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
   const inGroup = Boolean(session?.tempGroup || session?.livePartnerName);
   const friendCount = Array.isArray(state.friends) ? state.friends.length : 0;
   const namePrefix = a.name && a.name !== 'You' ? `${a.name} · ` : '';
-  const progSub = `${namePrefix}${goal.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg`;
+  const progSub = `${namePrefix}${goalDesc.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg`;
   const partnerSub = inGroup
     ? `Training together with ${session.livePartnerName || session.tempGroup?.peerName || 'Friend'}`
     : friendCount > 0

@@ -24,6 +24,9 @@ import {
   estimateMaxHrFromAge,
   nudgeWeightKg,
   evaluateHrRestBrake,
+  getSelectableGoalsForUi,
+  applySelectedGoals,
+  hasAthleteGoal,
 } from './science.js';
 import {
   createDynamicSession,
@@ -130,17 +133,28 @@ function applyTheme() {
 
 function ensureOnboardingDraft() {
   if (!onboardingDraft) {
-    onboardingDraft = {
-      name: state.athlete?.name && state.athlete.name !== 'You' ? state.athlete.name : '',
+    const hasCustomProfile = Boolean(state.athlete?.name && state.athlete.name !== 'You');
+    const initGoals = hasCustomProfile
+      ? getSelectableGoalsForUi(state.athlete)
+      : ['hypertrophy', 'fat_loss'];
+    const draft = {
+      name: hasCustomProfile ? state.athlete.name : '',
       bodyweightKg: state.athlete?.bodyweightKg || 65,
       age: state.athlete?.age || 33,
-      goal: 'body_focus',
-      focusAreas: ['glutes', 'core'],
-      cardioGoal: state.athlete?.cardioGoal || 'cardio_health',
+      goal: 'hypertrophy',
+      goals: initGoals,
+      focusAreas: hasCustomProfile && Array.isArray(state.athlete?.focusAreas)
+        ? [...state.athlete.focusAreas]
+        : ['glutes', 'core'],
+      cardioGoal: hasCustomProfile
+        ? state.athlete?.cardioGoal || 'cardio_health'
+        : 'fat_burn',
       daysPerWeek: state.athlete?.daysPerWeek || 3,
       targetMinutes: state.athlete?.targetMinutes || 45,
       experience: state.athlete?.experience || 'moderate',
     };
+    applySelectedGoals(draft, initGoals);
+    onboardingDraft = draft;
   }
   return onboardingDraft;
 }
@@ -1043,22 +1057,38 @@ document.addEventListener('click', (event) => {
     }
     case 'onboard-set-goal': {
       const d = syncOnboardingInputsFromDom();
-      d.goal = btn.dataset.goal || 'body_focus';
-      if (d.goal === 'max_strength') d.focusAreas = ['pull', 'core'];
-      else if (d.goal === 'body_focus') d.focusAreas = ['glutes', 'core'];
+      const clicked = btn.dataset.goal || 'hypertrophy';
+      const cur = new Set(getSelectableGoalsForUi(d));
+      if (cur.has(clicked)) {
+        if (cur.size > 1) cur.delete(clicked);
+      } else {
+        cur.add(clicked);
+      }
+      applySelectedGoals(d, [...cur]);
+      if (hasAthleteGoal(d, 'endurance')) {
+        d.cardioGoal = 'cardio_health';
+      } else if (hasAthleteGoal(d, 'fat_loss')) {
+        d.cardioGoal = 'fat_burn';
+      } else {
+        d.cardioGoal = 'cardio_health';
+      }
       renderStageOnly();
       break;
     }
     case 'onboard-toggle-focus': {
       const d = syncOnboardingInputsFromDom();
       const area = btn.dataset.area;
-      const cur = new Set(d.focusAreas || []);
-      if (cur.has(area)) {
-        if (cur.size > 1) cur.delete(area);
+      if (area === 'balanced') {
+        d.focusAreas = [];
       } else {
-        cur.add(area);
+        const cur = new Set(d.focusAreas || []);
+        if (cur.has(area)) {
+          cur.delete(area);
+        } else {
+          cur.add(area);
+        }
+        d.focusAreas = [...cur];
       }
-      d.focusAreas = [...cur];
       renderStageOnly();
       break;
     }
@@ -1649,9 +1679,20 @@ document.addEventListener('click', (event) => {
 
     // Goal & 8-Week Block modal controls
     case 'set-athlete-goal': {
-      const nextGoal = btn.dataset.goal;
-      state.athlete.goal = nextGoal;
-      if (nextGoal !== 'max_strength' && state.athlete.mesocycle.week > 5) {
+      const nextGoal = btn.dataset.goal || 'hypertrophy';
+      const cur = new Set(getSelectableGoalsForUi(state.athlete));
+      if (cur.has(nextGoal)) {
+        if (cur.size > 1) cur.delete(nextGoal);
+      } else {
+        cur.add(nextGoal);
+      }
+      applySelectedGoals(state.athlete, [...cur]);
+      if (hasAthleteGoal(state.athlete, 'endurance')) {
+        state.athlete.cardioGoal = 'cardio_health';
+      } else if (hasAthleteGoal(state.athlete, 'fat_loss') && state.athlete.cardioGoal !== 'minimal') {
+        state.athlete.cardioGoal = 'fat_burn';
+      }
+      if (!hasAthleteGoal(state.athlete, 'max_strength') && state.athlete.mesocycle.week > 5) {
         state.athlete.mesocycle.week = ((state.athlete.mesocycle.week - 1) % 5) + 1;
       }
       saveState(state);
@@ -1686,13 +1727,17 @@ document.addEventListener('click', (event) => {
     }
     case 'toggle-focus-area': {
       const area = btn.dataset.area;
-      const cur = new Set(state.athlete.focusAreas || []);
-      if (cur.has(area)) {
-        if (cur.size > 1) cur.delete(area);
+      if (area === 'balanced') {
+        state.athlete.focusAreas = [];
       } else {
-        cur.add(area);
+        const cur = new Set(state.athlete.focusAreas || []);
+        if (cur.has(area)) {
+          cur.delete(area);
+        } else {
+          cur.add(area);
+        }
+        state.athlete.focusAreas = [...cur];
       }
-      state.athlete.focusAreas = [...cur];
       saveState(state);
       refreshOpenModal();
       break;
@@ -1928,7 +1973,8 @@ mainEl.addEventListener('submit', (event) => {
     const age = Math.min(95, Math.max(14, parseInt(String(fd.get('age')), 10) || d.age || 33));
     const maxHr = estimateMaxHrFromAge(age);
 
-    state.athlete = {
+    const selectedGoals = getSelectableGoalsForUi(d);
+    const nextAthlete = {
       ...state.athlete,
       onboarded: true,
       name: cleanName || 'You',
@@ -1936,14 +1982,20 @@ mainEl.addEventListener('submit', (event) => {
       age,
       maxHr,
       experience: d.experience || 'moderate',
-      goal: d.goal || 'body_focus',
-      focusAreas: d.focusAreas?.length ? d.focusAreas : ['glutes', 'core'],
+      cardioGoal:
+        d.cardioGoal ||
+        (selectedGoals.includes('fat_loss') && !selectedGoals.includes('endurance')
+          ? 'fat_burn'
+          : 'cardio_health'),
+      focusAreas: Array.isArray(d.focusAreas) ? [...d.focusAreas] : ['glutes', 'core'],
       daysPerWeek: d.daysPerWeek || 3,
       targetMinutes: d.targetMinutes || 45,
       lastWorkoutAt: null,
       mesocycle: { week: 1, sessionInWeek: 1, totalCompleted: 0 },
       lifts: buildPersonalizedInitialLifts(bw, d.experience || 'moderate'),
     };
+    applySelectedGoals(nextAthlete, selectedGoals);
+    state.athlete = nextAthlete;
     state.wearable.maxHr = maxHr;
     state.history = [];
     onboardingDraft = null;

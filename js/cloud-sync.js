@@ -500,6 +500,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
     (cloudMesoAhead ||
       (cloudNewer &&
         (cldAth.goal !== locAth.goal ||
+          JSON.stringify(cldAth.goals || []) !== JSON.stringify(locAth.goals || []) ||
           cldAth.targetMinutes !== locAth.targetMinutes ||
           JSON.stringify(cldAth.focusAreas) !== JSON.stringify(locAth.focusAreas))));
 
