@@ -40,10 +40,19 @@ import {
   finalizeSessionToPlan,
   buildPartnerSyncPayload,
   buildSyncedPartnerSession,
+  getLocalDateKey,
+  buildLocalSyncSnapshot,
+  reconcileSessionWithPartner,
 } from './planner.js';
 import { feedback } from './audio.js';
 import { RestTimer } from './timer.js';
 import { WearableManager, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
+import {
+  PartnerSyncEngine,
+  generateRoomCode,
+  normalizeRoomCode,
+  formatRoomCode,
+} from './sync.js';
 import {
   renderDeckSegments,
   renderHeaderLeft,
@@ -243,10 +252,79 @@ function renderStageOnly() {
   );
 }
 
-function renderAll() {
+const partnerSyncEngine = new PartnerSyncEngine({
+  onPeerSnapshot: (peerMsg) => {
+    if (!state.partnerSync) return;
+    const wasActiveBefore = Boolean(state.activeSession?.livePartnerName);
+    state.partnerSync.lastPeerSnapshot = peerMsg;
+    if (peerMsg.name && peerMsg.name !== 'Partner') {
+      state.partnerSync.peerName = peerMsg.name;
+    }
+
+    if (state.athlete?.onboarded === false) {
+      saveState(state);
+      renderStageOnly();
+      return;
+    }
+
+    const sess = ensureSession();
+    const res = reconcileSessionWithPartner(state, sess, peerMsg);
+    saveState(state);
+
+    if (res.changed) {
+      syncHeader();
+      renderStageOnly();
+      const typingInModal =
+        modalBodyEl.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT';
+      if (
+        (activeModal === 'partner' || activeModal === 'settings' || activeModal === 'tweak') &&
+        !typingInModal
+      ) {
+        refreshOpenModal();
+      }
+      if (res.routeChanged) {
+        const snap = buildLocalSyncSnapshot(state, sess);
+        if (snap) partnerSyncEngine.publishSnapshot(snap, { immediate: true });
+      }
+      if (!wasActiveBefore && res.active) {
+        showToast(`👥 Auto-synced shared plan with ${res.peerName}`);
+      }
+    }
+  },
+});
+
+function syncPartnerCoordinator({ immediate = false } = {}) {
+  const ps = state.partnerSync;
+  if (!ps) return;
+  void partnerSyncEngine
+    .configure({
+      enabled: Boolean(ps.enabled && ps.roomCode),
+      roomCode: ps.roomCode,
+      deviceId: ps.deviceId,
+    })
+    .then(() => {
+      if (!ps.enabled || state.athlete?.onboarded === false) return;
+      const sess = ensureSession();
+      reconcileSessionWithPartner(state, sess, ps.lastPeerSnapshot);
+      const snap = buildLocalSyncSnapshot(state, sess);
+      if (snap) {
+        partnerSyncEngine.publishSnapshot(snap, { immediate });
+      }
+    });
+}
+
+function renderAll({ immediateSync = false } = {}) {
+  if (state.athlete?.onboarded !== false && state.activeSession) {
+    reconcileSessionWithPartner(
+      state,
+      state.activeSession,
+      state.partnerSync?.lastPeerSnapshot || null
+    );
+  }
   syncHeader();
   renderStageOnly();
   if (activeModal) refreshOpenModal();
+  syncPartnerCoordinator({ immediate: immediateSync });
 }
 
 // ============================================================================
@@ -311,7 +389,7 @@ function rebuildBriefingSession(overrides = {}) {
     liveWearable: wearable.getSnapshot(),
   });
   saveState(state);
-  renderAll();
+  renderAll({ immediateSync: true });
 }
 
 async function copyTextToClipboard(text, label) {
@@ -380,21 +458,29 @@ function consumeShareHash() {
       if (data.ghSec) {
         state.wearable.googleHealthClientSecret = String(data.ghSec);
       }
-      if (data.partnerProfile) {
-        state.partner = {
-          ...(state.partner || {}),
-          name: data.partnerProfile.name || state.partner?.name || 'Partner',
-          goal: data.partnerProfile.goal || state.partner?.goal || 'max_strength',
-          focusAreas:
-            Array.isArray(data.partnerProfile.focusAreas) && data.partnerProfile.focusAreas.length
-              ? data.partnerProfile.focusAreas
-              : state.partner?.focusAreas || ['pull', 'core'],
-          bodyweightKg: Number(data.partnerProfile.bodyweightKg) || state.partner?.bodyweightKg || 70,
+      const normRoom = normalizeRoomCode(data.roomCode || '');
+      if (normRoom) {
+        state.partnerSync = {
+          ...(state.partnerSync || {}),
+          enabled: true,
+          roomCode: formatRoomCode(normRoom),
+          soloDateKey: '',
+          peerName:
+            data.hostName ||
+            data.partnerProfile?.name ||
+            state.partnerSync?.peerName ||
+            '',
         };
       }
       saveState(state);
-      renderAll();
-      showToast(data.ghCid ? 'Setup & Google Health credentials imported!' : 'Partner profile linked!');
+      renderAll({ immediateSync: true });
+      showToast(
+        normRoom && data.ghCid
+          ? 'Auto-sync paired & Google Health ready!'
+          : normRoom
+          ? 'Partner auto-sync paired!'
+          : 'Setup credentials imported!'
+      );
     }
   }
 
@@ -403,12 +489,7 @@ function consumeShareHash() {
     if (payload && Array.isArray(payload.steps)) {
       if (state.athlete?.onboarded === false) {
         pendingPartnerWorkout = payload;
-        if (payload.hostName) {
-          state.partner = { ...(state.partner || {}), enabled: true, name: payload.hostName };
-          saveState(state);
-        }
         renderAll();
-        showToast(`Complete quick setup to join ${payload.hostName || 'Partner'}'s workout`);
       } else {
         const synced = buildSyncedPartnerSession(state, payload, wearable.getSnapshot());
         if (synced) {
@@ -417,7 +498,6 @@ function consumeShareHash() {
           saveState(state);
           if (activeModal) closeModal();
           renderAll();
-          showToast(`Synced Partner Workout with ${payload.hostName || 'Partner'}`);
         }
       }
     }
@@ -534,7 +614,7 @@ document.addEventListener('click', (event) => {
       openModal('goal', 'Program & Profile', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-partner-modal':
-      openModal('partner', 'Partner & Multi-Device', { fromSettings: activeModal === 'settings' });
+      openModal('partner', 'Partner Auto-Sync', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-floor-modal':
       openModal('floor', 'Manegg Motion Floor Map', { fromSettings: activeModal === 'settings' });
@@ -598,56 +678,85 @@ document.addEventListener('click', (event) => {
       break;
     }
 
-    // Multi-device invite & partner workout sync actions
+    // Automatic Multi-Device Partner Pairing & Sync actions
     case 'share-device-invite': {
       const myNameIn = modalBodyEl.querySelector('#pf-my-name');
       if (myNameIn && myNameIn.value.trim()) {
         state.athlete.name = myNameIn.value.trim();
-        saveState(state);
       }
-      const myLabel = state.athlete.name && state.athlete.name !== 'You' ? state.athlete.name : 'Partner';
+      if (!state.partnerSync) {
+        state.partnerSync = {
+          enabled: true,
+          roomCode: generateRoomCode(),
+          deviceId: 'd_host',
+          peerName: '',
+          soloDateKey: '',
+          lastPeerSnapshot: null,
+        };
+      }
+      if (!state.partnerSync.roomCode) {
+        state.partnerSync.roomCode = generateRoomCode();
+      }
+      state.partnerSync.enabled = true;
+      state.partnerSync.soloDateKey = '';
+      saveState(state);
+      renderAll({ immediateSync: true });
+
+      const myLabel = state.athlete.name && state.athlete.name !== 'You' ? state.athlete.name : '';
       const invitePayload = {
-        v: 1,
+        v: 2,
+        roomCode: state.partnerSync.roomCode,
+        hostName: myLabel,
         ghCid: state.wearable?.googleHealthClientId || '',
         ghSec: state.wearable?.googleHealthClientSecret || '',
-        partnerProfile: {
-          name: myLabel,
-          goal: state.athlete.goal,
-          focusAreas: state.athlete.focusAreas || ['pull', 'core'],
-          bodyweightKg: state.athlete.bodyweightKg || 70,
-        },
       };
       const url = `${getBaseShareUrl()}#invite=${encodeSharePayload(invitePayload)}`;
       void shareOrCopyUrl({
         url,
-        title: 'Weights — Custom Setup Invite',
-        text: `Open this link to set up your custom Weights plan${invitePayload.ghCid ? ' & connect Google Health' : ''}:`,
-        copyLabel: 'Setup Invite Link',
+        title: 'Weights — Partner Setup & Auto-Sync Invite',
+        text: `Open once to set up your custom Weights plan & pair automatic shared gym routes:`,
+        copyLabel: 'Partner Invite Link',
       });
       break;
     }
-    case 'share-partner-workout': {
-      const myNameIn = modalBodyEl.querySelector('#pf-my-name');
-      const pNameIn = modalBodyEl.querySelector('#pf-partner-name');
-      if (myNameIn && myNameIn.value.trim()) state.athlete.name = myNameIn.value.trim();
-      if (pNameIn && pNameIn.value.trim()) state.partner.name = pNameIn.value.trim();
-      if (!state.partner.enabled) {
-        state.partner.enabled = true;
-        rebuildBriefingSession();
+    case 'copy-room-code': {
+      if (!state.partnerSync.roomCode) {
+        state.partnerSync.roomCode = generateRoomCode();
       }
-      const curSess = ensureSession();
-      const syncPayload = buildPartnerSyncPayload(state, curSess);
+      state.partnerSync.enabled = true;
+      state.partnerSync.soloDateKey = '';
+      saveState(state);
+      renderAll({ immediateSync: true });
+      void copyTextToClipboard(formatRoomCode(state.partnerSync.roomCode), 'Room Code');
+      break;
+    }
+    case 'enable-partner-sync': {
+      if (!state.partnerSync.roomCode) {
+        state.partnerSync.roomCode = generateRoomCode();
+      }
+      state.partnerSync.enabled = true;
+      state.partnerSync.soloDateKey = '';
+      saveState(state);
+      renderAll({ immediateSync: true });
+      showToast('Partner Auto-Sync enabled');
+      break;
+    }
+    case 'toggle-solo-today': {
+      const todayKey = getLocalDateKey();
+      const wasSolo = state.partnerSync.soloDateKey === todayKey;
+      state.partnerSync.soloDateKey = wasSolo ? '' : todayKey;
+      saveState(state);
+      renderAll({ immediateSync: true });
+      showToast(wasSolo ? 'Rejoined Partner Auto-Sync' : 'Training solo today');
+      break;
+    }
+    case 'unpair-partner-sync': {
+      state.partnerSync.enabled = false;
+      state.partnerSync.lastPeerSnapshot = null;
+      partnerSyncEngine.stop();
       saveState(state);
       renderAll();
-      if (syncPayload) {
-        const url = `${getBaseShareUrl()}#partner_workout=${encodeSharePayload(syncPayload)}`;
-        void shareOrCopyUrl({
-          url,
-          title: `Weights — Partner Workout with ${syncPayload.hostName}`,
-          text: `Tap to join today's side-by-side gym route with your own weights:`,
-          copyLabel: 'Partner Workout Link',
-        });
-      }
+      showToast('Partner Auto-Sync paused');
       break;
     }
     case 'gh-quick-connect': {
@@ -1392,20 +1501,32 @@ modalBodyEl.addEventListener('submit', (event) => {
     return;
   }
 
-  if (event.target.id === 'partner-form') {
-    const myName = String(fd.get('myName') || '').trim();
-    const pName = String(fd.get('partnerName') || 'Partner').trim() || 'Partner';
-    const pGoal = String(fd.get('partnerGoal') || 'body_focus');
-    state.athlete.name = myName || 'You';
-    state.partner.name = pName;
-    state.partner.goal = pGoal;
-    if (state.partner.enabled && state.activeSession?.phase === 'briefing') {
-      rebuildBriefingSession();
-    } else {
-      saveState(state);
-      renderAll();
+  if (event.target.id === 'join-room-form') {
+    const rawCode = String(fd.get('roomCode') || '').trim();
+    const norm = normalizeRoomCode(rawCode);
+    if (!norm) {
+      showToast('Enter a valid 6–12 character Room Code');
+      return;
     }
-    showToast('Partner profile saved');
+    state.partnerSync = {
+      ...(state.partnerSync || {}),
+      enabled: true,
+      roomCode: formatRoomCode(norm),
+      soloDateKey: '',
+      lastPeerSnapshot: null,
+    };
+    saveState(state);
+    renderAll({ immediateSync: true });
+    showToast(`Paired to room ${formatRoomCode(norm)} · Auto-sync active!`);
+    return;
+  }
+
+  if (event.target.id === 'partner-name-form') {
+    const myName = String(fd.get('myName') || '').trim();
+    state.athlete.name = myName || 'You';
+    saveState(state);
+    renderAll({ immediateSync: true });
+    showToast('Name saved');
     return;
   }
 

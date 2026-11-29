@@ -35,6 +35,8 @@ import {
   SPLIT_TEMPLATES,
   getActiveStep,
   getCurrentSetInfo,
+  getLocalDateKey,
+  isPeerSnapshotActiveToday,
 } from './planner.js';
 import {
   getMachineGuide,
@@ -42,6 +44,7 @@ import {
   renderFormDiagramSvg,
 } from './form-coach.js';
 import { WEARABLE_PRESETS, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
+import { formatRoomCode } from './sync.js';
 
 export function esc(str) {
   return String(str ?? '')
@@ -184,8 +187,9 @@ export function renderOnboardingStage(state, draft = null) {
   const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
   const ghAuth = state.wearable?.googleHealthAuth;
   const isGhConnected = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
-  const linkedPartner =
-    state.partner?.name && state.partner.name !== 'Partner' ? state.partner.name : '';
+  const ps = state.partnerSync || {};
+  const isRoomPaired = Boolean(ps.enabled && ps.roomCode);
+  const linkedPartner = ps.peerName || '';
 
   const expLevels = [
     { id: 'beginner', label: 'New / Light' },
@@ -207,10 +211,12 @@ export function renderOnboardingStage(state, draft = null) {
         </div>
 
         ${
-          hasGhCreds || linkedPartner
+          hasGhCreds || isRoomPaired
             ? `<div class="deck-station-cue is-adapted">
                 ${hasGhCreds && !isGhConnected ? '✓ Google Health OAuth ready · ' : ''}${
-                linkedPartner ? `👥 Linked with ${esc(linkedPartner)} for Partner Mode` : 'Tap below to personalize your workouts'
+                isRoomPaired
+                  ? `👥 Auto-sync paired${linkedPartner ? ` with ${esc(linkedPartner)}` : ''}`
+                  : 'Tap below to personalize your workouts'
               }
               </div>`
             : ''
@@ -370,18 +376,49 @@ function renderBriefingStage(state, session) {
     })
     .join('');
 
+  const ps = state.partnerSync || {};
+  const todayKey = getLocalDateKey();
+  const isSoloToday = ps.soloDateKey === todayKey;
+  const isLivePaired = isPeerSnapshotActiveToday(ps.lastPeerSnapshot, state);
+
   let footHtml = '';
-  if (state.partner?.enabled) {
-    footHtml = `
-      <div class="deck-card-foot">
-        <button type="button" class="deck-foot-link" data-action="open-partner-modal">
-          👥 Partner: ${esc(state.partner.name || 'On')}
-        </button>
-        <button type="button" class="deck-foot-link is-walk" data-action="share-partner-workout">
-          📲 Sync 2nd Phone ↗
-        </button>
-      </div>
-    `;
+  if (ps.enabled && ps.roomCode) {
+    if (isSoloToday) {
+      footHtml = `
+        <div class="deck-card-foot">
+          <button type="button" class="deck-foot-link" data-action="open-partner-modal">
+            👥 Training solo today
+          </button>
+          <button type="button" class="deck-foot-link is-walk" data-action="toggle-solo-today">
+            Rejoin ${esc(ps.peerName || 'Partner')} →
+          </button>
+        </div>
+      `;
+    } else if (isLivePaired) {
+      footHtml = `
+        <div class="deck-card-foot">
+          <button type="button" class="deck-foot-link is-walk" data-action="open-partner-modal">
+            👥 Auto-synced with ${esc(ps.peerName || 'Partner')}
+          </button>
+          <button type="button" class="deck-foot-link" data-action="toggle-solo-today">
+            Solo Today
+          </button>
+        </div>
+      `;
+    } else {
+      footHtml = `
+        <div class="deck-card-foot">
+          <button type="button" class="deck-foot-link" data-action="open-partner-modal">
+            👥 Auto-sync ready${ps.peerName ? ` · ${esc(ps.peerName)}` : ''}
+          </button>
+          ${
+            hasGhCredsOnly
+              ? `<button type="button" class="deck-foot-link is-walk" data-action="gh-quick-connect">🔗 Connect Google Health →</button>`
+              : `<button type="button" class="deck-foot-link" data-action="open-partner-modal">Status ›</button>`
+          }
+        </div>
+      `;
+    }
   } else if (hasGhCredsOnly) {
     footHtml = `
       <div class="deck-card-foot">
@@ -1710,11 +1747,16 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
     ? `${activeFlags.length} area${activeFlags.length > 1 ? 's' : ''} protected for 7 days`
     : 'All joints clear · Tap to protect strained areas';
 
+  const ps = state.partnerSync || {};
+  const isPairedRoom = Boolean(ps.enabled && ps.roomCode);
+  const isLiveToday = isPeerSnapshotActiveToday(ps.lastPeerSnapshot, state);
   const namePrefix = a.name && a.name !== 'You' ? `${a.name} · ` : '';
   const progSub = `${namePrefix}${goal.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg`;
-  const partnerSub = p?.enabled
-    ? `Active with ${p.name || 'Partner'} · Sync 2nd phone`
-    : 'Pair phones for side-by-side workouts or invite 2nd user';
+  const partnerSub = isLiveToday
+    ? `Live synced with ${ps.peerName || 'Partner'} · Side-by-side plan active`
+    : isPairedRoom
+    ? `Auto-sync paired${ps.peerName ? ` (${ps.peerName})` : ''} · Syncs automatically at gym`
+    : 'Pair phones once — shared workouts sync automatically';
 
   return `
     <div class="sheet-section" style="gap:14px;">
@@ -1731,8 +1773,8 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
 
           <button type="button" class="settings-menu-row" data-action="open-partner-modal">
             <span class="settings-menu-left">
-              <span class="settings-menu-title">Partner &amp; Multi-Device Sync</span>
-              <span class="settings-menu-sub ${p?.enabled ? 'is-good' : ''}">${esc(partnerSub)}</span>
+              <span class="settings-menu-title">Partner Auto-Sync</span>
+              <span class="settings-menu-sub ${isPairedRoom ? 'is-good' : ''}">${esc(partnerSub)}</span>
             </span>
             <span class="settings-menu-chev">›</span>
           </button>
@@ -1809,6 +1851,10 @@ export function renderTweakModalBody(state, session) {
   const curDur = session?.durationTargetMin || state.athlete.targetMinutes || 45;
   const curSplit = session?.splitId || 'upper_push_pull';
   const liftCount = (session?.steps || []).filter((s) => s.type === 'lift').length;
+  const ps = state.partnerSync || {};
+  const isPairedRoom = Boolean(ps.enabled && ps.roomCode);
+  const isSoloToday = ps.soloDateKey === getLocalDateKey();
+  const isLiveToday = isPeerSnapshotActiveToday(ps.lastPeerSnapshot, state);
 
   return `
     <div class="sheet-section" style="gap:14px;">
@@ -1816,13 +1862,14 @@ export function renderTweakModalBody(state, session) {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <span class="sheet-label">Session Duration</span>
           <div style="display:flex;gap:6px;">
-            <button type="button" class="seg-btn ${state.partner?.enabled ? 'is-active' : ''}" style="padding:5px 10px;" data-action="toggle-partner-quick">
-              👥 Partner: ${state.partner?.enabled ? 'On' : 'Off'}
-            </button>
             ${
-              state.partner?.enabled
-                ? `<button type="button" class="seg-btn" style="padding:5px 10px;color:var(--teal);" data-action="share-partner-workout">📲 Sync 2nd Phone ↗</button>`
-                : ''
+              isPairedRoom
+                ? `<button type="button" class="seg-btn ${!isSoloToday ? 'is-active' : ''}" style="padding:5px 10px;" data-action="toggle-solo-today">
+                    👥 ${isSoloToday ? 'Solo Today' : isLiveToday ? `Synced (${esc(ps.peerName || 'Partner')})` : 'Auto-Sync On'}
+                  </button>`
+                : `<button type="button" class="seg-btn" style="padding:5px 10px;" data-action="open-partner-modal">
+                    👥 Pair Partner's Phone
+                  </button>`
             }
           </div>
         </div>
@@ -1909,29 +1956,34 @@ export function renderTweakModalBody(state, session) {
 }
 
 /**
- * Partner & Multi-Device Sync Sheet — handles both 2nd-phone setup/OAuth invites and synchronized workouts
+ * Partner Auto-Sync Sheet — 1-time pairing; each person plans on their own phone and shared floor routes sync automatically
  */
 export function renderPartnerModalBody(state, session) {
   const a = state.athlete;
-  const p = state.partner || {};
+  const ps = state.partnerSync || {};
   const myName = a.name && a.name !== 'You' ? a.name : '';
+  const roomCode = formatRoomCode(ps.roomCode || '');
+  const isPaired = Boolean(ps.enabled && roomCode);
+  const isSoloToday = ps.soloDateKey === getLocalDateKey();
+  const isLiveToday = isPeerSnapshotActiveToday(ps.lastPeerSnapshot, state);
   const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
+  const peerLabel = ps.peerName || 'Partner';
 
   const pairedStepsHtml =
-    p.enabled && session?.steps?.length
+    isLiveToday && session?.steps?.some((s) => s.partner)
       ? `
-      <div class="sheet-section" style="gap:5px;">
-        <span class="sheet-label">Today's Paired Floor Route</span>
+      <div class="sheet-section" style="gap:5px;margin-top:4px;">
+        <span class="sheet-label">Live Co-Routed Floor Plan (You ↔ ${esc(peerLabel)})</span>
         ${session.steps
           .map((st, idx) => {
             const myM = getMachineById(st.stationId);
-            const partName = st.partner?.stationName || 'Adjacent station';
-            const dist = st.partner?.distanceM !== undefined ? ` · ${Math.round(st.partner.distanceM)}m` : '';
+            const partName = st.partner?.stationName || 'Nearby station';
+            const dist = st.partner?.distanceM !== undefined ? ` · ${Math.round(st.partner.distanceM)}m apart` : '';
             return `
               <div class="list-card" style="padding:7px 10px;">
                 <div style="min-width:0;">
                   <strong style="font-size:0.8rem;">${idx + 1}. ${esc(compactStationName(myM))} ↔ ${esc(partName)}</strong>
-                  <div class="spec-tile-sub">${esc(p.name || 'Partner')}: ${esc(st.partner?.prescription || '')}${esc(dist)}</div>
+                  <div class="spec-tile-sub">${esc(peerLabel)}: ${esc(st.partner?.prescription || '')}${esc(dist)}</div>
                 </div>
               </div>
             `;
@@ -1944,76 +1996,83 @@ export function renderPartnerModalBody(state, session) {
   return `
     <div class="sheet-section" style="gap:14px;">
       <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
-        <div>
-          <span class="sheet-label">1 · Set Up Partner's Phone (1-Tap Invite)</span>
-          <div class="spec-tile-sub" style="margin-top:3px;">
-            Sends a link to your partner's phone so they get asked for their own goals &amp; bodyweight${
-              hasGhCreds
-                ? ', with your Google Health OAuth Client ID/Secret pre-filled so they connect their Google account in 1 tap.'
-                : ' (configure Google Health first if you also want to bundle OAuth credentials).'
-            }
-          </div>
-        </div>
-        <button type="button" class="btn btn-secondary" data-action="share-device-invite">
-          📲 Share Setup &amp; Google Health Invite ↗
-        </button>
-      </div>
-
-      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <div>
-            <span class="sheet-label">2 · Multi-Device Partner Workout</span>
-            <div class="spec-tile-sub">Pairs both phones onto nearby stations with matched timing &amp; individual weights.</div>
+            <span class="sheet-label">Automatic Shared Plan Status</span>
+            <div class="spec-tile-sub" style="margin-top:3px;">
+              ${
+                isLiveToday
+                  ? `● Synced live with <strong>${esc(peerLabel)}</strong> (${esc(ps.lastPeerSnapshot?.splitName || 'Workout')}). Each phone uses its own goals &amp; weights while walking side-by-side.`
+                  : isPaired && isSoloToday
+                  ? `Paused for today — training solo. Resumes automatically next session.`
+                  : isPaired
+                  ? `● Paired${ps.peerName ? ` with <strong>${esc(ps.peerName)}</strong>` : ''} · Listening automatically. When you both open the app at the gym, your individual workouts align side-by-side.`
+                  : `Each person plans &amp; tracks their own workout on their own phone. Pair once below so your phones coordinate nearby stations automatically.`
+              }
+            </div>
           </div>
-          <button type="button" class="seg-btn ${p.enabled ? 'is-active' : ''}" data-action="toggle-partner-mode">
-            ${p.enabled ? 'On' : 'Off'}
-          </button>
         </div>
 
         ${
-          p.enabled
+          isPaired
             ? `
-            <button type="button" class="btn btn-primary" data-action="share-partner-workout">
-              📲 Sync Today's Workout to ${esc(p.name || 'Partner')}'s Phone ↗
-            </button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn ${isSoloToday ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="toggle-solo-today">
+                ${isSoloToday ? `Rejoin ${esc(peerLabel)} Today` : 'Train Solo Today'}
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="unpair-partner-sync">
+                Pause Auto-Sync
+              </button>
+            </div>
             ${pairedStepsHtml}
           `
             : ''
         }
       </div>
 
-      <form id="partner-form" class="sheet-section" style="gap:10px;">
-        <span class="sheet-label">Names &amp; Partner Preferences</span>
-        <div class="field-grid-2">
-          <div class="field">
-            <label for="pf-my-name">Your First Name</label>
-            <input id="pf-my-name" name="myName" class="field-input" type="text" placeholder="e.g. Stefan" value="${esc(myName)}" />
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:9px;">
+        <div>
+          <span class="sheet-label">1-Time Phone Pairing</span>
+          <div class="spec-tile-sub" style="margin-top:3px;">
+            Send a 1-time invite link to your partner's phone${
+              hasGhCreds
+                ? ' (also pre-fills your Google Health OAuth Client ID/Secret so she connects her Gmail in 1 tap)'
+                : ''
+            }, or enter the same Room Code on both phones once.
           </div>
-          <div class="field">
-            <label for="pf-partner-name">Partner's Name</label>
-            <input id="pf-partner-name" name="partnerName" class="field-input" type="text" placeholder="e.g. Anna" value="${esc(p.name || 'Partner')}" />
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);">
+          <div>
+            <span class="spec-tile-sub" style="display:block;font-size:0.68rem;text-transform:uppercase;letter-spacing:0.05em;">Room Code</span>
+            <strong class="mono" style="font-size:1.08rem;letter-spacing:0.06em;">${esc(roomCode)}</strong>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-room-code">Copy</button>
+            ${
+              !isPaired
+                ? `<button type="button" class="btn btn-primary btn-sm" data-action="enable-partner-sync">Enable</button>`
+                : ''
+            }
           </div>
         </div>
 
-        <div class="field">
-          <label for="pf-partner-goal">Partner's Goal (used when planning routes from this phone)</label>
-          <select id="pf-partner-goal" name="partnerGoal" class="field-input">
-            ${Object.values(GOAL_PROFILES)
-              .map(
-                (g) => `<option value="${g.id}" ${p.goal === g.id ? 'selected' : ''}>${esc(g.short)} — ${esc(g.tagline)}</option>`
-              )
-              .join('')}
-          </select>
-        </div>
+        <button type="button" class="btn btn-primary" data-action="share-device-invite">
+          📲 Send 1-Time Setup &amp; Pairing Invite ↗
+        </button>
 
-        <div class="pill-row">
-          ${FOCUS_AREAS.map((f) => {
-            const on = (p.focusAreas || []).includes(f.id);
-            return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="toggle-partner-area" data-area="${f.id}">Partner: ${esc(f.label)}</button>`;
-          }).join('')}
-        </div>
+        <form id="join-room-form" style="display:flex;gap:8px;margin-top:2px;">
+          <input id="in-join-room-code" name="roomCode" class="field-input mono" type="text" placeholder="Or enter partner's code (e.g. ABCD-EFGH)" autocomplete="off" style="text-transform:uppercase;" />
+          <button type="submit" class="btn btn-secondary btn-sm" style="flex-shrink:0;">Pair Code</button>
+        </form>
+      </div>
 
-        <button type="submit" class="btn btn-secondary">Save Partner Profile</button>
+      <form id="partner-name-form" style="display:flex;gap:8px;align-items:flex-end;">
+        <div class="field" style="flex:1;">
+          <label for="pf-my-name">Your First Name (shown on partner's phone)</label>
+          <input id="pf-my-name" name="myName" class="field-input" type="text" placeholder="e.g. Stefan" value="${esc(myName)}" />
+        </div>
+        <button type="submit" class="btn btn-secondary btn-sm" style="height:40px;">Save Name</button>
       </form>
     </div>
   `;

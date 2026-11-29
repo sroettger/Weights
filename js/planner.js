@@ -1501,6 +1501,8 @@ export function swapBriefingStep(state, session, stepIndex) {
     step.sets = buildLiftSets(sub, rx);
   }
   recomputeSessionMeta(state, session);
+  session.personalBaseSteps = cloneStepsClean(session.steps);
+  session.alignedToSig = '';
   session.feedbackNote = `Swapped ${curM.shortName} → ${sub.shortName}`;
   return session.feedbackNote;
 }
@@ -1510,6 +1512,8 @@ export function removeBriefingStep(state, session, stepIndex) {
   const [removed] = session.steps.splice(stepIndex, 1);
   const m = getMachineById(removed?.stationId);
   recomputeSessionMeta(state, session);
+  session.personalBaseSteps = cloneStepsClean(session.steps);
+  session.alignedToSig = '';
   session.feedbackNote = `Removed ${m?.shortName || 'block'} · ${session.estimatedMin} min`;
   return session.feedbackNote;
 }
@@ -1772,8 +1776,346 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
   if (!notes.length) notes.push('Noted · Plan ready');
 
   recomputeSessionMeta(state, session);
+  session.personalBaseSteps = cloneStepsClean(session.steps);
+  session.alignedToSig = '';
   session.feedbackNote = notes.join(' · ');
   return session.feedbackNote;
+}
+
+function cloneStepsClean(steps) {
+  return (steps || []).map((st) => {
+    const copy = {
+      ...st,
+      hrBand: st.hrBand ? { ...st.hrBand } : undefined,
+      sets: Array.isArray(st.sets) ? st.sets.map((s) => ({ ...s })) : undefined,
+    };
+    delete copy.partner;
+    return copy;
+  });
+}
+
+export function getLocalDateKey(now = Date.now()) {
+  const d = new Date(now);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function isPeerSnapshotActiveToday(peerSnap, state, now = Date.now()) {
+  const ps = state?.partnerSync;
+  if (!ps?.enabled || !ps?.roomCode || !peerSnap) return false;
+  const todayKey = getLocalDateKey(now);
+  if (ps.soloDateKey === todayKey) return false;
+  if (
+    state?.activeSession?.phase === 'briefing' &&
+    state?.athlete?.lastWorkoutAt &&
+    getLocalDateKey(state.athlete.lastWorkoutAt) === todayKey
+  ) {
+    return false;
+  }
+  if (peerSnap.solo || peerSnap.phase === 'summary') return false;
+  if (peerSnap.dateKey !== todayKey) return false;
+  const ageMs = Math.abs(now - (Number(peerSnap.ts) || 0));
+  if (ageMs > 3.5 * 3600 * 1000) return false;
+  return Array.isArray(peerSnap.steps) && peerSnap.steps.length > 0;
+}
+
+export function buildLocalSyncSnapshot(state, session, now = Date.now()) {
+  if (!session?.steps?.length || !state?.partnerSync?.deviceId) return null;
+  const todayKey = getLocalDateKey(now);
+  const rawName = String(state.athlete?.name || '').trim();
+  const name = rawName && rawName !== 'You' ? rawName : 'Partner';
+  const finishedToday =
+    session.phase === 'briefing' &&
+    Boolean(state.athlete?.lastWorkoutAt) &&
+    getLocalDateKey(state.athlete.lastWorkoutAt) === todayKey;
+
+  return {
+    v: 2,
+    sid: state.partnerSync.deviceId,
+    ts: now,
+    dateKey: todayKey,
+    name,
+    solo: state.partnerSync.soloDateKey === todayKey,
+    sessionId: session.id,
+    createdAt: session.createdAt || now,
+    startedAt: session.startedAt || 0,
+    phase: finishedToday ? 'summary' : session.phase || 'briefing',
+    stepIdx: session.currentStepIndex || 0,
+    splitName: session.splitName || 'Workout',
+    steps: session.steps.map((st) => {
+      let rx = '';
+      let pr = '';
+      if (st.type === 'warmup') {
+        rx = `${Math.round((st.durationSec || 300) / 60)}m warm-up`;
+        pr = st.done ? '✓ Done' : rx;
+      } else if (st.type === 'cardio') {
+        rx = `${Math.round((st.durationSec || 600) / 60)}m cardio`;
+        pr = st.done ? '✓ Done' : rx;
+      } else {
+        const work = (st.sets || []).filter((s) => s.kind === 'work');
+        const doneWork = work.filter((s) => s.done).length;
+        const fw = work[0] || {};
+        rx = `${work.length}×${formatRepRange(fw.repMin, fw.repMax, fw.targetReps)}`;
+        pr = st.done
+          ? '✓ Done'
+          : doneWork > 0
+          ? `Set ${Math.min(work.length, doneWork + 1)}/${work.length}`
+          : `${work.length} sets`;
+      }
+      return {
+        t: st.type,
+        id: st.stationId,
+        rx,
+        pr,
+        done: st.done ? 1 : 0,
+      };
+    }),
+  };
+}
+
+function pickNeighborCardioMachine(avoidId, floorOverrides = {}) {
+  const avoidM = getMachineById(avoidId);
+  const cardioPool = GYM_MACHINES.filter((m) => m.loadType === 'cardio' && m.id !== avoidId);
+  if (!cardioPool.length) return avoidM;
+  if (!avoidM) return cardioPool[0];
+  let best = cardioPool[0];
+  let bestDist = Infinity;
+  for (const c of cardioPool) {
+    const d = distanceMeters(avoidM, c, floorOverrides);
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+function generatePermutations(arr) {
+  if (arr.length <= 1) return [arr.slice()];
+  const out = [];
+  const used = new Array(arr.length).fill(false);
+  const cur = [];
+  function backtrack() {
+    if (cur.length === arr.length) {
+      out.push(cur.slice());
+      return;
+    }
+    for (let i = 0; i < arr.length; i += 1) {
+      if (used[i]) continue;
+      used[i] = true;
+      cur.push(arr[i]);
+      backtrack();
+      cur.pop();
+      used[i] = false;
+    }
+  }
+  backtrack();
+  return out;
+}
+
+/**
+ * Reconcile this user's OWN planned workout with their partner's live session snapshot.
+ * - Each phone plans 100% from its owner's goals, split rotation, readiness, and lift history.
+ * - Deterministically selects one phone as Route Anchor and co-routes the Follower's own
+ *   stations side-by-side (`2–7m` apart, zero machine collisions) in 1 round with zero loops.
+ */
+export function reconcileSessionWithPartner(state, session, peerSnap, now = Date.now()) {
+  if (!session?.steps?.length) {
+    return { changed: false, routeChanged: false, active: false };
+  }
+  const floorOverrides = state.floorOverrides || {};
+
+  if (!isPeerSnapshotActiveToday(peerSnap, state, now)) {
+    const hadPartner = session.steps.some((s) => s.partner) || Boolean(session.alignedToSig);
+    if (!hadPartner) {
+      return { changed: false, routeChanged: false, active: false };
+    }
+    if (session.phase === 'briefing' && Array.isArray(session.personalBaseSteps) && session.personalBaseSteps.length) {
+      session.steps = cloneStepsClean(session.personalBaseSteps);
+      recomputeWalkDistances(session, floorOverrides);
+    } else {
+      for (const st of session.steps) delete st.partner;
+    }
+    session.alignedToSig = '';
+    session.livePartnerName = '';
+    return { changed: true, routeChanged: true, active: false };
+  }
+
+  const peerName = String(peerSnap.name || state.partnerSync?.peerName || 'Partner').trim() || 'Partner';
+  if (state.partnerSync) {
+    state.partnerSync.peerName = peerName;
+  }
+
+  if (!Array.isArray(session.personalBaseSteps) || !session.personalBaseSteps.length) {
+    session.personalBaseSteps = cloneStepsClean(session.steps);
+  }
+
+  // Deterministic Anchor vs Follower election
+  let isAnchor = true;
+  if (session.phase !== 'briefing' && peerSnap.phase === 'briefing') {
+    isAnchor = true;
+  } else if (session.phase === 'briefing' && peerSnap.phase !== 'briefing') {
+    isAnchor = false;
+  } else if (session.phase === 'briefing' && peerSnap.phase === 'briefing') {
+    const myC = Number(session.createdAt) || 0;
+    const peerC = Number(peerSnap.createdAt) || 0;
+    if (Math.abs(myC - peerC) > 50) {
+      isAnchor = myC < peerC;
+    } else {
+      isAnchor = String(state.partnerSync?.deviceId || '') < String(peerSnap.sid || '');
+    }
+  } else {
+    isAnchor = true;
+  }
+
+  let routeChanged = false;
+  const peerRouteSig = `${peerSnap.sid}|${peerSnap.steps.map((s) => `${s.t}:${s.id}`).join(',')}`;
+
+  if (!isAnchor && session.phase === 'briefing' && session.alignedToSig !== peerRouteSig) {
+    const base = cloneStepsClean(session.personalBaseSteps);
+    const warmups = base.filter((s) => s.t === 'warmup' || s.type === 'warmup');
+    const lifts = base.filter((s) => s.type === 'lift');
+    const cardios = base.filter((s) => s.type === 'cardio');
+
+    // 1. Co-locate warm-up on neighboring cardio unit without collision
+    const peerWarmup = peerSnap.steps.find((s) => s.t === 'warmup');
+    if (warmups[0] && peerWarmup && warmups[0].stationId === peerWarmup.id) {
+      const altW = pickNeighborCardioMachine(peerWarmup.id, floorOverrides);
+      if (altW) {
+        warmups[0].stationId = altW.id;
+        warmups[0].zoneCode = getZoneInfo(altW.zone).code;
+        warmups[0].setup = altW.setup;
+      }
+    }
+
+    // 2. Optimal permutation of THIS athlete's own chosen lifts along partner's floor trajectory
+    const peerLifts = peerSnap.steps.filter((s) => s.t === 'lift');
+    let bestLifts = lifts;
+    if (lifts.length >= 1 && lifts.length <= 6 && peerLifts.length >= 1) {
+      const perms = generatePermutations(lifts);
+      const hasCompound = lifts.some((st) => getMachineById(st.stationId)?.compound);
+      let bestCost = Infinity;
+
+      for (const perm of perms) {
+        let cost = 0;
+        for (let j = 0; j < perm.length; j += 1) {
+          const myM = getMachineById(perm[j].stationId);
+          const pStep = peerLifts[Math.min(j, peerLifts.length - 1)];
+          const peerM = pStep ? getMachineById(pStep.id) : null;
+          if (myM && peerM) {
+            cost += distanceMeters(myM, peerM, floorOverrides) * 2.2;
+            if (myM.zone === peerM.zone) cost -= 6;
+            if (j < peerLifts.length && myM.id === peerM.id) cost += 5000;
+          }
+          if (j === 0 && hasCompound && myM && !myM.compound) {
+            cost += 8;
+          }
+          if (j > 0) {
+            const prevM = getMachineById(perm[j - 1].stationId);
+            if (prevM && myM) cost += distanceMeters(prevM, myM, floorOverrides) * 0.35;
+          }
+        }
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestLifts = perm;
+        }
+      }
+
+      // Resolve any remaining direct machine collision (e.g. single-lift edge case) using athlete's own prescription
+      const usedIds = new Set(bestLifts.map((s) => s.stationId));
+      for (let j = 0; j < Math.min(bestLifts.length, peerLifts.length); j += 1) {
+        if (bestLifts[j].stationId === peerLifts[j].id) {
+          const curM = getMachineById(bestLifts[j].stationId);
+          const subM = findBestSubstitute(curM, {
+            excludeIds: [peerLifts[j].id, ...usedIds],
+            fromMachine: curM,
+            floorOverrides,
+          });
+          if (subM && !isJointFlagActive(state.athlete, subM, now)) {
+            usedIds.add(subM.id);
+            const rx = prescribeStation(
+              subM,
+              { ...state.athlete, targetMinutes: session.durationTargetMin },
+              session.readiness,
+              { now }
+            );
+            bestLifts[j] = {
+              ...bestLifts[j],
+              stationId: subM.id,
+              zoneCode: getZoneInfo(subM.zone).code,
+              setup: subM.setup,
+              cue: state.athlete.formNotes?.[subM.id]?.pinnedCue || subM.cue,
+              pct1RM: rx.pct1RM,
+              seedE1rm: rx.e1rm,
+              isDiscounted: Boolean(rx.isDiscounted),
+              sets: buildLiftSets(subM, rx),
+            };
+          }
+        }
+      }
+    }
+
+    // 3. Co-locate cardio finisher on neighboring unit while preserving THIS athlete's protocol & HR band
+    const peerCardio = peerSnap.steps.find((s) => s.t === 'cardio');
+    if (cardios[0] && peerCardio && cardios[0].stationId === peerCardio.id) {
+      const altC = pickNeighborCardioMachine(peerCardio.id, floorOverrides);
+      if (altC) {
+        cardios[0].stationId = altC.id;
+        cardios[0].zoneCode = getZoneInfo(altC.zone).code;
+        cardios[0].setup = altC.setup;
+      }
+    }
+
+    session.steps = [...warmups, ...bestLifts, ...cardios];
+    recomputeWalkDistances(session, floorOverrides);
+    session.alignedToSig = peerRouteSig;
+    routeChanged = true;
+  }
+
+  // Attach live partner strip info to every step (for both Anchor & Follower)
+  let metaChanged = routeChanged;
+  const prevPartnerJson = JSON.stringify(session.steps.map((s) => s.partner || null));
+
+  session.steps.forEach((st, idx) => {
+    const myM = getMachineById(st.stationId);
+    const isCurrentActive =
+      session.phase !== 'briefing' &&
+      peerSnap.phase !== 'briefing' &&
+      idx === (session.currentStepIndex || 0);
+
+    const targetPeerStep = isCurrentActive
+      ? peerSnap.steps[Math.min(Number(peerSnap.stepIdx) || 0, peerSnap.steps.length - 1)]
+      : peerSnap.steps[Math.min(idx, peerSnap.steps.length - 1)];
+
+    if (!targetPeerStep) return;
+    const peerM = getMachineById(targetPeerStep.id) || GYM_MACHINES[0];
+    const dist = myM && peerM ? distanceMeters(myM, peerM, floorOverrides) : 0;
+
+    let prescription = targetPeerStep.rx || '';
+    if (isCurrentActive) {
+      prescription =
+        peerSnap.phase === 'resting'
+          ? `Rest · ${targetPeerStep.pr || targetPeerStep.rx}`
+          : targetPeerStep.pr || targetPeerStep.rx;
+    }
+
+    st.partner = {
+      name: peerName,
+      stationId: peerM.id,
+      stationName: peerM.shortName || peerM.name,
+      distanceM: dist,
+      prescription,
+    };
+  });
+
+  if (JSON.stringify(session.steps.map((s) => s.partner || null)) !== prevPartnerJson) {
+    metaChanged = true;
+  }
+  session.livePartnerName = peerName;
+
+  return { changed: metaChanged, routeChanged, active: true, peerName, isAnchor };
 }
 
 /**
