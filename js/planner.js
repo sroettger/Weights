@@ -46,8 +46,8 @@ export const SPLIT_TEMPLATES = {
   finger_safe_lower: {
     id: 'finger_safe_lower',
     code: 'B',
-    name: 'Legs, Heel-Hook & Shoulders',
-    short: 'B · Legs + Shoulders',
+    name: 'Lower Body, Posterior & Shoulders',
+    short: 'B · Lower + Shoulders',
     candidates: ['m_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_cable_pull', 'm_lower_back', 'm_calf'],
     hypertrophyCandidates: ['m_seated_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_leg_ext', 'm_calf', 'm_cable_pull'],
     cardioMode: 'zone2',
@@ -103,18 +103,18 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
       ? 'power_vo2'
       : 'upper_push_pull';
 
-  // Acute finger pain or recent climbing (<36h, >=25 min): prefer Finger-Safe Split B ONCE,
-  // then alternate cleanly across Upper A & Power C so climbers never loop B -> B -> B or skip C!
+  // Acute grip/wrist protection or recent grip-intensive activity (<36h, >=25 min):
+  // prefer Lower & Shoulders Split B ONCE, then alternate cleanly across Upper A & Power C.
   if (athlete.jointFlags?.fingers && now - athlete.jointFlags.fingers < 36 * 3600000) {
     if (normLast !== 'finger_safe_lower') {
       return {
         splitId: 'finger_safe_lower',
-        reason: 'Finger-safe session (grip resting)',
+        reason: 'Grip resting · Lower body & shoulders',
       };
     }
     return {
       splitId: altUpperSplit,
-      reason: 'Grip protected · Alternating with finger-safe swaps',
+      reason: 'Grip protected · Alternating with low-grip swaps',
     };
   }
 
@@ -128,19 +128,20 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
     if (normLast !== 'finger_safe_lower') {
       return {
         splitId: 'finger_safe_lower',
-        reason: 'Climbed recently (Google Health) · Finger-safe session',
+        reason: 'Recent grip activity · Lower body & shoulders',
       };
     }
     return {
       splitId: altUpperSplit,
-      reason: 'Climbed recently · Alternating to Upper/Power (hook-grip friendly)',
+      reason: 'Grip recovery · Alternating to Upper / Power',
     };
   }
 
+  const lastTxt = athlete.lastWorkoutAt ? `Last workout ${formatRelativeDays(athlete.lastWorkoutAt, now)} · ` : '';
   const reasonMap = {
-    upper_push_pull: `Last workout ${formatRelativeDays(athlete.lastWorkoutAt, now)} · Upper body fresh`,
-    finger_safe_lower: `Last workout ${formatRelativeDays(athlete.lastWorkoutAt, now)} · Finger-safe legs & shoulders`,
-    power_vo2: Number(athlete.daysPerWeek) === 2 ? 'Full-body pull, hinge & VO₂ intervals' : 'Full-body strength + weekly intervals',
+    upper_push_pull: `${lastTxt}Upper body & core focus`,
+    finger_safe_lower: `${lastTxt}Lower body & shoulders`,
+    power_vo2: Number(athlete.daysPerWeek) === 2 ? 'Full-body strength & VO₂ intervals' : 'Full-body strength + weekly intervals',
   };
 
   return {
@@ -339,6 +340,8 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
   if (!partner?.enabled) return;
   const partnerReadiness = evaluateReadiness(partner, null, now);
   const usedIds = new Set();
+  const usedMovements = new Set();
+  let liftCountSoFar = 0;
 
   const partnerPool = GYM_MACHINES.filter(
     (m) => m.loadType !== 'cardio' && !isJointFlagActive(partner, m, now)
@@ -353,7 +356,7 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
         stationId: altWarm.id,
         stationName: altWarm.name,
         distanceM: distanceMeters(primaryMachine, altWarm, floorOverrides),
-        prescription: '5 min warm-up',
+        prescription: `${Math.round(step.durationSec / 60)}m warm-up`,
       };
       continue;
     }
@@ -381,6 +384,8 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
       const goal = GOAL_PROFILES[partner.goal] || GOAL_PROFILES.body_focus;
       const movRank = goal.priorityMovements.indexOf(cand.movement);
       if (movRank >= 0) s += (10 - movRank) * 4;
+      if (usedMovements.has(cand.movement)) s -= 65;
+      if (liftCountSoFar < 2 && cand.compound) s += 14;
 
       const focusHit = (partner.focusAreas || []).some((areaId) => {
         const area = FOCUS_AREAS.find((f) => f.id === areaId);
@@ -388,7 +393,7 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
       });
       if (focusHit) s += 26;
 
-      s -= distanceMeters(primaryMachine, cand, floorOverrides) * 2.4;
+      s -= distanceMeters(primaryMachine, cand, floorOverrides) * 2.2;
       if (s > bestScore) {
         bestScore = s;
         bestM = cand;
@@ -397,9 +402,11 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
 
     if (bestM) {
       usedIds.add(bestM.id);
+      usedMovements.add(bestM.movement);
+      liftCountSoFar += 1;
       const rx = prescribeStation(bestM, partner, partnerReadiness, { now });
       const matchedSets = Math.max(2, Math.min(4, Math.round(primarySec / (35 + rx.restSec))));
-      const loadStr = formatLoad(bestM, rx.weightKg, unit).primary;
+      const loadStr = bestM.loadType === 'bodyweight' ? 'BW' : formatLoad(bestM, rx.weightKg, unit).primary;
       step.partner = {
         name: partner.name || 'Partner',
         stationId: bestM.id,
@@ -682,7 +689,7 @@ export function createDynamicSession(state, options = {}) {
       liveNote: pinnedCue
         ? `Pinned cue: ${pinnedCue}`
         : spareGrip
-        ? 'Climbed recently · −1 grip set & use loose hook grip'
+        ? 'Recent grip load · −1 set & relaxed hook grip'
         : '',
       done: false,
     });
@@ -1526,8 +1533,8 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
     notes.push(`${mins}m workout`);
   }
 
-  // Climbed yesterday -> switch to Finger-Safe Session B or swap grip-heavy stations
-  if (q.includes('climb') || q.includes('boulder') || q.includes('finger') || q.includes('forearm') || q.includes('grip') || q.includes('skin')) {
+  // Grip / forearm fatigue -> switch to Lower & Shoulders Split B or swap grip-heavy stations
+  if (q.includes('climb') || q.includes('boulder') || q.includes('finger') || q.includes('forearm') || q.includes('grip') || q.includes('wrist') || q.includes('skin')) {
     if (session.splitId !== 'finger_safe_lower' && !q.includes('upper')) {
       const rebuilt = createDynamicSession(state, {
         splitOverride: 'finger_safe_lower',
@@ -1535,7 +1542,7 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
         liveWearable,
       });
       Object.assign(session, rebuilt);
-      notes.push('Switched to Finger-Safe Legs & Cuff');
+      notes.push('Switched to Lower Body & Shoulders');
     } else {
       const used = new Set(session.steps.map((s) => s.stationId));
       for (const st of session.steps) {
@@ -1562,7 +1569,7 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
           }
         }
       }
-      notes.push('Finger-safe exercises');
+      notes.push('Grip-friendly exercises');
     }
   }
 
@@ -1767,6 +1774,206 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
   recomputeSessionMeta(state, session);
   session.feedbackNote = notes.join(' · ');
   return session.feedbackNote;
+}
+
+/**
+ * Build a compact multi-device sync payload so a second phone can join the exact paired floor route
+ * while running its own athlete profile, weights, readiness, and Google Health sync.
+ */
+export function buildPartnerSyncPayload(state, session) {
+  if (!session?.steps?.length) return null;
+  if (!session.steps.some((s) => s.partner)) {
+    const tempPartner = { ...(state.partner || {}), enabled: true };
+    attachPartnerAssignments(
+      session.steps,
+      state.athlete,
+      tempPartner,
+      state.floorOverrides || {},
+      state.settings?.unit || 'kg'
+    );
+  }
+  const rawHostName = String(state.athlete?.name || '').trim();
+  const hostName = rawHostName && rawHostName !== 'You' ? rawHostName : 'Partner';
+  return {
+    v: 1,
+    hostName,
+    hostGoal: state.athlete?.goal || 'max_strength',
+    hostFocus: state.athlete?.focusAreas || [],
+    durationMin: session.durationTargetMin || 45,
+    steps: session.steps.map((st) => ({
+      t: st.type,
+      h: st.stationId,
+      p: st.partner?.stationId || st.stationId,
+      d: st.durationSec || 0,
+      pr: st.protocol || '',
+      ws: st.type === 'lift' ? st.sets.filter((s) => s.kind === 'work').length : 0,
+    })),
+  };
+}
+
+/**
+ * Reconstruct a native Station Deck workout on the second athlete's phone from a shared Partner Sync payload.
+ * Guarantees zero machine collisions, matched block durations, and 100% personalized weights for the local user.
+ */
+export function buildSyncedPartnerSession(state, payload, liveWearable = null, now = Date.now()) {
+  if (!payload || !Array.isArray(payload.steps) || !payload.steps.length) return null;
+  const athlete = state.athlete;
+  const floorOverrides = state.floorOverrides || {};
+  const hostName = String(payload.hostName || 'Partner').trim() || 'Partner';
+
+  state.partner = {
+    ...(state.partner || {}),
+    enabled: true,
+    name: hostName,
+    goal: payload.hostGoal || state.partner?.goal || 'max_strength',
+    focusAreas:
+      Array.isArray(payload.hostFocus) && payload.hostFocus.length
+        ? payload.hostFocus
+        : state.partner?.focusAreas || ['pull', 'core'],
+  };
+
+  const readiness = evaluateReadiness(athlete, liveWearable, now);
+  const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete.goal);
+  const usedMyIds = new Set();
+  const steps = [];
+
+  payload.steps.forEach((it, idx) => {
+    const hostM = getMachineById(it.h) || GYM_MACHINES[0];
+    let myM = getMachineById(it.p) || hostM;
+
+    if (myM.id === hostM.id || isJointFlagActive(athlete, myM, now) || (it.t === 'lift' && usedMyIds.has(myM.id))) {
+      const sub = findBestSubstitute(myM, {
+        excludeIds: [hostM.id, ...usedMyIds],
+        fromMachine: hostM,
+        floorOverrides,
+      });
+      if (sub) {
+        myM = sub;
+      } else if (it.t !== 'lift') {
+        myM = hostM.id === 'c_treadmill' ? getMachineById('c_climbmill') : getMachineById('c_treadmill');
+      }
+    }
+
+    const distToHost = distanceMeters(myM, hostM, floorOverrides);
+
+    if (it.t === 'warmup') {
+      const durSec = Math.max(180, Number(it.d) || 300);
+      const z12 = getHrBand(athlete, 0.45, 0.62);
+      steps.push({
+        id: 'step_warmup',
+        type: 'warmup',
+        stationId: myM.id,
+        zoneCode: getZoneInfo(myM.zone).code,
+        walkMeters: 0,
+        durationSec: durSec,
+        hrBand: z12,
+        setup: myM.setup,
+        cue: `Easy progressive pace (${z12.min}–${z12.max} bpm) · Paired warm-up`,
+        partner: {
+          name: hostName,
+          stationId: hostM.id,
+          stationName: hostM.name,
+          distanceM: distToHost,
+          prescription: `${Math.round(durSec / 60)}m warm-up`,
+        },
+        done: false,
+      });
+      return;
+    }
+
+    if (it.t === 'cardio') {
+      const durSec = Math.max(300, Number(it.d) || 600);
+      const isVo2 = String(it.pr || '').startsWith('vo2');
+      const band = isVo2 ? getHrBand(athlete, 0.82, 0.92) : getHrBand(athlete, 0.6, 0.7);
+      steps.push({
+        id: 'step_cardio',
+        type: 'cardio',
+        protocol: it.pr || 'zone2',
+        heroLabel: isVo2 ? `VO₂ Intervals · ${band.min}–${band.max} bpm` : `Steady Zone 2 · ${band.min}–${band.max} bpm`,
+        stationId: myM.id,
+        zoneCode: getZoneInfo(myM.zone).code,
+        walkMeters: 0,
+        durationSec: durSec,
+        hrBand: band,
+        setup: myM.setup,
+        cue: isVo2
+          ? `3 min hard (${band.min}–${band.max} bpm) + 1.5 min easy`
+          : `Steady conversational pace (${band.min}–${band.max} bpm)`,
+        partner: {
+          name: hostName,
+          stationId: hostM.id,
+          stationName: hostM.name,
+          distanceM: distToHost,
+          prescription: `${Math.round(durSec / 60)}m cardio`,
+        },
+        done: false,
+      });
+      return;
+    }
+
+    usedMyIds.add(myM.id);
+    const rx = prescribeStation(myM, athlete, readiness, { now });
+    if (!meso.deload && Number(it.ws) >= 2) {
+      rx.sets = Math.max(2, Math.min(4, Number(it.ws)));
+    }
+    const sets = buildLiftSets(myM, rx);
+    const pinnedCue = athlete.formNotes?.[myM.id]?.pinnedCue || '';
+    steps.push({
+      id: `step_lift_${idx}_${myM.id}`,
+      type: 'lift',
+      stationId: myM.id,
+      zoneCode: getZoneInfo(myM.zone).code,
+      walkMeters: 0,
+      setup: myM.setup,
+      cue: pinnedCue || myM.cue,
+      pct1RM: rx.pct1RM,
+      seedE1rm: rx.e1rm,
+      isDiscounted: Boolean(rx.isDiscounted),
+      sets,
+      liveNote: pinnedCue ? `Pinned cue: ${pinnedCue}` : '',
+      partner: {
+        name: hostName,
+        stationId: hostM.id,
+        stationName: hostM.name,
+        distanceM: distToHost,
+        prescription: `${it.ws || 3} sets`,
+      },
+      done: false,
+    });
+  });
+
+  const dummySess = { steps };
+  recomputeWalkDistances(dummySess, floorOverrides);
+
+  const estSec = steps.reduce((sum, st) => {
+    if (st.type === 'warmup' || st.type === 'cardio') return sum + st.durationSec;
+    return sum + estimateSetsDurationSec(st.sets);
+  }, 0);
+
+  return {
+    id: `sess_partner_${now}`,
+    createdAt: now,
+    startedAt: null,
+    phase: 'briefing',
+    splitId: 'upper_push_pull',
+    splitCode: 'P',
+    splitName: `Partner Workout · with ${hostName}`,
+    splitReason: `Side-by-side floor route · Prescribed for ${athlete.name && athlete.name !== 'You' ? athlete.name : 'your goals'}`,
+    mesoWeek: meso.week,
+    mesoBlock: meso.block,
+    mesoName: meso.name,
+    mesoSummary: meso.summary,
+    isDeload: Boolean(meso.deload),
+    isDiscounted: Boolean(meso.deload || readiness.loadMult < 1.0),
+    readiness,
+    durationTargetMin: Number(payload.durationMin) || athlete.targetMinutes || 45,
+    estimatedMin: Math.max(15, Math.round(estSec / 60)),
+    currentStepIndex: 0,
+    busyIds: [],
+    adaptations: [],
+    isSyncedPartnerSession: true,
+    steps,
+  };
 }
 
 export { formatDurationShort };

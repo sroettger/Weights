@@ -2,7 +2,14 @@
  * Weights — AI-First Strength & Cardio Coach Controller (Station Deck UI)
  */
 
-import { loadState, saveState, createDefaultState } from './state.js';
+import {
+  loadState,
+  saveState,
+  createDefaultState,
+  buildPersonalizedInitialLifts,
+  encodeSharePayload,
+  decodeSharePayload,
+} from './state.js';
 import {
   GYM_MACHINES,
   getMachineById,
@@ -31,6 +38,8 @@ import {
   applyPreWorkoutFeedback,
   completeCurrentStep,
   finalizeSessionToPlan,
+  buildPartnerSyncPayload,
+  buildSyncedPartnerSession,
 } from './planner.js';
 import { feedback } from './audio.js';
 import { RestTimer } from './timer.js';
@@ -48,17 +57,20 @@ import {
   renderFormModalBody,
   renderSettingsModalBody,
   renderTweakModalBody,
+  renderPartnerModalBody,
   renderOptionsModalBody,
 } from './ui.js';
 
 const state = loadState();
 
-let activeModal = null; // 'settings' | 'tweak' | 'options' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
+let activeModal = null; // 'settings' | 'tweak' | 'partner' | 'options' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
 let modalFromSettings = false;
 let editFloorPins = false;
 let selectedFloorEditId = null;
 let draggingMachineId = null;
 let didDragPin = false;
+let onboardingDraft = null;
+let pendingPartnerWorkout = null;
 let formUi = { tab: 'guide', machineId: null, stepIndex: null, query: '', rawText: '' };
 let toastTimer = null;
 
@@ -88,6 +100,34 @@ function applyTheme() {
   if (metaTheme) {
     metaTheme.setAttribute('content', state.settings.theme === 'light' ? '#f4f3ee' : '#0d1115');
   }
+}
+
+function ensureOnboardingDraft() {
+  if (!onboardingDraft) {
+    onboardingDraft = {
+      name: state.athlete?.name && state.athlete.name !== 'You' ? state.athlete.name : '',
+      bodyweightKg: state.athlete?.bodyweightKg || 65,
+      age: state.athlete?.age || 33,
+      goal: 'body_focus',
+      focusAreas: ['glutes', 'core'],
+      cardioGoal: state.athlete?.cardioGoal || 'cardio_health',
+      daysPerWeek: state.athlete?.daysPerWeek || 3,
+      targetMinutes: state.athlete?.targetMinutes || 45,
+      experience: state.athlete?.experience || 'moderate',
+    };
+  }
+  return onboardingDraft;
+}
+
+function syncOnboardingInputsFromDom() {
+  const d = ensureOnboardingDraft();
+  const nameIn = mainEl.querySelector('#ob-name');
+  const bwIn = mainEl.querySelector('#ob-bw');
+  const ageIn = mainEl.querySelector('#ob-age');
+  if (nameIn) d.name = nameIn.value;
+  if (bwIn && Number.isFinite(parseFloat(bwIn.value))) d.bodyweightKg = parseFloat(bwIn.value);
+  if (ageIn && Number.isFinite(parseInt(ageIn.value, 10))) d.age = parseInt(ageIn.value, 10);
+  return d;
 }
 
 function ensureSession() {
@@ -161,7 +201,7 @@ function syncHeader() {
   const sess = ensureSession();
   const wSnap = wearable.getSnapshot();
   if (deckSegmentsEl) {
-    deckSegmentsEl.innerHTML = renderDeckSegments(sess);
+    deckSegmentsEl.innerHTML = renderDeckSegments(sess, state);
   }
   if (headerLeftSlotEl) {
     headerLeftSlotEl.innerHTML = renderHeaderLeft(state, sess, wSnap);
@@ -180,7 +220,7 @@ function syncWearableUI(snap) {
     headerLeftSlotEl.innerHTML = renderHeaderLeft(state, sess, snap);
   }
 
-  if (sess.phase === 'active' || sess.phase === 'resting') {
+  if (state.athlete?.onboarded !== false && (sess.phase === 'active' || sess.phase === 'resting')) {
     renderStageOnly();
   }
 
@@ -198,7 +238,8 @@ function renderStageOnly() {
     state,
     sess,
     restTimer.getSnapshot(),
-    wearable.getSnapshot()
+    wearable.getSnapshot(),
+    state.athlete?.onboarded === false ? ensureOnboardingDraft() : null
   );
 }
 
@@ -231,6 +272,8 @@ function refreshOpenModal() {
     modalBodyEl.innerHTML = renderSettingsModalBody(state, sess, wSnap);
   } else if (activeModal === 'tweak') {
     modalBodyEl.innerHTML = renderTweakModalBody(state, sess);
+  } else if (activeModal === 'partner') {
+    modalBodyEl.innerHTML = renderPartnerModalBody(state, sess);
   } else if (activeModal === 'options') {
     modalBodyEl.innerHTML = renderOptionsModalBody(state, sess);
   } else if (activeModal === 'goal') {
@@ -286,6 +329,91 @@ async function copyTextToClipboard(text, label) {
     showToast(`Copied ${label}`);
   } catch {
     showToast(`Could not copy ${label}`);
+  }
+}
+
+async function shareOrCopyUrl({ url, title, text, copyLabel }) {
+  if (navigator.share) {
+    try {
+      await navigator.share({ title, text, url });
+      showToast(`Shared ${copyLabel}`);
+      return;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+  await copyTextToClipboard(url, copyLabel);
+}
+
+function getBaseShareUrl() {
+  if (window.location?.origin && window.location.origin !== 'null' && !window.location.protocol.startsWith('file')) {
+    return window.location.origin + window.location.pathname;
+  }
+  return 'https://sroettger.github.io/Weights/';
+}
+
+function consumeShareHash() {
+  const rawHash = String(window.location.hash || '').replace(/^#/, '');
+  if (!rawHash) return;
+  const params = new URLSearchParams(rawHash);
+  const inviteEnc = params.get('invite');
+  const partnerWorkoutEnc = params.get('partner_workout');
+  if (!inviteEnc && !partnerWorkoutEnc) return;
+
+  if (window.history?.replaceState) {
+    window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+  }
+
+  if (inviteEnc) {
+    const data = decodeSharePayload(inviteEnc);
+    if (data) {
+      if (data.ghCid) {
+        state.wearable.googleHealthClientId = String(data.ghCid);
+      }
+      if (data.ghSec) {
+        state.wearable.googleHealthClientSecret = String(data.ghSec);
+      }
+      if (data.partnerProfile) {
+        state.partner = {
+          ...(state.partner || {}),
+          name: data.partnerProfile.name || state.partner?.name || 'Partner',
+          goal: data.partnerProfile.goal || state.partner?.goal || 'max_strength',
+          focusAreas:
+            Array.isArray(data.partnerProfile.focusAreas) && data.partnerProfile.focusAreas.length
+              ? data.partnerProfile.focusAreas
+              : state.partner?.focusAreas || ['pull', 'core'],
+          bodyweightKg: Number(data.partnerProfile.bodyweightKg) || state.partner?.bodyweightKg || 70,
+        };
+      }
+      saveState(state);
+      renderAll();
+      showToast(data.ghCid ? 'Setup & Google Health credentials imported!' : 'Partner profile linked!');
+    }
+  }
+
+  if (partnerWorkoutEnc) {
+    const payload = decodeSharePayload(partnerWorkoutEnc);
+    if (payload && Array.isArray(payload.steps)) {
+      if (state.athlete?.onboarded === false) {
+        pendingPartnerWorkout = payload;
+        if (payload.hostName) {
+          state.partner = { ...(state.partner || {}), enabled: true, name: payload.hostName };
+          saveState(state);
+        }
+        renderAll();
+        showToast(`Complete quick setup to join ${payload.hostName || 'Partner'}'s workout`);
+      } else {
+        const synced = buildSyncedPartnerSession(state, payload, wearable.getSnapshot());
+        if (synced) {
+          restTimer.stop();
+          state.activeSession = synced;
+          saveState(state);
+          if (activeModal) closeModal();
+          renderAll();
+          showToast(`Synced Partner Workout with ${payload.hostName || 'Partner'}`);
+        }
+      }
+    }
   }
 }
 
@@ -398,6 +526,9 @@ document.addEventListener('click', (event) => {
     case 'open-goal-modal':
       openModal('goal', 'Program & Profile', { fromSettings: activeModal === 'settings' });
       break;
+    case 'open-partner-modal':
+      openModal('partner', 'Partner & Multi-Device', { fromSettings: activeModal === 'settings' });
+      break;
     case 'open-floor-modal':
       openModal('floor', 'Manegg Motion Floor Map', { fromSettings: activeModal === 'settings' });
       break;
@@ -410,6 +541,125 @@ document.addEventListener('click', (event) => {
     case 'open-wearable-modal':
       openModal('wearable', 'Google Health & Watch HR', { fromSettings: activeModal === 'settings' });
       break;
+
+    // Onboarding wizard actions
+    case 'start-onboarding-wizard': {
+      state.athlete.onboarded = false;
+      onboardingDraft = null;
+      saveState(state);
+      closeModal();
+      renderAll();
+      break;
+    }
+    case 'onboard-set-goal': {
+      const d = syncOnboardingInputsFromDom();
+      d.goal = btn.dataset.goal || 'body_focus';
+      if (d.goal === 'max_strength') d.focusAreas = ['pull', 'core'];
+      else if (d.goal === 'body_focus') d.focusAreas = ['glutes', 'core'];
+      renderStageOnly();
+      break;
+    }
+    case 'onboard-toggle-focus': {
+      const d = syncOnboardingInputsFromDom();
+      const area = btn.dataset.area;
+      const cur = new Set(d.focusAreas || []);
+      if (cur.has(area)) {
+        if (cur.size > 1) cur.delete(area);
+      } else {
+        cur.add(area);
+      }
+      d.focusAreas = [...cur];
+      renderStageOnly();
+      break;
+    }
+    case 'onboard-set-days': {
+      const d = syncOnboardingInputsFromDom();
+      d.daysPerWeek = parseInt(btn.dataset.days, 10) || 3;
+      renderStageOnly();
+      break;
+    }
+    case 'onboard-set-mins': {
+      const d = syncOnboardingInputsFromDom();
+      d.targetMinutes = parseInt(btn.dataset.min, 10) || 45;
+      renderStageOnly();
+      break;
+    }
+    case 'onboard-set-exp': {
+      const d = syncOnboardingInputsFromDom();
+      d.experience = btn.dataset.exp || 'moderate';
+      renderStageOnly();
+      break;
+    }
+
+    // Multi-device invite & partner workout sync actions
+    case 'share-device-invite': {
+      const myNameIn = modalBodyEl.querySelector('#pf-my-name');
+      if (myNameIn && myNameIn.value.trim()) {
+        state.athlete.name = myNameIn.value.trim();
+        saveState(state);
+      }
+      const myLabel = state.athlete.name && state.athlete.name !== 'You' ? state.athlete.name : 'Partner';
+      const invitePayload = {
+        v: 1,
+        ghCid: state.wearable?.googleHealthClientId || '',
+        ghSec: state.wearable?.googleHealthClientSecret || '',
+        partnerProfile: {
+          name: myLabel,
+          goal: state.athlete.goal,
+          focusAreas: state.athlete.focusAreas || ['pull', 'core'],
+          bodyweightKg: state.athlete.bodyweightKg || 70,
+        },
+      };
+      const url = `${getBaseShareUrl()}#invite=${encodeSharePayload(invitePayload)}`;
+      void shareOrCopyUrl({
+        url,
+        title: 'Weights — Custom Setup Invite',
+        text: `Open this link to set up your custom Weights plan${invitePayload.ghCid ? ' & connect Google Health' : ''}:`,
+        copyLabel: 'Setup Invite Link',
+      });
+      break;
+    }
+    case 'share-partner-workout': {
+      const myNameIn = modalBodyEl.querySelector('#pf-my-name');
+      const pNameIn = modalBodyEl.querySelector('#pf-partner-name');
+      if (myNameIn && myNameIn.value.trim()) state.athlete.name = myNameIn.value.trim();
+      if (pNameIn && pNameIn.value.trim()) state.partner.name = pNameIn.value.trim();
+      if (!state.partner.enabled) {
+        state.partner.enabled = true;
+        rebuildBriefingSession();
+      }
+      const curSess = ensureSession();
+      const syncPayload = buildPartnerSyncPayload(state, curSess);
+      saveState(state);
+      renderAll();
+      if (syncPayload) {
+        const url = `${getBaseShareUrl()}#partner_workout=${encodeSharePayload(syncPayload)}`;
+        void shareOrCopyUrl({
+          url,
+          title: `Weights — Partner Workout with ${syncPayload.hostName}`,
+          text: `Tap to join today's side-by-side gym route with your own weights:`,
+          copyLabel: 'Partner Workout Link',
+        });
+      }
+      break;
+    }
+    case 'gh-quick-connect': {
+      const clientId = String(state.wearable?.googleHealthClientId || '').trim();
+      const clientSecret = String(state.wearable?.googleHealthClientSecret || '').trim();
+      if (!clientId) {
+        openModal('wearable', 'Google Health & Watch HR');
+        break;
+      }
+      const redirectUri = window.location.origin + window.location.pathname;
+      WearableManager.startGoogleHealthOAuth({ clientId, clientSecret, redirectUri })
+        .then((authUrl) => {
+          window.location.href = authUrl;
+        })
+        .catch((err) => {
+          showToast(err?.message || 'Could not start Google OAuth');
+        });
+      break;
+    }
     case 'open-form-modal': {
       const curSt = getActiveStep(sess);
       formUi = {
@@ -812,9 +1062,17 @@ document.addEventListener('click', (event) => {
       break;
     }
     case 'toggle-partner-mode': {
+      const myNameIn = modalBodyEl.querySelector('#pf-my-name');
+      const pNameIn = modalBodyEl.querySelector('#pf-partner-name');
+      if (myNameIn && myNameIn.value.trim()) state.athlete.name = myNameIn.value.trim();
+      if (pNameIn && pNameIn.value.trim()) state.partner.name = pNameIn.value.trim();
       state.partner.enabled = !state.partner.enabled;
-      saveState(state);
-      refreshOpenModal();
+      if (sess.phase === 'briefing') {
+        rebuildBriefingSession();
+      } else {
+        saveState(state);
+        refreshOpenModal();
+      }
       break;
     }
     case 'toggle-partner-area': {
@@ -917,7 +1175,12 @@ document.addEventListener('click', (event) => {
     case 'reset-all': {
       if (window.confirm('Reset profile & workout history to defaults?')) {
         restTimer.stop();
+        const savedGhCid = state.wearable?.googleHealthClientId || '';
+        const savedGhSec = state.wearable?.googleHealthClientSecret || '';
         Object.assign(state, createDefaultState());
+        state.wearable.googleHealthClientId = savedGhCid;
+        state.wearable.googleHealthClientSecret = savedGhSec;
+        onboardingDraft = null;
         state.activeSession = createDynamicSession(state);
         saveState(state);
         applyTheme();
@@ -1014,6 +1277,50 @@ document.addEventListener('click', (event) => {
 });
 
 mainEl.addEventListener('submit', (event) => {
+  if (event.target.id === 'onboarding-form') {
+    event.preventDefault();
+    const d = syncOnboardingInputsFromDom();
+    const fd = new FormData(event.target);
+    const cleanName = String(fd.get('name') || d.name || '').trim();
+    const bw = Math.min(180, Math.max(35, Math.round((parseFloat(String(fd.get('bodyweightKg'))) || d.bodyweightKg || 65) * 2) / 2));
+    const age = Math.min(95, Math.max(14, parseInt(String(fd.get('age')), 10) || d.age || 33));
+    const maxHr = estimateMaxHrFromAge(age);
+
+    state.athlete = {
+      ...state.athlete,
+      onboarded: true,
+      name: cleanName || 'You',
+      bodyweightKg: bw,
+      age,
+      maxHr,
+      experience: d.experience || 'moderate',
+      goal: d.goal || 'body_focus',
+      focusAreas: d.focusAreas?.length ? d.focusAreas : ['glutes', 'core'],
+      daysPerWeek: d.daysPerWeek || 3,
+      targetMinutes: d.targetMinutes || 45,
+      lastWorkoutAt: null,
+      mesocycle: { week: 1, sessionInWeek: 1, totalCompleted: 0 },
+      lifts: buildPersonalizedInitialLifts(bw, d.experience || 'moderate'),
+    };
+    state.wearable.maxHr = maxHr;
+    state.history = [];
+    onboardingDraft = null;
+
+    if (pendingPartnerWorkout) {
+      state.activeSession = buildSyncedPartnerSession(state, pendingPartnerWorkout, wearable.getSnapshot());
+      pendingPartnerWorkout = null;
+    } else {
+      state.activeSession = createDynamicSession(state, {
+        durationMin: state.athlete.targetMinutes,
+        liveWearable: wearable.getSnapshot(),
+      });
+    }
+    saveState(state);
+    renderAll();
+    showToast(cleanName ? `Welcome ${cleanName} · Custom plan ready!` : 'Custom plan ready!');
+    return;
+  }
+
   if (event.target.id === 'briefing-feedback-form') {
     event.preventDefault();
     const fd = new FormData(event.target);
@@ -1047,6 +1354,8 @@ modalBodyEl.addEventListener('submit', (event) => {
   if (event.target.id === 'goal-form') {
     const prevAge = state.athlete.age || 34;
     const prevAutoMaxHr = estimateMaxHrFromAge(prevAge);
+    const aName = String(fd.get('athleteName') || '').trim();
+    state.athlete.name = aName || 'You';
     state.athlete.daysPerWeek = Math.min(6, Math.max(2, parseInt(String(fd.get('daysPerWeek')), 10) || 3));
     const bwVal = parseFloat(String(fd.get('bodyweightKg')));
     if (Number.isFinite(bwVal)) {
@@ -1070,14 +1379,26 @@ modalBodyEl.addEventListener('submit', (event) => {
       state.athlete.baselineHrv = Math.min(180, Math.max(15, parseInt(baseHrvRaw, 10) || 58));
     }
 
-    if (state.partner.enabled) {
-      state.partner.name = String(fd.get('partnerName') || 'Partner').trim() || 'Partner';
-      state.partner.goal = String(fd.get('partnerGoal') || 'body_focus');
-    }
-
     rebuildBriefingSession({ useRecommended: true });
     closeModal();
     showToast('Plan & workout updated');
+    return;
+  }
+
+  if (event.target.id === 'partner-form') {
+    const myName = String(fd.get('myName') || '').trim();
+    const pName = String(fd.get('partnerName') || 'Partner').trim() || 'Partner';
+    const pGoal = String(fd.get('partnerGoal') || 'body_focus');
+    state.athlete.name = myName || 'You';
+    state.partner.name = pName;
+    state.partner.goal = pGoal;
+    if (state.partner.enabled && state.activeSession?.phase === 'briefing') {
+      rebuildBriefingSession();
+    } else {
+      saveState(state);
+      renderAll();
+    }
+    showToast('Partner profile saved');
     return;
   }
 
@@ -1269,6 +1590,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && activeModal) closeModal();
 });
 
+window.addEventListener('hashchange', () => {
+  consumeShareHash();
+});
+
 WearableManager.consumeOAuthRedirect(
   state.wearable,
   window.location.origin + window.location.pathname
@@ -1297,6 +1622,7 @@ WearableManager.consumeOAuthRedirect(
 // Boot
 applyTheme();
 ensureSession();
+consumeShareHash();
 renderAll();
 restTimer.init();
 

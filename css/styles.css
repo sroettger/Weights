@@ -75,6 +75,7 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -116,7 +117,10 @@ button {
 
 .app-shell {
   max-width: 520px;
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -127,7 +131,7 @@ button {
 .deck-segments {
   display: flex;
   gap: 5px;
-  padding: 12px 16px 4px;
+  padding: 8px 14px 2px;
   flex-shrink: 0;
 }
 
@@ -153,8 +157,8 @@ button {
 }
 
 .app-header {
-  height: 46px;
-  padding: 0 16px;
+  height: 38px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1730,7 +1734,10 @@ button {
    ========================================================================== */
 
 .app-main {
-  padding: 6px 16px 16px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 2px 14px 10px;
 }
 
 .deck-stage {
@@ -1738,18 +1745,21 @@ button {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   min-height: 0;
 }
 
 .deck-card {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
   background: var(--surface-1);
   border: 1px solid var(--border-strong);
-  border-radius: 20px;
-  padding: 16px;
+  border-radius: 18px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 9px;
 }
 
 .deck-status-row {
@@ -1757,8 +1767,9 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 700;
+  flex-shrink: 0;
 }
 
 .deck-status-pill {
@@ -1778,33 +1789,35 @@ button {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .deck-station-title {
   margin: 0;
-  font-size: clamp(1.32rem, 5.4vw, 1.62rem);
+  font-size: clamp(1.2rem, 4.9vw, 1.48rem);
   font-weight: 800;
   letter-spacing: -0.025em;
-  line-height: 1.15;
+  line-height: 1.14;
 }
 
 .deck-station-sub {
-  margin-top: 4px;
-  font-size: 0.8rem;
+  margin-top: 3px;
+  font-size: 0.78rem;
   font-weight: 600;
   color: var(--text-secondary);
-  line-height: 1.35;
+  line-height: 1.3;
 }
 
 .deck-station-cue {
-  font-size: 0.79rem;
+  font-size: 0.76rem;
   font-weight: 600;
   color: var(--text-secondary);
-  padding: 8px 11px;
-  border-radius: 11px;
+  padding: 7px 10px;
+  border-radius: 10px;
   background: var(--surface-2);
-  line-height: 1.35;
+  line-height: 1.32;
+  flex-shrink: 0;
 }
 
 .deck-station-cue.is-adapted {
@@ -1820,13 +1833,13 @@ button {
 }
 
 .deck-nudge-btn {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 10px;
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 1.15rem;
+  font-size: 1.1rem;
   font-weight: 700;
   color: var(--text);
   display: grid;
@@ -1843,22 +1856,27 @@ button {
 }
 
 .deck-sets-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 
 .deck-set-row {
   width: 100%;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 11px 13px;
-  border-radius: 13px;
+  padding: 9px 11px;
+  border-radius: 11px;
   background: var(--surface-2);
   border: 1px solid transparent;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   text-align: left;
   transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
 }
@@ -1899,7 +1917,7 @@ button.deck-set-row:hover {
 
 .deck-set-right {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -1919,14 +1937,15 @@ button.deck-set-row:hover {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 2px;
+  padding-top: 1px;
+  flex-shrink: 0;
 }
 
 .deck-foot-link {
-  padding: 5px 8px;
-  margin: -5px -8px;
+  padding: 4px 8px;
+  margin: -4px -8px;
   border-radius: 9px;
-  font-size: 0.77rem;
+  font-size: 0.76rem;
   font-weight: 700;
   color: var(--text-secondary);
   display: inline-flex;
@@ -1949,17 +1968,18 @@ button.deck-set-row:hover {
 .deck-bottom-stack {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 7px;
+  flex-shrink: 0;
 }
 
 .deck-dock {
   background: var(--surface-1);
   border: 1px solid var(--border-strong);
-  border-radius: 18px;
-  padding: 13px;
+  border-radius: 16px;
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
 .deck-dock.is-resting {
@@ -1971,7 +1991,7 @@ button.deck-set-row:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   font-weight: 700;
   color: var(--text-secondary);
 }
@@ -1983,12 +2003,12 @@ button.deck-set-row:hover {
 }
 
 .deck-rep-key {
-  min-height: 48px;
-  border-radius: 12px;
+  min-height: 44px;
+  border-radius: 11px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.94rem;
+  font-size: 0.92rem;
   font-weight: 800;
   color: var(--text-secondary);
   display: grid;
@@ -2038,7 +2058,7 @@ button.deck-set-row:hover {
 
 .deck-rest-clock {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 1.78rem;
+  font-size: 1.72rem;
   font-weight: 800;
   letter-spacing: -0.03em;
   line-height: 1.05;
@@ -2059,16 +2079,25 @@ button.deck-set-row:hover {
 
 .deck-arrive-actions {
   display: flex;
-  gap: 9px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.deck-arrive-actions .cta-giant,
+.deck-stage > .cta-giant {
+  min-height: 50px;
+  border-radius: 14px;
+  font-size: 0.98rem;
+  flex-shrink: 0;
 }
 
 .deck-tweak-btn {
-  min-height: 54px;
-  padding: 0 18px;
-  border-radius: 15px;
+  min-height: 50px;
+  padding: 0 16px;
+  border-radius: 14px;
   background: var(--surface-1);
   border: 1px solid var(--border-strong);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 700;
   color: var(--text);
   flex-shrink: 0;
@@ -2076,6 +2105,31 @@ button.deck-set-row:hover {
 
 .deck-tweak-btn:hover {
   background: var(--surface-2);
+}
+
+/* Custom First-Run Onboarding Form */
+
+.onboard-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.onboard-card {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
 }
 
 /* Modal Back Button & Grouped Settings Menu */

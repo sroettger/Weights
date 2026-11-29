@@ -17,9 +17,9 @@
 export const GOAL_PROFILES = {
   max_strength: {
     id: 'max_strength',
-    name: 'Max Strength · Climber',
-    short: 'Climber Strength',
-    tagline: '8w Base → Max Neural · Lean legs',
+    name: 'Max Strength & Power',
+    short: 'Max Strength',
+    tagline: '8w Base → Neural Peak · High force, lean build',
     compoundRestSec: 150,
     posteriorRestSec: 105,
     isolationRestSec: 75,
@@ -90,7 +90,7 @@ export const CARDIO_PROFILES = {
 };
 
 export const PAIN_LOCATIONS = [
-  { id: 'fingers', label: 'Fingers / Forearms' },
+  { id: 'fingers', label: 'Hands / Grip / Wrists' },
   { id: 'shoulder', label: 'Shoulder' },
   { id: 'lower_back', label: 'Lower Back' },
   { id: 'knee', label: 'Knee' },
@@ -440,7 +440,7 @@ export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()
     const climbMin = Number(athlete.climbingMin72h) || 60;
     if (climbHours < 18) {
       score -= climbMin >= 90 ? 11 : climbMin < 40 ? 4 : 8;
-      reasons.push('Climbed <18h');
+      reasons.push('Grip sport <18h');
     }
   }
 
@@ -467,17 +467,17 @@ export function estimateMaxHrFromAge(age) {
 }
 
 /**
- * Climber vertical pull strength-to-bodyweight ratio (Stien et al., 2022; Langer et al., 2023).
+ * Vertical pull strength-to-bodyweight ratio (Stien et al., 2022; Langer et al., 2023).
  */
 export function computeRelativePullInfo(athlete) {
   const bw = Math.max(35, Math.min(180, Number(athlete?.bodyweightKg) || 70));
   const latE1 = Number(athlete?.lifts?.m_lat_pull?.e1rm) || 0;
   const closeE1 = Number(athlete?.lifts?.m_pullup?.e1rm) || 0;
-  const bestPullKg = Math.round(Math.max(latE1, closeE1, 52) * 10) / 10;
+  const bestPullKg = Math.round(Math.max(latE1, closeE1, bw * 0.65) * 10) / 10;
   const ratio = Math.round((bestPullKg / bw) * 100) / 100;
   let tierLabel = 'Foundation (<0.85× BW)';
-  if (ratio >= 1.35) tierLabel = 'Elite Lock-Off (≥1.35× BW)';
-  else if (ratio >= 1.15) tierLabel = 'Advanced Climber (≥1.15× BW)';
+  if (ratio >= 1.35) tierLabel = 'Elite Pull (≥1.35× BW)';
+  else if (ratio >= 1.15) tierLabel = 'Advanced Pull (≥1.15× BW)';
   else if (ratio >= 0.95) tierLabel = 'Solid Pull Base (~1.0× BW)';
   return { bodyweightKg: bw, pullE1rmKg: bestPullKg, ratio, tierLabel };
 }

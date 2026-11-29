@@ -102,7 +102,8 @@ export function renderLiveHrStrip(wearableSnap, hrBand = null) {
   `;
 }
 
-export function renderDeckSegments(session) {
+export function renderDeckSegments(session, state = null) {
+  if (state?.athlete?.onboarded === false) return '';
   if (!session?.steps?.length) return '';
   const isBriefing = session.phase === 'briefing';
   const isSummary = session.phase === 'summary';
@@ -122,17 +123,22 @@ export function renderDeckSegments(session) {
 }
 
 export function renderHeaderLeft(state, session, wearableSnap) {
-  const inWorkout = session && (session.phase === 'active' || session.phase === 'resting');
+  const isOnboarding = state?.athlete?.onboarded === false;
+  const inWorkout = !isOnboarding && session && (session.phase === 'active' || session.phase === 'resting');
   if (inWorkout) {
     return `<button type="button" class="deck-back-btn" data-action="return-to-briefing">‹ Overview</button>`;
   }
   const ghAuth = state.wearable?.googleHealthAuth;
   const isGhSynced = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
   const isBleLive = wearableSnap?.status === 'connected' || wearableSnap?.status === 'simulating';
+  const customName =
+    !isOnboarding && state.athlete?.name && state.athlete.name !== 'You'
+      ? ` · ${state.athlete.name}`
+      : '';
   return `
     <span class="deck-brand">
       <span class="deck-sync-dot ${isGhSynced || isBleLive ? 'is-synced' : ''}"></span>
-      <span class="brand-name-text">Weights</span>
+      <span class="brand-name-text">Weights${esc(customName)}</span>
     </span>
   `;
 }
@@ -147,7 +153,10 @@ export function renderHeaderHrPill(wearableSnap) {
   `;
 }
 
-export function renderCoachStage(state, session, timerSnap, wearableSnap) {
+export function renderCoachStage(state, session, timerSnap, wearableSnap, onboardingDraft = null) {
+  if (state?.athlete?.onboarded === false) {
+    return renderOnboardingStage(state, onboardingDraft);
+  }
   if (!session) return '';
 
   if (session.phase === 'briefing') {
@@ -159,13 +168,144 @@ export function renderCoachStage(state, session, timerSnap, wearableSnap) {
   return renderActiveDeckStage(state, session, timerSnap, wearableSnap);
 }
 
+export function renderOnboardingStage(state, draft = null) {
+  const d = draft || {
+    name: state.athlete?.name && state.athlete.name !== 'You' ? state.athlete.name : '',
+    bodyweightKg: state.athlete?.bodyweightKg || 65,
+    age: state.athlete?.age || 33,
+    goal: 'body_focus',
+    focusAreas: ['glutes', 'core'],
+    cardioGoal: 'cardio_health',
+    daysPerWeek: 3,
+    targetMinutes: 45,
+    experience: 'moderate',
+  };
+
+  const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
+  const ghAuth = state.wearable?.googleHealthAuth;
+  const isGhConnected = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
+  const linkedPartner =
+    state.partner?.name && state.partner.name !== 'Partner' ? state.partner.name : '';
+
+  const expLevels = [
+    { id: 'beginner', label: 'New / Light' },
+    { id: 'moderate', label: 'Moderate' },
+    { id: 'experienced', label: 'Experienced' },
+  ];
+
+  return `
+    <form id="onboarding-form" class="onboard-form">
+      <div class="onboard-card">
+        <div class="deck-status-row">
+          <span class="deck-status-pill">● Custom Coach Setup</span>
+          <span class="mono" style="color:var(--text-secondary);">~20 sec</span>
+        </div>
+
+        <div>
+          <h2 class="deck-station-title">Build Your Custom Plan</h2>
+          <div class="deck-station-sub">Set your goals and profile so weights, exercises, and recovery adapt to you.</div>
+        </div>
+
+        ${
+          hasGhCreds || linkedPartner
+            ? `<div class="deck-station-cue is-adapted">
+                ${hasGhCreds && !isGhConnected ? '✓ Google Health OAuth ready · ' : ''}${
+                linkedPartner ? `👥 Linked with ${esc(linkedPartner)} for Partner Mode` : 'Tap below to personalize your workouts'
+              }
+              </div>`
+            : ''
+        }
+
+        <div class="field-grid-3">
+          <div class="field">
+            <label for="ob-name">First Name</label>
+            <input id="ob-name" name="name" class="field-input" type="text" placeholder="e.g. Anna" value="${esc(d.name || '')}" />
+          </div>
+          <div class="field">
+            <label for="ob-bw">Weight (kg)</label>
+            <input id="ob-bw" name="bodyweightKg" class="field-input mono" type="number" step="0.5" min="35" max="180" value="${d.bodyweightKg || 65}" />
+          </div>
+          <div class="field">
+            <label for="ob-age">Age</label>
+            <input id="ob-age" name="age" class="field-input mono" type="number" min="14" max="95" value="${d.age || 33}" />
+          </div>
+        </div>
+
+        <div class="sheet-section" style="gap:6px;">
+          <span class="sheet-label">Primary Goal</span>
+          <div class="option-grid-2">
+            ${Object.values(GOAL_PROFILES)
+              .map(
+                (g) => `
+                <button type="button" class="option-card ${d.goal === g.id ? 'is-selected' : ''}" data-action="onboard-set-goal" data-goal="${g.id}">
+                  <strong>${esc(g.short)}</strong>
+                  <span>${esc(g.tagline)}</span>
+                </button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="sheet-section" style="gap:6px;">
+          <span class="sheet-label">Priority Areas</span>
+          <div class="pill-row">
+            ${FOCUS_AREAS.map((f) => {
+              const on = (d.focusAreas || []).includes(f.id);
+              return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="onboard-toggle-focus" data-area="${f.id}">${esc(f.label)}</button>`;
+            }).join('')}
+          </div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="sheet-section" style="gap:5px;">
+            <span class="sheet-label">Days / Week</span>
+            <div class="seg-row">
+              ${[2, 3, 4]
+                .map(
+                  (n) => `<button type="button" class="seg-btn ${d.daysPerWeek === n ? 'is-active' : ''}" style="flex:1;text-align:center;" data-action="onboard-set-days" data-days="${n}">${n}d</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="sheet-section" style="gap:5px;">
+            <span class="sheet-label">Session Length</span>
+            <div class="seg-row">
+              ${[30, 45, 60]
+                .map(
+                  (m) => `<button type="button" class="seg-btn ${d.targetMinutes === m ? 'is-active' : ''}" style="flex:1;text-align:center;" data-action="onboard-set-mins" data-min="${m}">${m}m</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="sheet-section" style="gap:5px;">
+          <span class="sheet-label">Starting Weights Calibration</span>
+          <div class="seg-row">
+            ${expLevels
+              .map(
+                (lv) => `<button type="button" class="seg-btn ${d.experience === lv.id ? 'is-active' : ''}" style="flex:1;text-align:center;" data-action="onboard-set-exp" data-exp="${lv.id}">${esc(lv.label)}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+      </div>
+
+      <button type="submit" id="finish-onboarding-btn" class="btn btn-primary cta-giant">
+        Build My Custom Plan →
+      </button>
+    </form>
+  `;
+}
+
 export const PREWORKOUT_FEEDBACK_CHIPS = [
-  { label: 'Climbed yesterday', text: 'climbed yesterday fingers tired' },
   { label: 'Tired today', text: 'low energy today' },
   { label: 'Feel strong', text: 'feeling strong push hard' },
+  { label: 'Grip / wrists tired', text: 'grip forearms tired' },
+  { label: '+ Glutes', text: 'more glutes' },
   { label: '+ Core', text: 'more core' },
   { label: 'Skip cardio', text: 'skip cardio' },
-  { label: 'No legs', text: 'no legs today' },
 ];
 
 function renderBriefingStage(state, session) {
@@ -176,8 +316,9 @@ function renderBriefingStage(state, session) {
   const isWarn = rd.tier !== 'prime' && rd.tier !== 'ready';
   const ghAuth = state.wearable?.googleHealthAuth;
   const isGhSynced = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
+  const hasGhCredsOnly = !isGhSynced && Boolean(state.wearable?.googleHealthClientId);
 
-  const statusText = isGhSynced ? `Google Health Synced · ${rd.label}` : `${rd.label} · ${rd.summary}`;
+  const statusText = isGhSynced ? `Google Health Synced · ${rd.label}` : `${rd.label}${rd.summary ? ` · ${rd.summary}` : ''}`;
   const phaseLabel =
     athlete.goal === 'max_strength'
       ? `${meso.name} (W${meso.week}/8)`
@@ -191,7 +332,6 @@ function renderBriefingStage(state, session) {
     subParts.push(session.splitReason || phaseLabel);
     if (isGhSynced) subParts.push(phaseLabel);
   }
-  if (state.partner?.enabled) subParts.push(`👥 + ${state.partner.name}`);
 
   const hasStartedProgress =
     Boolean(session.startedAt) &&
@@ -230,6 +370,29 @@ function renderBriefingStage(state, session) {
     })
     .join('');
 
+  let footHtml = '';
+  if (state.partner?.enabled) {
+    footHtml = `
+      <div class="deck-card-foot">
+        <button type="button" class="deck-foot-link" data-action="open-partner-modal">
+          👥 Partner: ${esc(state.partner.name || 'On')}
+        </button>
+        <button type="button" class="deck-foot-link is-walk" data-action="share-partner-workout">
+          📲 Sync 2nd Phone ↗
+        </button>
+      </div>
+    `;
+  } else if (hasGhCredsOnly) {
+    footHtml = `
+      <div class="deck-card-foot">
+        <span class="spec-tile-sub">Google Health OAuth ready</span>
+        <button type="button" class="deck-foot-link is-walk" data-action="gh-quick-connect">
+          🔗 Connect Google Health →
+        </button>
+      </div>
+    `;
+  }
+
   return `
     <section class="deck-stage">
       <div class="deck-card">
@@ -238,7 +401,7 @@ function renderBriefingStage(state, session) {
           <span class="mono" style="color:var(--text-secondary);">~${session.estimatedMin} min</span>
         </div>
 
-        <div>
+        <div style="flex-shrink:0;">
           <h2 class="deck-station-title">${esc(session.splitName)}</h2>
           <div class="deck-station-sub">${esc(subParts.join(' · '))}</div>
         </div>
@@ -246,6 +409,8 @@ function renderBriefingStage(state, session) {
         <div class="deck-sets-list">
           ${rowsHtml}
         </div>
+
+        ${footHtml}
       </div>
 
       <div class="deck-arrive-actions">
@@ -648,13 +813,34 @@ function renderSummaryStage(state, session, wearableSnap) {
 
 export function renderGoalModalBody(state) {
   const a = state.athlete;
-  const p = state.partner;
   const curMeso = getMesocyclePhase(a.mesocycle?.week || 1, a.goal);
   const curWeek = curMeso.week;
   const relPull = computeRelativePullInfo(a);
+  const displayName = a.name && a.name !== 'You' ? a.name : '';
 
   return `
     <form id="goal-form" class="sheet-section" style="gap:14px;">
+      <div class="sheet-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="sheet-label">Athlete Profile</span>
+          <button type="button" class="deck-foot-link is-walk" data-action="start-onboarding-wizard">Re-run Setup Wizard</button>
+        </div>
+        <div class="field-grid-3">
+          <div class="field">
+            <label for="in-athlete-name">First Name</label>
+            <input id="in-athlete-name" name="athleteName" class="field-input" type="text" placeholder="e.g. Stefan" value="${esc(displayName)}" />
+          </div>
+          <div class="field">
+            <label for="in-bw">Bodyweight (kg)</label>
+            <input id="in-bw" name="bodyweightKg" class="field-input mono" type="number" step="0.5" min="35" max="180" value="${a.bodyweightKg || 70}" />
+          </div>
+          <div class="field">
+            <label for="in-age">Age</label>
+            <input id="in-age" name="age" class="field-input mono" type="number" min="14" max="95" value="${a.age || 34}" />
+          </div>
+        </div>
+      </div>
+
       <div class="sheet-section">
         <span class="sheet-label">Primary Training Goal</span>
         <div class="option-grid-2">
@@ -674,7 +860,7 @@ export function renderGoalModalBody(state) {
         a.goal === 'max_strength'
           ? `
         <div class="sheet-section">
-          <span class="sheet-label">8-Week Climber Block Phase</span>
+          <span class="sheet-label">8-Week Strength &amp; Neural Block</span>
           <div class="option-grid-2">
             <button type="button" class="option-card ${curMeso.block === 1 ? 'is-selected' : ''}" data-action="set-meso-block" data-block="1">
               <strong>Block 1 · Base (W1–W4)</strong>
@@ -682,7 +868,7 @@ export function renderGoalModalBody(state) {
             </button>
             <button type="button" class="option-card ${curMeso.block === 2 ? 'is-selected' : ''}" data-action="set-meso-block" data-block="2">
               <strong>Block 2 · Max Neural (W5–W8)</strong>
-              <span>3–7 reps · Peak force, zero bulk</span>
+              <span>3–7 reps · Peak force, lean build</span>
             </button>
           </div>
           <div class="seg-row" style="margin-top:4px;">
@@ -697,7 +883,7 @@ export function renderGoalModalBody(state) {
           </div>
           <div style="margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <button type="button" class="seg-btn ${a.inSeasonNeuralOnly ? 'is-active' : ''}" data-action="toggle-in-season">
-              In-Season Mode (W5–W8 Only): ${a.inSeasonNeuralOnly ? 'On' : 'Off'}
+              Peak Maintenance (W5–W8 Only): ${a.inSeasonNeuralOnly ? 'On' : 'Off'}
             </button>
             <span class="chip is-prime" title="Estimated 1RM vertical pull relative to bodyweight">Pull ${relPull.ratio}× BW (${relPull.pullE1rmKg} kg)</span>
           </div>
@@ -717,17 +903,18 @@ export function renderGoalModalBody(state) {
               .join('')}
           </div>
         </div>
-        <div class="sheet-section">
-          <span class="sheet-label">Priority Body Areas</span>
-          <div class="pill-row">
-            ${FOCUS_AREAS.map((f) => {
-              const on = (a.focusAreas || []).includes(f.id);
-              return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="toggle-focus-area" data-area="${f.id}">${esc(f.label)}</button>`;
-            }).join('')}
-          </div>
-        </div>
       `
       }
+
+      <div class="sheet-section">
+        <span class="sheet-label">Priority Body Areas</span>
+        <div class="pill-row">
+          ${FOCUS_AREAS.map((f) => {
+            const on = (a.focusAreas || []).includes(f.id);
+            return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="toggle-focus-area" data-area="${f.id}">${esc(f.label)}</button>`;
+          }).join('')}
+        </div>
+      </div>
 
       <div class="sheet-section">
         <span class="sheet-label">Cardiovascular Goal</span>
@@ -744,19 +931,11 @@ export function renderGoalModalBody(state) {
       </div>
 
       <div class="sheet-section">
-        <span class="sheet-label">Cadence, Body Profile &amp; Recovery</span>
-        <div class="field-grid-3">
+        <span class="sheet-label">Weekly Cadence &amp; Recovery Baseline</span>
+        <div class="field-grid-2">
           <div class="field">
             <label for="in-days">Gym days/wk</label>
             <input id="in-days" name="daysPerWeek" class="field-input mono" type="number" min="2" max="6" value="${a.daysPerWeek || 3}" />
-          </div>
-          <div class="field">
-            <label for="in-bw">Bodyweight (kg)</label>
-            <input id="in-bw" name="bodyweightKg" class="field-input mono" type="number" step="0.5" min="35" max="180" value="${a.bodyweightKg || 70}" />
-          </div>
-          <div class="field">
-            <label for="in-age">Age</label>
-            <input id="in-age" name="age" class="field-input mono" type="number" min="14" max="95" value="${a.age || 34}" />
           </div>
           <div class="field">
             <label for="in-rhr">Today RHR</label>
@@ -771,43 +950,6 @@ export function renderGoalModalBody(state) {
             <input id="in-base-hrv" name="baselineHrv" class="field-input mono" type="number" min="15" max="180" value="${a.baselineHrv || 58}" />
           </div>
         </div>
-      </div>
-
-      <div class="sheet-section">
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <span class="sheet-label">Partner Workout Mode</span>
-          <button type="button" class="seg-btn ${p.enabled ? 'is-active' : ''}" data-action="toggle-partner-mode">
-            ${p.enabled ? 'Enabled' : 'Off'}
-          </button>
-        </div>
-        ${
-          p.enabled
-            ? `
-            <div class="field-grid-2">
-              <div class="field">
-                <label for="in-partner-name">Partner Name</label>
-                <input id="in-partner-name" name="partnerName" class="field-input" type="text" value="${esc(p.name || 'Partner')}" />
-              </div>
-              <div class="field">
-                <label for="in-partner-goal">Partner Goal</label>
-                <select id="in-partner-goal" name="partnerGoal" class="field-input">
-                  ${Object.values(GOAL_PROFILES)
-                    .map(
-                      (g) => `<option value="${g.id}" ${p.goal === g.id ? 'selected' : ''}>${esc(g.short)}</option>`
-                    )
-                    .join('')}
-                </select>
-              </div>
-            </div>
-            <div class="pill-row">
-              ${FOCUS_AREAS.map((f) => {
-                const on = (p.focusAreas || []).includes(f.id);
-                return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="toggle-partner-area" data-area="${f.id}">Partner: ${esc(f.label)}</button>`;
-              }).join('')}
-            </div>
-          `
-            : `<span class="spec-tile-sub">Pairs two athletes onto nearby machines with matched block duration.</span>`
-        }
       </div>
 
       <button type="submit" class="btn btn-primary" style="width:100%;">Save &amp; Update Workout</button>
@@ -1078,6 +1220,7 @@ export function renderWearableModalBody(state, snap) {
   const hasRefresh = Boolean(ghAuth?.refreshToken);
   const hasValidToken = Boolean(ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now());
   const isGhConnected = hasRefresh || hasValidToken;
+  const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
   const autoWrite = state.wearable?.googleHealthAutoWrite !== false;
   const redirectUri =
     typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
@@ -1126,14 +1269,14 @@ export function renderWearableModalBody(state, snap) {
           <span class="spec-tile-sub">${gh.recentSteps ? `${gh.recentSteps.toLocaleString()} steps today` : '150+/wk cardio target'}</span>
         </div>
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:2px;">
-          <span class="spec-tile-sub">VO₂ Max &amp; Climb Load</span>
+          <span class="spec-tile-sub">VO₂ Max &amp; 72h Activity</span>
           <strong class="mono" style="font-size:0.96rem;">${gh.vo2Max ? `VO₂ ${gh.vo2Max}` : 'VO₂ --'}</strong>
           <span class="spec-tile-sub">${
             gh.hoursSinceClimbing !== null && gh.hoursSinceClimbing !== undefined
-              ? `🧗 Climbed ${Math.round(gh.hoursSinceClimbing)}h ago (${gh.climbingMin72h}m)`
+              ? `Grip sport ${Math.round(gh.hoursSinceClimbing)}h ago (${gh.climbingMin72h}m)`
               : gh.cardioMin72h
               ? `${gh.cardioMin72h}m cardio in last 72h`
-              : 'No external climb <72h'
+              : 'No external workouts <72h'
           }</span>
         </div>
       </div>
@@ -1148,11 +1291,11 @@ export function renderWearableModalBody(state, snap) {
               (w) => `
             <div class="list-card" style="padding:8px 10px;">
               <div>
-                <strong style="font-size:0.82rem;">${w.isClimbing ? '🧗 ' : ''}${esc(w.label)}</strong>
+                <strong style="font-size:0.82rem;">${esc(w.label)}</strong>
                 <div class="spec-tile-sub">${formatRelativeDays(w.startMs)} · ${w.durationMin}m${w.kcal ? ` · ${w.kcal} kcal` : ''}${w.avgHr ? ` · ♥ ${w.avgHr}` : ''}</div>
               </div>
               <span class="chip ${w.isClimbing ? 'is-warn' : w.fromWeights ? 'is-prime' : ''}">${
-                w.fromWeights ? '✓ Weights' : w.isClimbing ? 'Grip Rest' : 'Synced'
+                w.fromWeights ? '✓ Weights' : w.isClimbing ? 'Grip Load' : 'Synced'
               }</span>
             </div>`
             )
@@ -1248,7 +1391,7 @@ export function renderWearableModalBody(state, snap) {
                   ? `${hasRefresh ? 'PKCE Auto-Refresh Active' : 'Connected (1h token)'}${
                       gh?.syncedAt ? ` · Synced ${formatRelativeDays(gh.syncedAt)}` : ''
                     }`
-                  : 'Sync Sleep, 28d RHR/HRV, Climbing/AZM/VO₂ & write workouts back'
+                  : 'Sync Sleep, 28d RHR/HRV, Activity/AZM/VO₂ & write workouts back'
               }
             </div>
           </div>
@@ -1271,6 +1414,14 @@ export function renderWearableModalBody(state, snap) {
             : ''
         }
 
+        ${
+          hasGhCreds
+            ? `<button type="button" class="btn btn-secondary btn-sm" data-action="share-device-invite">
+                📲 Share Setup &amp; Google Health Link for 2nd Phone ↗
+              </button>`
+            : ''
+        }
+
         ${ghGridHtml}
 
         <details class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;" ${isGhConnected ? '' : 'open'}>
@@ -1281,7 +1432,7 @@ export function renderWearableModalBody(state, snap) {
           <ol class="setup-steps" style="margin-top:6px;">
             <li>In <strong>Google Cloud Console → APIs &amp; Services → Library</strong>, enable <strong>Google Health API</strong>.</li>
             <li>
-              In <strong>Google Auth Platform → Audience / Data Access</strong>, add these 4 scopes &amp; add your Gmail under <strong>Test Users</strong> (keep Publishing status in <strong>Testing</strong> mode — do not click Publish App):
+              In <strong>Google Auth Platform → Audience / Data Access</strong>, add these 4 scopes &amp; add each user's Gmail under <strong>Test Users</strong> (keep Publishing status in <strong>Testing</strong> mode):
               <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <code class="mono" style="font-size:0.68rem;opacity:0.85;">sleep.readonly · activity_and_fitness (read+write) · health_metrics.readonly</code>
                 <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.7rem;" data-action="gh-copy-scopes">Copy 4 Scopes</button>
@@ -1535,6 +1686,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
  */
 export function renderSettingsModalBody(state, session, wearableSnap) {
   const a = state.athlete;
+  const p = state.partner;
   const goal = GOAL_PROFILES[a.goal] || GOAL_PROFILES.max_strength;
   const meso = getMesocyclePhase(a.mesocycle?.week || 1, a.goal);
   const activeFlags = Object.keys(a.jointFlags || {}).filter(
@@ -1558,9 +1710,11 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
     ? `${activeFlags.length} area${activeFlags.length > 1 ? 's' : ''} protected for 7 days`
     : 'All joints clear · Tap to protect strained areas';
 
-  const progSub = `${goal.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg${
-    state.partner?.enabled ? ` · 👥 ${state.partner.name}` : ''
-  }`;
+  const namePrefix = a.name && a.name !== 'You' ? `${a.name} · ` : '';
+  const progSub = `${namePrefix}${goal.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg`;
+  const partnerSub = p?.enabled
+    ? `Active with ${p.name || 'Partner'} · Sync 2nd phone`
+    : 'Pair phones for side-by-side workouts or invite 2nd user';
 
   return `
     <div class="sheet-section" style="gap:14px;">
@@ -1571,6 +1725,14 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
             <span class="settings-menu-left">
               <span class="settings-menu-title">Training Program &amp; Profile</span>
               <span class="settings-menu-sub">${esc(progSub)}</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+
+          <button type="button" class="settings-menu-row" data-action="open-partner-modal">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Partner &amp; Multi-Device Sync</span>
+              <span class="settings-menu-sub ${p?.enabled ? 'is-good' : ''}">${esc(partnerSub)}</span>
             </span>
             <span class="settings-menu-chev">›</span>
           </button>
@@ -1651,11 +1813,18 @@ export function renderTweakModalBody(state, session) {
   return `
     <div class="sheet-section" style="gap:14px;">
       <div class="sheet-section">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <span class="sheet-label">Session Duration</span>
-          <button type="button" class="seg-btn ${state.partner?.enabled ? 'is-active' : ''}" style="flex:0 0 auto;padding:5px 10px;" data-action="toggle-partner-quick">
-            👥 Partner: ${state.partner?.enabled ? 'On' : 'Off'}
-          </button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="seg-btn ${state.partner?.enabled ? 'is-active' : ''}" style="padding:5px 10px;" data-action="toggle-partner-quick">
+              👥 Partner: ${state.partner?.enabled ? 'On' : 'Off'}
+            </button>
+            ${
+              state.partner?.enabled
+                ? `<button type="button" class="seg-btn" style="padding:5px 10px;color:var(--teal);" data-action="share-partner-workout">📲 Sync 2nd Phone ↗</button>`
+                : ''
+            }
+          </div>
         </div>
         <div class="seg-row">
           ${[30, 45, 60]
@@ -1695,7 +1864,7 @@ export function renderTweakModalBody(state, session) {
           ).join('')}
         </div>
         <form id="briefing-feedback-form" style="display:flex;gap:8px;margin-top:4px;">
-          <input name="feedback" class="field-input" type="text" placeholder="e.g. climbed yesterday, shoulder tight..." />
+          <input name="feedback" class="field-input" type="text" placeholder="e.g. tired legs, tight shoulder, more glutes..." />
           <button type="submit" class="btn btn-secondary btn-sm">Adjust</button>
         </form>
         ${
@@ -1735,6 +1904,117 @@ export function renderTweakModalBody(state, session) {
       </div>
 
       <button type="button" class="btn btn-primary" style="width:100%;" data-action="close-modal">Done</button>
+    </div>
+  `;
+}
+
+/**
+ * Partner & Multi-Device Sync Sheet — handles both 2nd-phone setup/OAuth invites and synchronized workouts
+ */
+export function renderPartnerModalBody(state, session) {
+  const a = state.athlete;
+  const p = state.partner || {};
+  const myName = a.name && a.name !== 'You' ? a.name : '';
+  const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
+
+  const pairedStepsHtml =
+    p.enabled && session?.steps?.length
+      ? `
+      <div class="sheet-section" style="gap:5px;">
+        <span class="sheet-label">Today's Paired Floor Route</span>
+        ${session.steps
+          .map((st, idx) => {
+            const myM = getMachineById(st.stationId);
+            const partName = st.partner?.stationName || 'Adjacent station';
+            const dist = st.partner?.distanceM !== undefined ? ` · ${Math.round(st.partner.distanceM)}m` : '';
+            return `
+              <div class="list-card" style="padding:7px 10px;">
+                <div style="min-width:0;">
+                  <strong style="font-size:0.8rem;">${idx + 1}. ${esc(compactStationName(myM))} ↔ ${esc(partName)}</strong>
+                  <div class="spec-tile-sub">${esc(p.name || 'Partner')}: ${esc(st.partner?.prescription || '')}${esc(dist)}</div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+      : '';
+
+  return `
+    <div class="sheet-section" style="gap:14px;">
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <div>
+          <span class="sheet-label">1 · Set Up Partner's Phone (1-Tap Invite)</span>
+          <div class="spec-tile-sub" style="margin-top:3px;">
+            Sends a link to your partner's phone so they get asked for their own goals &amp; bodyweight${
+              hasGhCreds
+                ? ', with your Google Health OAuth Client ID/Secret pre-filled so they connect their Google account in 1 tap.'
+                : ' (configure Google Health first if you also want to bundle OAuth credentials).'
+            }
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary" data-action="share-device-invite">
+          📲 Share Setup &amp; Google Health Invite ↗
+        </button>
+      </div>
+
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div>
+            <span class="sheet-label">2 · Multi-Device Partner Workout</span>
+            <div class="spec-tile-sub">Pairs both phones onto nearby stations with matched timing &amp; individual weights.</div>
+          </div>
+          <button type="button" class="seg-btn ${p.enabled ? 'is-active' : ''}" data-action="toggle-partner-mode">
+            ${p.enabled ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        ${
+          p.enabled
+            ? `
+            <button type="button" class="btn btn-primary" data-action="share-partner-workout">
+              📲 Sync Today's Workout to ${esc(p.name || 'Partner')}'s Phone ↗
+            </button>
+            ${pairedStepsHtml}
+          `
+            : ''
+        }
+      </div>
+
+      <form id="partner-form" class="sheet-section" style="gap:10px;">
+        <span class="sheet-label">Names &amp; Partner Preferences</span>
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="pf-my-name">Your First Name</label>
+            <input id="pf-my-name" name="myName" class="field-input" type="text" placeholder="e.g. Stefan" value="${esc(myName)}" />
+          </div>
+          <div class="field">
+            <label for="pf-partner-name">Partner's Name</label>
+            <input id="pf-partner-name" name="partnerName" class="field-input" type="text" placeholder="e.g. Anna" value="${esc(p.name || 'Partner')}" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="pf-partner-goal">Partner's Goal (used when planning routes from this phone)</label>
+          <select id="pf-partner-goal" name="partnerGoal" class="field-input">
+            ${Object.values(GOAL_PROFILES)
+              .map(
+                (g) => `<option value="${g.id}" ${p.goal === g.id ? 'selected' : ''}>${esc(g.short)} — ${esc(g.tagline)}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="pill-row">
+          ${FOCUS_AREAS.map((f) => {
+            const on = (p.focusAreas || []).includes(f.id);
+            return `<button type="button" class="seg-btn ${on ? 'is-active' : ''}" data-action="toggle-partner-area" data-area="${f.id}">Partner: ${esc(f.label)}</button>`;
+          }).join('')}
+        </div>
+
+        <button type="submit" class="btn btn-secondary">Save Partner Profile</button>
+      </form>
     </div>
   `;
 }

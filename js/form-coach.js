@@ -23,7 +23,7 @@ export const MACHINE_GUIDES = {
         id: 'lats_overtaking',
         chip: 'Feels heavy on lats / arms',
         keywords: ['lat', 'lats', 'arm', 'arms', 'back', 'pull', 'shoulder', 'shoulders'],
-        cause: 'Pulling down on handles engages shoulder extension (lats) instead of spinal flexion — very common in climbers.',
+        cause: 'Pulling down on handles engages shoulder extension (lats) instead of spinal flexion.',
         fixes: [
           'Open your hands (hook fingertips or press wrists/elbows only)',
           'Raise seat 1 notch so pivot aligns with lower ribs, not shoulders',
@@ -105,7 +105,7 @@ export const MACHINE_GUIDES = {
     pivot: 'Seat height so handles start right at ear / upper-collarbone height',
     steps: [
       'Pin shoulder blades & head back against the angled Matrix G7-S23 pad',
-      'Use neutral (palms-in) grips for maximum climber shoulder comfort',
+      'Use neutral (palms-in) grips for maximum shoulder joint comfort',
       'Press converging arms overhead without shrugging traps; stop 2 cm shy of full lockout',
     ],
     feel: 'Front & side deltoids + triceps',
@@ -400,7 +400,7 @@ export const MACHINE_GUIDES = {
       'Place ankle pad just above heels (Achilles); lock thigh pad SNUG',
       'Flex ankles (toes up) and drive heels all the way under seat',
     ],
-    feel: 'Hamstrings (mimics climbing heel-hook tension)',
+    feel: 'Hamstrings (deep back-of-thigh contraction)',
     avoid: 'Calves cramping or hips lifting',
     issues: [
       {
@@ -756,7 +756,7 @@ export function diagnoseMachineIssue(machine, input) {
     return {
       id: 'gen_lats',
       chip: 'Lats / arms taking over',
-      cause: 'Pulling down through shoulder extension recruits strong climber lats instead of the target trunk/prime mover.',
+      cause: 'Pulling down through shoulder extension recruits your back/lats instead of isolating the target trunk or prime mover.',
       fixes: [
         'Ungrip your hands (open palms / wrists only) so arms cannot pull',
         'Adjust seat 1 notch so machine pivot matches your joint center',
@@ -772,7 +772,7 @@ export function diagnoseMachineIssue(machine, input) {
     return {
       id: 'gen_grip',
       chip: 'Grip / forearms limiting set',
-      cause: 'Squeezing handles tightly fatigues finger flexors before larger prime movers — common after climbing.',
+      cause: 'Squeezing handles tightly fatigues forearm flexors before larger prime movers.',
       fixes: [
         'Use a relaxed thumbless hook on pulling handles (or open palm on presses)',
         'Keep wrists neutral, not curled inward',

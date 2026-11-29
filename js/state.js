@@ -116,10 +116,70 @@ function upgradeActiveSessionLoads(session) {
   return session;
 }
 
+export function buildPersonalizedInitialLifts(bodyweightKg = 68, experience = 'moderate') {
+  const bw = Math.max(35, Math.min(180, Number(bodyweightKg) || 68));
+  const bwFactor = Math.max(0.65, Math.min(1.4, bw / 70));
+  const expFactor =
+    experience === 'beginner' ? 0.62 : experience === 'experienced' ? 1.0 : 0.82;
+  const mult = bwFactor * expFactor;
+
+  const lifts = {};
+  for (const m of GYM_MACHINES) {
+    if (m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
+    const baseTotal = totalMechanicalKg(m, m.baselineWorkKg || 25);
+    const targetTotal = baseTotal * mult;
+    const allowZero = m.loadType === 'plate_per_side' && (Number(m.tareKg) || 0) >= 15;
+    const rawDisplayed =
+      m.loadType === 'plate_per_side'
+        ? Math.max(0, (targetTotal - (Number(m.tareKg) || 0)) / 2)
+        : Math.max(4.5, targetTotal);
+    const snappedW = snapMachineLoadKg(m, rawDisplayed, { allowZero });
+    const baseReps = m.baselineReps || 10;
+    const e1rm = estimate1RM(totalMechanicalKg(m, snappedW), baseReps, 2);
+    lifts[m.id] = {
+      e1rm,
+      tareKg: m.tareKg || 0,
+      lastWeight: snappedW,
+      lastWorkingKg: snappedW,
+      lastRepMax: baseReps,
+      progressionState: 'hold',
+      calibrated: false,
+      history: [],
+    };
+  }
+  return lifts;
+}
+
+export function encodeSharePayload(obj) {
+  const json = JSON.stringify(obj);
+  const bytes = new TextEncoder().encode(json);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function decodeSharePayload(rawStr) {
+  try {
+    if (!rawStr) return null;
+    const b64 = String(rawStr).replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '==='.slice((b64.length + 3) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
 export function createDefaultState(now = Date.now()) {
   const day = 86400000;
   return {
-    version: 9,
+    version: 10,
     gymName: 'Manegg Motion',
     settings: {
       unit: 'kg',
@@ -129,9 +189,11 @@ export function createDefaultState(now = Date.now()) {
       hrAutoExtendRest: true,
     },
     athlete: {
+      onboarded: false,
       name: 'You',
       bodyweightKg: 70,
       age: 34,
+      experience: 'moderate',
       goal: 'max_strength',
       cardioGoal: 'cardio_health',
       focusAreas: ['pull', 'core'],
@@ -167,7 +229,7 @@ export function createDefaultState(now = Date.now()) {
     partner: {
       enabled: false,
       name: 'Partner',
-      bodyweightKg: 65,
+      bodyweightKg: 62,
       goal: 'body_focus',
       focusAreas: ['glutes', 'core'],
       cardioGoal: 'fat_burn',
@@ -195,7 +257,7 @@ export function createDefaultState(now = Date.now()) {
       {
         id: 'hist_seed_1',
         date: now - 3 * day,
-        splitName: 'Legs, Heel-Hook & Shoulders',
+        splitName: 'Lower Body, Posterior & Shoulders',
         mesoWeek: 1,
         mesoName: 'Base W1',
         durationMin: 42,
@@ -242,6 +304,7 @@ export function loadState() {
             athlete: {
               ...defaults.athlete,
               ...(legacy.athlete || {}),
+              onboarded: legacy.athlete?.onboarded ?? true,
               mesocycle: {
                 ...defaults.athlete.mesocycle,
                 ...(legacy.athlete?.mesocycle || {}),
@@ -274,6 +337,7 @@ export function loadState() {
       athlete: {
         ...defaults.athlete,
         ...(parsed.athlete || {}),
+        onboarded: parsed.athlete?.onboarded ?? true,
         mesocycle: { ...defaults.athlete.mesocycle, ...(parsed.athlete?.mesocycle || {}) },
         lifts: upgradeLiftsMap(parsed.athlete?.lifts, defaults.athlete.lifts),
         jointFlags: { ...(parsed.athlete?.jointFlags || {}) },
