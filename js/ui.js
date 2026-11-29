@@ -40,7 +40,7 @@ import {
   diagnoseMachineIssue,
   renderFormDiagramSvg,
 } from './form-coach.js';
-import { WEARABLE_PRESETS } from './wearable.js';
+import { WEARABLE_PRESETS, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
 
 export function esc(str) {
   return String(str ?? '')
@@ -1039,8 +1039,12 @@ export function renderPlanModalBody(state, session) {
         <span class="sheet-label">Recent Workouts</span>
         ${state.history
           .slice(0, 4)
-          .map(
-            (h) => `
+          .map((h) => {
+            const isUploaded = Boolean(state.wearable?.uploadedSessionIds?.[h.id]);
+            const canPush = Boolean(
+              state.wearable?.googleHealthAuth?.accessToken || state.wearable?.googleHealthAuth?.refreshToken
+            );
+            return `
             <div class="list-card">
               <div>
                 <strong style="font-size:0.84rem;">${esc(h.splitName)}</strong>
@@ -1048,8 +1052,15 @@ export function renderPlanModalBody(state, session) {
               h.avgBpm ? ` · ♥ ${h.avgBpm}` : ''
             }</div>
               </div>
-            </div>`
-          )
+              ${
+                isUploaded
+                  ? `<span class="chip is-prime" title="Logged to Google Health">✓ Health</span>`
+                  : canPush
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-action="gh-push-session" data-session-id="${esc(h.id)}">Push</button>`
+                  : ''
+              }
+            </div>`;
+          })
           .join('')}
       </div>
     `
@@ -1083,6 +1094,15 @@ export function renderWearableModalBody(state, snap) {
   const deviceType = state.wearable?.deviceType || 'fitbit_air';
   const preset = WEARABLE_PRESETS[deviceType] || WEARABLE_PRESETS.fitbit_air;
   const gh = state.wearable?.googleHealthSummary;
+  const ghAuth = state.wearable?.googleHealthAuth;
+  const hasRefresh = Boolean(ghAuth?.refreshToken);
+  const hasValidToken = Boolean(ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now());
+  const isGhConnected = hasRefresh || hasValidToken;
+  const autoWrite = state.wearable?.googleHealthAutoWrite !== false;
+  const redirectUri =
+    typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin + window.location.pathname
+      : 'https://sroettger.github.io/Weights/';
 
   const stats = [
     `${snap.bpm ?? '--'} bpm`,
@@ -1100,6 +1120,68 @@ export function renderWearableModalBody(state, snap) {
       ? stats.join(' · ')
       : 'Connected · Acquiring wrist pulse…'
     : 'Live Bluetooth Heart Rate';
+
+  const sleepSub = gh?.sleep
+    ? `${gh.sleep.efficiencyPct ? `${gh.sleep.efficiencyPct}% eff · ` : ''}${
+        gh.sleep.deepMin ? `Deep ${gh.sleep.deepMin}m · REM ${gh.sleep.remMin}m` : `7d avg ${gh.sleep.avgHours7d}h`
+      }`
+    : 'Syncs sleep duration & Deep/REM stages';
+
+  const ghGridHtml = gh
+    ? `
+      <div class="option-grid-2">
+        <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:2px;">
+          <span class="spec-tile-sub">Last Sleep</span>
+          <strong class="mono" style="font-size:0.96rem;">${gh.sleep ? `${gh.sleep.lastNightHours} h` : '--'}</strong>
+          <span class="spec-tile-sub">${esc(sleepSub)}</span>
+        </div>
+        <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:2px;">
+          <span class="spec-tile-sub">RHR · HRV</span>
+          <strong class="mono" style="font-size:0.96rem;">${gh.restingHr ?? '--'} bpm · ${gh.hrvMs ?? '--'} ms</strong>
+          <span class="spec-tile-sub">28d base: ${gh.baselineRhr28d ?? state.athlete.baselineRhr} bpm · ${gh.baselineHrv28d ?? state.athlete.baselineHrv} ms</span>
+        </div>
+        <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:2px;">
+          <span class="spec-tile-sub">Active Zone Min</span>
+          <strong class="mono" style="font-size:0.96rem;">${gh.todayAzm ?? '--'} today · ${gh.weeklyAzm ?? '--'}/wk</strong>
+          <span class="spec-tile-sub">${gh.recentSteps ? `${gh.recentSteps.toLocaleString()} steps today` : '150+/wk cardio target'}</span>
+        </div>
+        <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:2px;">
+          <span class="spec-tile-sub">VO₂ Max &amp; Climb Load</span>
+          <strong class="mono" style="font-size:0.96rem;">${gh.vo2Max ? `VO₂ ${gh.vo2Max}` : 'VO₂ --'}</strong>
+          <span class="spec-tile-sub">${
+            gh.hoursSinceClimbing !== null && gh.hoursSinceClimbing !== undefined
+              ? `🧗 Climbed ${Math.round(gh.hoursSinceClimbing)}h ago (${gh.climbingMin72h}m)`
+              : gh.cardioMin72h
+              ? `${gh.cardioMin72h}m cardio in last 72h`
+              : 'No external climb <72h'
+          }</span>
+        </div>
+      </div>
+      ${
+        Array.isArray(gh.recentWorkouts) && gh.recentWorkouts.length
+          ? `
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span class="spec-tile-sub" style="font-weight:700;">Last 72h Google Health Workouts</span>
+          ${gh.recentWorkouts
+            .slice(0, 4)
+            .map(
+              (w) => `
+            <div class="list-card" style="padding:8px 10px;">
+              <div>
+                <strong style="font-size:0.82rem;">${w.isClimbing ? '🧗 ' : ''}${esc(w.label)}</strong>
+                <div class="spec-tile-sub">${formatRelativeDays(w.startMs)} · ${w.durationMin}m${w.kcal ? ` · ${w.kcal} kcal` : ''}${w.avgHr ? ` · ♥ ${w.avgHr}` : ''}</div>
+              </div>
+              <span class="chip ${w.isClimbing ? 'is-warn' : w.fromWeights ? 'is-prime' : ''}">${
+                w.fromWeights ? '✓ Weights' : w.isClimbing ? 'Grip Rest' : 'Synced'
+              }</span>
+            </div>`
+            )
+            .join('')}
+        </div>`
+          : ''
+      }
+    `
+    : '';
 
   return `
     <div class="sheet-section" style="gap:12px;">
@@ -1176,19 +1258,79 @@ export function renderWearableModalBody(state, snap) {
         <button type="submit" class="btn btn-secondary btn-sm">Save HR &amp; HRV Settings</button>
       </form>
 
-      ${
-        deviceType === 'fitbit_air'
-          ? `
-        <form id="google-health-form" class="sheet-section">
-          <span class="sheet-label">Google Health API v4 (Optional)</span>
-          <span class="spec-tile-sub">${gh ? `Synced RHR ${gh.restingHr ?? '--'} · HRV ${gh.hrvMs ?? '--'} ms` : 'Pull daily RHR & HRV via OAuth Client ID'}</span>
-          <div style="display:flex;gap:8px;">
-            <input name="clientId" class="field-input mono" type="text" placeholder="Google OAuth Client ID" value="${esc(state.wearable.googleHealthClientId || '')}" />
-            <button type="submit" class="btn btn-secondary btn-sm">Sync</button>
+      <div class="sheet-section" style="gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <span class="sheet-label">Google Health API v4 · Two-Way Sync</span>
+            <div class="spec-tile-sub">
+              ${
+                isGhConnected
+                  ? `${hasRefresh ? 'PKCE Auto-Refresh Active' : 'Connected (1h token)'}${
+                      gh?.syncedAt ? ` · Synced ${formatRelativeDays(gh.syncedAt)}` : ''
+                    }`
+                  : 'Sync Sleep, 28d RHR/HRV, Climbing/AZM/VO₂ & write workouts back'
+              }
+            </div>
           </div>
-        </form>`
-          : ''
-      }
+          <span class="chip ${isGhConnected ? 'is-prime' : ''}">${
+            hasRefresh ? 'Auto-Sync' : isGhConnected ? 'Connected' : 'Not Linked'
+          }</span>
+        </div>
+
+        ${
+          isGhConnected
+            ? `
+          <div class="pill-row">
+            <button type="button" class="btn btn-primary btn-sm" data-action="gh-sync-now">Sync Now</button>
+            <button type="button" class="seg-btn ${autoWrite ? 'is-active' : ''}" data-action="gh-toggle-autowrite">
+              Auto-Push Workouts: ${autoWrite ? 'On' : 'Off'}
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="gh-disconnect">Disconnect</button>
+          </div>
+        `
+            : ''
+        }
+
+        ${ghGridHtml}
+
+        <details class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;" ${isGhConnected ? '' : 'open'}>
+          <summary style="cursor:pointer;font-size:0.82rem;font-weight:700;">
+            ${isGhConnected ? 'OAuth Credentials & Setup Checklist' : '3-Min Google Cloud PKCE Setup Checklist'}
+          </summary>
+
+          <ol class="setup-steps" style="margin-top:6px;">
+            <li>In <strong>Google Cloud Console → APIs &amp; Services → Library</strong>, enable <strong>Google Health API</strong>.</li>
+            <li>
+              In <strong>Google Auth Platform / OAuth Consent Screen</strong>, add these 4 scopes &amp; add your Gmail under <strong>Test Users</strong> (tip: click <strong>Publish App</strong> so refresh tokens never expire after 7 days):
+              <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <code class="mono" style="font-size:0.68rem;opacity:0.85;">sleep.readonly · activity_and_fitness (read+write) · health_metrics.readonly</code>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.7rem;" data-action="gh-copy-scopes">Copy 4 Scopes</button>
+              </div>
+            </li>
+            <li>
+              In <strong>Credentials → Create OAuth client ID → Web application</strong>, add Authorized Redirect URI:
+              <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <code class="mono" style="font-size:0.7rem;word-break:break-all;">${esc(redirectUri)}</code>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.7rem;" data-action="gh-copy-redirect">Copy URI</button>
+              </div>
+            </li>
+          </ol>
+
+          <form id="google-health-form" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+            <div class="field">
+              <label for="gh-client-id">OAuth Client ID (or paste downloaded Google JSON here)</label>
+              <input id="gh-client-id" name="clientId" class="field-input mono" type="text" placeholder="...apps.googleusercontent.com or paste {&quot;web&quot;:...}" value="${esc(state.wearable.googleHealthClientId || '')}" />
+            </div>
+            <div class="field">
+              <label for="gh-client-secret">Client Secret (enables permanent PKCE offline refresh)</label>
+              <input id="gh-client-secret" name="clientSecret" class="field-input mono" type="password" autocomplete="off" placeholder="GOCSPX-... (auto-filled if you paste JSON above)" value="${esc(state.wearable.googleHealthClientSecret || '')}" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">
+              ${isGhConnected ? 'Reconnect / Refresh Consent' : 'Connect Google Health (PKCE)'}
+            </button>
+          </form>
+        </details>
+      </div>
     </div>
   `;
 }

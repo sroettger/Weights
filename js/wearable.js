@@ -78,10 +78,16 @@ export function detectWearableType(deviceName) {
 }
 
 const GOOGLE_HEALTH_BASE = 'https://health.googleapis.com/v4';
-const GOOGLE_HEALTH_SCOPES = [
+const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const PKCE_STORAGE_KEY = 'weights_gh_pkce_v1';
+
+export const GOOGLE_HEALTH_SCOPE_LIST = [
   'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly',
+  'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.writeonly',
   'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly',
-].join(' ');
+  'https://www.googleapis.com/auth/googlehealth.sleep.readonly',
+];
+export const GOOGLE_HEALTH_SCOPES = GOOGLE_HEALTH_SCOPE_LIST.join(' ');
 
 /**
  * Parse standard Bluetooth SIG Heart Rate Measurement (0x2A37) payload.
@@ -669,9 +675,102 @@ export class WearableManager {
   }
 
   /**
-   * Google Health API v4 (health.googleapis.com/v4) OAuth 2.0 helper.
-   * Pulls today's resting heart rate, HRV, and steps from a user's Google Health account.
+   * Parse downloaded Google Cloud OAuth client JSON (`{ web: { client_id, client_secret } }`
+   * or `{ installed: { client_id, client_secret } }`) if pasted by the user.
    */
+  static parseOAuthClientJson(rawInput) {
+    const txt = String(rawInput || '').trim();
+    if (!txt.startsWith('{')) return null;
+    try {
+      const obj = JSON.parse(txt);
+      const inner = obj.web || obj.installed || obj;
+      const clientId = String(inner.client_id || inner.clientId || '').trim();
+      const clientSecret = String(inner.client_secret || inner.clientSecret || '').trim();
+      if (!clientId) return null;
+      return { clientId, clientSecret };
+    } catch {
+      return null;
+    }
+  }
+
+  static _base64UrlEncode(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  static async generatePkcePair() {
+    const rand = new Uint8Array(48);
+    crypto.getRandomValues(rand);
+    const codeVerifier = WearableManager._base64UrlEncode(rand);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+    const codeChallenge = WearableManager._base64UrlEncode(new Uint8Array(digest));
+    const stateBytes = new Uint8Array(16);
+    crypto.getRandomValues(stateBytes);
+    const oauthState = WearableManager._base64UrlEncode(stateBytes);
+    return { codeVerifier, codeChallenge, oauthState };
+  }
+
+  /**
+   * Build and initiate Google Health API v4 OAuth 2.0 flow.
+   * - When `clientSecret` is provided (standard Google Cloud "Web application" OAuth client),
+   *   uses Authorization Code + PKCE (`S256`) + `access_type=offline` so `refresh_token` keeps
+   *   Google Health permanently synced across workouts without hourly re-logins.
+   * - When `clientSecret` is omitted, uses lightweight implicit token grant (`response_type=token`)
+   *   so Client-ID-only setups also work immediately without `client_secret is missing` errors.
+   */
+  static async startGoogleHealthOAuth({ clientId, clientSecret = '', redirectUri }) {
+    const cid = String(clientId || '').trim();
+    const csec = String(clientSecret || '').trim();
+    if (!cid) throw new Error('Missing Google OAuth Client ID');
+
+    const { codeVerifier, codeChallenge, oauthState } = await WearableManager.generatePkcePair();
+    const usePkceCode = Boolean(csec);
+
+    try {
+      sessionStorage.setItem(
+        PKCE_STORAGE_KEY,
+        JSON.stringify({
+          codeVerifier,
+          oauthState,
+          clientId: cid,
+          clientSecret: csec,
+          redirectUri,
+          createdAt: Date.now(),
+        })
+      );
+    } catch {
+      // Ignore private-browsing storage restrictions
+    }
+
+    if (usePkceCode) {
+      const params = new URLSearchParams({
+        client_id: cid,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: GOOGLE_HEALTH_SCOPES,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        access_type: 'offline',
+        include_granted_scopes: 'true',
+        prompt: 'consent',
+        state: oauthState,
+      });
+      return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    }
+
+    const params = new URLSearchParams({
+      client_id: cid,
+      redirect_uri: redirectUri,
+      response_type: 'token',
+      scope: GOOGLE_HEALTH_SCOPES,
+      include_granted_scopes: 'true',
+      prompt: 'consent',
+      state: oauthState,
+    });
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  }
+
   static buildGoogleHealthAuthUrl(clientId, redirectUri) {
     const params = new URLSearchParams({
       client_id: clientId,
@@ -684,12 +783,102 @@ export class WearableManager {
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
 
+  /**
+   * Handle OAuth 2.0 callback on page boot: supports both PKCE `?code=...` exchange
+   * AND implicit `#access_token=...`, scrubbing credentials from the URL bar immediately.
+   */
+  static async consumeOAuthRedirect(wearableState = {}, redirectUri = '') {
+    if (typeof window === 'undefined') return null;
+
+    let pkceSession = null;
+    try {
+      const raw = sessionStorage.getItem(PKCE_STORAGE_KEY);
+      if (raw) pkceSession = JSON.parse(raw);
+    } catch {
+      // Ignore
+    }
+
+    // 1. Check query string for PKCE `?code=...` or `?error=...`
+    if (window.location.search) {
+      const q = new URLSearchParams(window.location.search);
+      const code = q.get('code');
+      const oauthErr = q.get('error');
+      const returnedState = q.get('state');
+      if (code || oauthErr) {
+        try {
+          window.history.replaceState(null, '', window.location.pathname);
+          sessionStorage.removeItem(PKCE_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+        if (oauthErr) {
+          throw new Error(`Google OAuth declined: ${oauthErr}`);
+        }
+        if (pkceSession?.oauthState && returnedState && pkceSession.oauthState !== returnedState) {
+          throw new Error('Google OAuth state mismatch — please reconnect.');
+        }
+
+        const clientId = pkceSession?.clientId || wearableState.googleHealthClientId || '';
+        const clientSecret = pkceSession?.clientSecret || wearableState.googleHealthClientSecret || '';
+        const redir =
+          pkceSession?.redirectUri || redirectUri || window.location.origin + window.location.pathname;
+
+        const body = new URLSearchParams({
+          client_id: clientId,
+          code,
+          grant_type: 'authorization_code',
+          redirect_uri: redir,
+        });
+        if (pkceSession?.codeVerifier) body.set('code_verifier', pkceSession.codeVerifier);
+        if (clientSecret) body.set('client_secret', clientSecret);
+
+        const res = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString(),
+        });
+        const tok = await res.json().catch(() => ({}));
+        if (!res.ok || !tok.access_token) {
+          throw new Error(tok.error_description || tok.error || `Token exchange HTTP ${res.status}`);
+        }
+        const existingRefresh = wearableState.googleHealthAuth?.refreshToken || null;
+        return {
+          mode: 'pkce',
+          accessToken: tok.access_token,
+          refreshToken: tok.refresh_token || existingRefresh,
+          expiresAt: Date.now() + (Number(tok.expires_in) || 3590) * 1000,
+          scope: tok.scope || GOOGLE_HEALTH_SCOPES,
+          connectedAt: Date.now(),
+        };
+      }
+    }
+
+    // 2. Fallback: check hash for implicit `#access_token=...`
+    const hashToken = WearableManager.extractAccessTokenFromHash();
+    if (hashToken) {
+      try {
+        sessionStorage.removeItem(PKCE_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      return {
+        mode: 'implicit',
+        accessToken: hashToken.accessToken,
+        refreshToken: wearableState.googleHealthAuth?.refreshToken || null,
+        expiresAt: hashToken.expiresAt,
+        scope: hashToken.scope || GOOGLE_HEALTH_SCOPES,
+        connectedAt: Date.now(),
+      };
+    }
+
+    return null;
+  }
+
   static extractAccessTokenFromHash() {
     if (typeof window === 'undefined' || !window.location.hash) return null;
     const params = new URLSearchParams(window.location.hash.slice(1));
     const token = params.get('access_token');
     if (token) {
-      // Clean sensitive token from URL bar
       try {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       } catch {
@@ -698,18 +887,293 @@ export class WearableManager {
       return {
         accessToken: token,
         expiresAt: Date.now() + (Number(params.get('expires_in')) || 3600) * 1000,
+        scope: params.get('scope') || '',
       };
     }
     return null;
   }
 
-  static async fetchGoogleHealthSummary(accessToken) {
-    if (!accessToken) throw new Error('Missing Google Health access token');
-    const headers = { Authorization: `Bearer ${accessToken}` };
+  /**
+   * Ensure a valid Google Health access token, silently refreshing via `refresh_token` when expired.
+   */
+  static async ensureValidGoogleHealthToken(wearableState) {
+    const auth = wearableState?.googleHealthAuth;
+    if (!auth) return null;
 
-    const fetchType = async (dataType) => {
-      const url = `${GOOGLE_HEALTH_BASE}/users/me/dataTypes/${dataType}/dataPoints?pageSize=5&dataSourceFamily=users/me/dataSourceFamilies/google-wearables`;
-      const res = await fetch(url, { headers });
+    if (auth.accessToken && Number(auth.expiresAt) > Date.now() + 60_000) {
+      return auth.accessToken;
+    }
+
+    if (!auth.refreshToken || !wearableState.googleHealthClientId) {
+      return null;
+    }
+
+    const body = new URLSearchParams({
+      client_id: wearableState.googleHealthClientId,
+      grant_type: 'refresh_token',
+      refresh_token: auth.refreshToken,
+    });
+    if (wearableState.googleHealthClientSecret) {
+      body.set('client_secret', wearableState.googleHealthClientSecret);
+    }
+
+    const res = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+    const tok = await res.json().catch(() => ({}));
+    if (!res.ok || !tok.access_token) {
+      const err = new Error(tok.error_description || tok.error || `Token refresh HTTP ${res.status}`);
+      err.code = tok.error || 'refresh_failed';
+      throw err;
+    }
+
+    auth.accessToken = tok.access_token;
+    auth.expiresAt = Date.now() + (Number(tok.expires_in) || 3590) * 1000;
+    if (tok.refresh_token) auth.refreshToken = tok.refresh_token;
+    if (tok.scope) auth.scope = tok.scope;
+    return auth.accessToken;
+  }
+
+  static _computeMedian(values) {
+    const nums = values.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+    if (!nums.length) return null;
+    const mid = Math.floor(nums.length / 2);
+    return nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+  }
+
+  static _parseProtoDurationSec(val) {
+    if (typeof val === 'number') return val;
+    const m = String(val || '').match(/^(-?\d+(?:\.\d+)?)s$/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  static _formatUtcOffsetDuration(dateObj) {
+    // JS getTimezoneOffset() is minutes WEST of UTC -> invert sign for UTC offset in seconds
+    const offsetSec = -dateObj.getTimezoneOffset() * 60;
+    return `${offsetSec}s`;
+  }
+
+  static _parsePointTimestampMs(dp) {
+    const raw =
+      dp?.sleep?.interval?.endTime ||
+      dp?.exercise?.interval?.startTime ||
+      dp?.dailyRestingHeartRate?.date ||
+      dp?.dailyHeartRateVariability?.date ||
+      dp?.dailyVo2Max?.date ||
+      dp?.vo2Max?.sampleTime?.physicalTime ||
+      dp?.interval?.endTime ||
+      dp?.interval?.startTime ||
+      dp?.sampleTime?.physicalTime ||
+      null;
+    if (!raw) return 0;
+    if (typeof raw === 'object' && raw.year) {
+      return Date.UTC(raw.year, (raw.month || 1) - 1, raw.day || 1, 12, 0, 0);
+    }
+    const ms = Date.parse(String(raw));
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  static _parseSleepSummary(dataPoints = [], now = Date.now()) {
+    if (!Array.isArray(dataPoints) || !dataPoints.length) return null;
+    const cutoff14d = now - 14 * 86400000;
+
+    const parsed = dataPoints
+      .map((dp) => {
+        const sl = dp?.sleep || dp?.value || dp || {};
+        const iv = sl.interval || dp?.interval || {};
+        const startMs = iv.startTime ? Date.parse(iv.startTime) : 0;
+        const endMs = iv.endTime ? Date.parse(iv.endTime) : 0;
+        const periodMin =
+          Number(sl.summary?.minutesInSleepPeriod) ||
+          (startMs && endMs && endMs > startMs ? Math.round((endMs - startMs) / 60000) : 0);
+
+        // Sum stage intervals directly first (immune to stagesSummary duplicate entries)
+        const stageTotals = { DEEP: 0, REM: 0, LIGHT: 0, AWAKE: 0, ASLEEP: 0 };
+        if (Array.isArray(sl.stages) && sl.stages.length) {
+          for (const stg of sl.stages) {
+            const t1 = stg.startTime ? Date.parse(stg.startTime) : 0;
+            const t2 = stg.endTime ? Date.parse(stg.endTime) : 0;
+            const durMin = t1 && t2 && t2 > t1 ? (t2 - t1) / 60000 : Number(stg.minutes) || 0;
+            const kind = String(stg.type || '').toUpperCase();
+            if (stageTotals[kind] !== undefined) stageTotals[kind] += durMin;
+          }
+        } else if (Array.isArray(sl.summary?.stagesSummary)) {
+          // Deduplicate by stage type
+          const seen = new Set();
+          for (const row of sl.summary.stagesSummary) {
+            const kind = String(row.type || row.stage || '').toUpperCase();
+            if (!kind || seen.has(kind)) continue;
+            seen.add(kind);
+            if (stageTotals[kind] !== undefined) {
+              stageTotals[kind] += Number(row.minutes || row.durationMinutes) || 0;
+            }
+          }
+        }
+
+        const stagedSleepMin = stageTotals.DEEP + stageTotals.REM + stageTotals.LIGHT + stageTotals.ASLEEP;
+        const minutesAsleep = Math.round(
+          Number(sl.summary?.minutesAsleep) ||
+            stagedSleepMin ||
+            Math.max(0, periodMin - Math.round(stageTotals.AWAKE))
+        );
+        const minutesAwake = Math.round(Number(sl.summary?.minutesAwake) || stageTotals.AWAKE || 0);
+        const totalPeriod = Math.max(minutesAsleep + minutesAwake, periodMin);
+        const efficiencyPct =
+          totalPeriod > 0 ? Math.min(100, Math.round((minutesAsleep / totalPeriod) * 100)) : null;
+
+        return {
+          endMs: endMs || startMs || now,
+          isNap: Boolean(sl.metadata?.nap || sl.nap || minutesAsleep < 110),
+          minutesAsleep,
+          minutesAwake,
+          hours: Math.round((minutesAsleep / 60) * 10) / 10,
+          deepMin: Math.round(stageTotals.DEEP),
+          remMin: Math.round(stageTotals.REM),
+          lightMin: Math.round(stageTotals.LIGHT),
+          efficiencyPct,
+        };
+      })
+      .filter((s) => s.minutesAsleep > 0 && s.endMs >= cutoff14d)
+      .sort((a, b) => b.endMs - a.endMs);
+
+    if (!parsed.length) return null;
+    const mainSleeps = parsed.filter((s) => !s.isNap);
+    const latest = mainSleeps[0] || parsed[0];
+    const recent7d = (mainSleeps.length ? mainSleeps : parsed).filter(
+      (s) => s.endMs >= now - 7.5 * 86400000
+    );
+    const avgHours7d = recent7d.length
+      ? Math.round((recent7d.reduce((acc, x) => acc + x.hours, 0) / recent7d.length) * 10) / 10
+      : latest.hours;
+
+    return {
+      lastNightHours: latest.hours,
+      minutesAsleep: latest.minutesAsleep,
+      minutesAwake: latest.minutesAwake,
+      deepMin: latest.deepMin,
+      remMin: latest.remMin,
+      lightMin: latest.lightMin,
+      efficiencyPct: latest.efficiencyPct,
+      avgHours7d,
+      recordedAt: latest.endMs,
+    };
+  }
+
+  static _parseRecentExercises(dataPoints = [], localHistory = [], uploadedMap = {}, now = Date.now()) {
+    if (!Array.isArray(dataPoints) || !dataPoints.length) {
+      return {
+        recentWorkouts: [],
+        lastClimbingAt: null,
+        hoursSinceClimbing: null,
+        climbingMin72h: 0,
+        cardioMin72h: 0,
+      };
+    }
+
+    const cutoff72h = now - 72 * 3600000;
+    const uploadedNames = new Set(Object.values(uploadedMap || {}).filter((v) => typeof v === 'string'));
+    const recentWorkouts = [];
+    let lastClimbingAt = null;
+    let climbingMin72h = 0;
+    let cardioMin72h = 0;
+
+    for (const dp of dataPoints) {
+      const ex = dp?.exercise || dp?.value || dp || {};
+      const iv = ex.interval || dp?.interval || {};
+      const startMs = iv.startTime ? Date.parse(iv.startTime) : 0;
+      const endMs = iv.endTime ? Date.parse(iv.endTime) : 0;
+      if (!startMs || startMs < cutoff72h) continue;
+
+      const activeSec =
+        WearableManager._parseProtoDurationSec(ex.activeDuration) ||
+        (endMs > startMs ? Math.round((endMs - startMs) / 1000) : 0);
+      const durationMin = Math.max(1, Math.round(activeSec / 60));
+      const rawType = String(ex.exerciseType || 'WORKOUT').toUpperCase();
+      const displayName = String(ex.displayName || '').trim();
+      const label =
+        displayName ||
+        rawType
+          .toLowerCase()
+          .replace(/_/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+
+      const dpName = String(dp?.name || '');
+      const matchesLocal =
+        (dpName && uploadedNames.has(dpName)) ||
+        /^weights\s*·/i.test(displayName) ||
+        (localHistory || []).some((h) => h.date && Math.abs((h.date - h.durationMin * 60000) - startMs) < 12 * 60000) ||
+        (localHistory || []).some((h) => h.date && Math.abs(h.date - (endMs || startMs)) < 12 * 60000);
+
+      const isClimbing =
+        /CLIMB|BOULDER/i.test(rawType) || /climb|boulder|kletter/i.test(displayName);
+      const isCardio =
+        /RUN|WALK|BIK|CYCL|HIKE|HIKING|ROW|STAIR|ELLIPTICAL|SWIM|AEROBIC|HIIT|CARDIO|TREADMILL/i.test(
+          rawType
+        );
+
+      const metrics = ex.metricsSummary || {};
+      const kcal = metrics.caloriesKcal ? Math.round(Number(metrics.caloriesKcal)) : null;
+      const avgHr = metrics.averageHeartRateBeatsPerMinute
+        ? Math.round(Number(metrics.averageHeartRateBeatsPerMinute))
+        : null;
+      const azm = metrics.activeZoneMinutes ? Math.round(Number(metrics.activeZoneMinutes)) : null;
+
+      if (!matchesLocal) {
+        if (isClimbing) {
+          climbingMin72h += durationMin;
+          if (!lastClimbingAt || (endMs || startMs) > lastClimbingAt) {
+            lastClimbingAt = endMs || startMs;
+          }
+        } else if (isCardio) {
+          cardioMin72h += durationMin;
+        }
+      }
+
+      recentWorkouts.push({
+        name: dpName,
+        type: rawType,
+        label,
+        startMs,
+        durationMin,
+        kcal,
+        avgHr,
+        azm,
+        isClimbing,
+        fromWeights: Boolean(matchesLocal),
+      });
+    }
+
+    recentWorkouts.sort((a, b) => b.startMs - a.startMs);
+    return {
+      recentWorkouts: recentWorkouts.slice(0, 6),
+      lastClimbingAt,
+      hoursSinceClimbing: lastClimbingAt
+        ? Math.round(((now - lastClimbingAt) / 3600000) * 10) / 10
+        : null,
+      climbingMin72h,
+      cardioMin72h,
+    };
+  }
+
+  /**
+   * Pull comprehensive biometrics & activity from Google Health API v4 (`health.googleapis.com/v4`):
+   * - Today + 28-day rolling RHR & HRV (RMSSD) baselines
+   * - Last night's sleep duration, efficiency & Deep/REM/Light stages + 7-day sleep average
+   * - Last 72h workouts & climbing/bouldering load (deduplicated against local Weights sessions)
+   * - Today & 7-day Active Zone Minutes (`active-zone-minutes` rollUp), VO2 Max, and daily Steps
+   */
+  static async fetchGoogleHealthSummary(accessToken, options = {}) {
+    if (!accessToken) throw new Error('Missing Google Health access token');
+    const now = options.now || Date.now();
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    };
+
+    const getJson = async (pathWithQuery) => {
+      const res = await fetch(`${GOOGLE_HEALTH_BASE}${pathWithQuery}`, { headers });
       if (!res.ok) {
         const err = new Error(`Google Health API ${res.status}`);
         err.status = res.status;
@@ -718,36 +1182,306 @@ export class WearableManager {
       return res.json();
     };
 
-    const [rhrRes, hrvRes, stepsRes] = await Promise.allSettled([
-      fetchType('daily-resting-heart-rate'),
-      fetchType('daily-heart-rate-variability'),
-      fetchType('steps'),
+    const postRollUp = async (dataType, startMs, endMs, windowSec) => {
+      const res = await fetch(`${GOOGLE_HEALTH_BASE}/users/me/dataTypes/${dataType}/dataPoints:rollUp`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          range: {
+            startTime: new Date(startMs).toISOString(),
+            endTime: new Date(endMs).toISOString(),
+          },
+          windowSize: `${Math.max(60, Math.round(windowSec))}s`,
+        }),
+      });
+      if (!res.ok) {
+        const err = new Error(`Google Health rollUp ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      return res.json();
+    };
+
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayStartMs = startOfToday.getTime();
+    const todayWindowSec = Math.max(300, Math.ceil((now - todayStartMs) / 1000));
+    const weekStartMs = now - 7 * 86400000;
+
+    // Note: `sleep` list endpoint strictly forbids `dataSourceFamily` (returns 400 INVALID_ARGUMENT if set).
+    const [
+      rhrRes,
+      hrvRes,
+      sleepRes,
+      exRes,
+      azmTodayRes,
+      azmWeekRes,
+      vo2Res,
+      stepsRollRes,
+    ] = await Promise.allSettled([
+      getJson('/users/me/dataTypes/daily-resting-heart-rate/dataPoints?pageSize=28'),
+      getJson('/users/me/dataTypes/daily-heart-rate-variability/dataPoints?pageSize=28'),
+      getJson('/users/me/dataTypes/sleep/dataPoints?pageSize=14'),
+      getJson('/users/me/dataTypes/exercise/dataPoints?pageSize=20'),
+      postRollUp('active-zone-minutes', todayStartMs, now, todayWindowSec),
+      postRollUp('active-zone-minutes', weekStartMs, now, 7 * 86400),
+      getJson('/users/me/dataTypes/daily-vo2-max/dataPoints?pageSize=5').catch(() =>
+        getJson('/users/me/dataTypes/vo2-max/dataPoints?pageSize=5')
+      ),
+      postRollUp('steps', todayStartMs, now, todayWindowSec).catch(() =>
+        getJson('/users/me/dataTypes/steps/dataPoints?pageSize=30')
+      ),
     ]);
 
-    const summary = { syncedAt: Date.now(), restingHr: null, hrvMs: null, recentSteps: null };
-
-    if (rhrRes.status === 'fulfilled' && Array.isArray(rhrRes.value?.dataPoints) && rhrRes.value.dataPoints[0]) {
-      const dp = rhrRes.value.dataPoints[0];
-      const val = dp.dailyRestingHeartRate?.beatsPerMinute ?? dp.value?.beatsPerMinute ?? null;
-      if (val) summary.restingHr = Math.round(Number(val));
+    const allRejected = [rhrRes, hrvRes, sleepRes, exRes, azmTodayRes, vo2Res, stepsRollRes].every(
+      (r) => r.status === 'rejected'
+    );
+    if (allRejected) {
+      throw rhrRes.reason || sleepRes.reason || new Error('Failed to reach Google Health API v4');
     }
 
-    if (hrvRes.status === 'fulfilled' && Array.isArray(hrvRes.value?.dataPoints) && hrvRes.value.dataPoints[0]) {
-      const dp = hrvRes.value.dataPoints[0];
-      const val = dp.dailyHeartRateVariability?.rmssdMilliseconds ?? dp.value?.rmssdMilliseconds ?? null;
-      if (val) summary.hrvMs = Math.round(Number(val));
+    const summary = {
+      syncedAt: now,
+      restingHr: null,
+      baselineRhr28d: null,
+      rhrDaysCount: 0,
+      hrvMs: null,
+      baselineHrv28d: null,
+      hrvDaysCount: 0,
+      sleep: null,
+      vo2Max: null,
+      todayAzm: null,
+      weeklyAzm: null,
+      recentSteps: null,
+      recentWorkouts: [],
+      lastClimbingAt: null,
+      hoursSinceClimbing: null,
+      climbingMin72h: 0,
+      cardioMin72h: 0,
+    };
+
+    // 1. Daily RHR + 28-day median baseline
+    if (rhrRes.status === 'fulfilled' && Array.isArray(rhrRes.value?.dataPoints)) {
+      const pts = [...rhrRes.value.dataPoints]
+        .map((dp) => ({
+          ts: WearableManager._parsePointTimestampMs(dp),
+          v: Number(dp.dailyRestingHeartRate?.beatsPerMinute ?? dp.value?.beatsPerMinute ?? 0),
+        }))
+        .filter((x) => x.v >= 30 && x.v <= 130)
+        .sort((a, b) => b.ts - a.ts);
+      if (pts.length) {
+        summary.restingHr = Math.round(pts[0].v);
+        summary.rhrDaysCount = pts.length;
+        const med = WearableManager._computeMedian(pts.map((x) => x.v));
+        if (med) summary.baselineRhr28d = Math.round(med);
+      }
     }
 
-    if (stepsRes.status === 'fulfilled' && Array.isArray(stepsRes.value?.dataPoints)) {
-      const total = stepsRes.value.dataPoints.reduce((acc, dp) => acc + (Number(dp.steps?.count) || 0), 0);
-      if (total > 0) summary.recentSteps = total;
+    // 2. Daily HRV (RMSSD) + 28-day median baseline
+    if (hrvRes.status === 'fulfilled' && Array.isArray(hrvRes.value?.dataPoints)) {
+      const pts = [...hrvRes.value.dataPoints]
+        .map((dp) => ({
+          ts: WearableManager._parsePointTimestampMs(dp),
+          v: Number(
+            dp.dailyHeartRateVariability?.rmssdMilliseconds ??
+              dp.dailyHeartRateVariability?.deepSleepRmssdMilliseconds ??
+              dp.value?.rmssdMilliseconds ??
+              0
+          ),
+        }))
+        .filter((x) => x.v >= 10 && x.v <= 240)
+        .sort((a, b) => b.ts - a.ts);
+      if (pts.length) {
+        summary.hrvMs = Math.round(pts[0].v);
+        summary.hrvDaysCount = pts.length;
+        const med = WearableManager._computeMedian(pts.map((x) => x.v));
+        if (med) summary.baselineHrv28d = Math.round(med);
+      }
     }
 
-    if (rhrRes.status === 'rejected' && hrvRes.status === 'rejected' && stepsRes.status === 'rejected') {
-      throw rhrRes.reason || new Error('Failed to reach Google Health API');
+    // 3. Sleep duration, efficiency & Deep/REM/Light stages
+    if (sleepRes.status === 'fulfilled' && Array.isArray(sleepRes.value?.dataPoints)) {
+      summary.sleep = WearableManager._parseSleepSummary(sleepRes.value.dataPoints, now);
+    }
+
+    // 4. Recent 72h Exercises & Climbing Load
+    if (exRes.status === 'fulfilled' && Array.isArray(exRes.value?.dataPoints)) {
+      const parsedEx = WearableManager._parseRecentExercises(
+        exRes.value.dataPoints,
+        options.localHistory || [],
+        options.uploadedSessionIds || {},
+        now
+      );
+      Object.assign(summary, parsedEx);
+    }
+
+    // 5. Active Zone Minutes (Today & 7-Day Rollup)
+    const sumAzmRollup = (rollPayload) => {
+      const list = rollPayload?.rollupDataPoints || rollPayload?.dataPoints || [];
+      if (!Array.isArray(list) || !list.length) return null;
+      let total = 0;
+      for (const r of list) {
+        const azm = r.activeZoneMinutes || r.value?.activeZoneMinutes || {};
+        total +=
+          (Number(azm.sumInFatBurnHeartZone) || 0) +
+          (Number(azm.sumInCardioHeartZone) || 0) +
+          (Number(azm.sumInPeakHeartZone) || 0) +
+          (Number(azm.activeZoneMinutes) || 0);
+      }
+      return Math.round(total);
+    };
+    if (azmTodayRes.status === 'fulfilled') {
+      summary.todayAzm = sumAzmRollup(azmTodayRes.value);
+    }
+    if (azmWeekRes.status === 'fulfilled') {
+      summary.weeklyAzm = sumAzmRollup(azmWeekRes.value);
+    }
+
+    // 6. VO2 Max
+    if (vo2Res.status === 'fulfilled' && Array.isArray(vo2Res.value?.dataPoints)) {
+      const pts = [...vo2Res.value.dataPoints]
+        .map((dp) => ({
+          ts: WearableManager._parsePointTimestampMs(dp),
+          v: Number(
+            dp.dailyVo2Max?.vo2Max ??
+              dp.dailyVo2Max?.cardioFitnessScore ??
+              dp.vo2Max?.vo2Max ??
+              dp.value?.vo2Max ??
+              0
+          ),
+        }))
+        .filter((x) => x.v >= 15 && x.v <= 95)
+        .sort((a, b) => b.ts - a.ts);
+      if (pts[0]) summary.vo2Max = Math.round(pts[0].v * 10) / 10;
+    }
+
+    // 7. Steps (Today rollUp or raw list fallback)
+    if (stepsRollRes.status === 'fulfilled') {
+      const rollList = stepsRollRes.value?.rollupDataPoints;
+      if (Array.isArray(rollList) && rollList.length) {
+        const cnt = rollList.reduce(
+          (acc, r) => acc + (Number(r.steps?.countSum ?? r.steps?.count) || 0),
+          0
+        );
+        summary.recentSteps = Math.round(cnt);
+      } else if (Array.isArray(stepsRollRes.value?.dataPoints)) {
+        const cnt = stepsRollRes.value.dataPoints.reduce(
+          (acc, dp) => acc + (Number(dp.steps?.count) || 0),
+          0
+        );
+        if (cnt > 0) summary.recentSteps = Math.round(cnt);
+      }
     }
 
     return summary;
+  }
+
+  /**
+   * Apply synced Google Health summary onto `state.athlete` (today + 28d rolling baselines + sleep + climbing).
+   */
+  static applySummaryToAthlete(athlete, summary) {
+    if (!athlete || !summary) return;
+    if (summary.restingHr) athlete.todayRhr = summary.restingHr;
+    if (summary.hrvMs) athlete.todayHrv = summary.hrvMs;
+    if (summary.baselineRhr28d && summary.rhrDaysCount >= 4) {
+      athlete.baselineRhr = summary.baselineRhr28d;
+    }
+    if (summary.baselineHrv28d && summary.hrvDaysCount >= 4) {
+      athlete.baselineHrv = summary.baselineHrv28d;
+    }
+    if (summary.sleep?.lastNightHours) {
+      athlete.sleepHours = summary.sleep.lastNightHours;
+      athlete.sleepEfficiency = summary.sleep.efficiencyPct || null;
+    }
+    if (summary.vo2Max) athlete.vo2Max = summary.vo2Max;
+    if (summary.todayAzm !== null && summary.todayAzm !== undefined) {
+      athlete.todayAzm = summary.todayAzm;
+    }
+    if (summary.weeklyAzm !== null && summary.weeklyAzm !== undefined) {
+      athlete.weeklyAzm = summary.weeklyAzm;
+    }
+    if (summary.lastClimbingAt) {
+      athlete.recentClimbingAt = summary.lastClimbingAt;
+    }
+  }
+
+  /**
+   * Push a completed Weights workout session back into Google Health API v4
+   * (`POST https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints`).
+   */
+  static async pushWorkoutToGoogleHealth(accessToken, historyEntry, options = {}) {
+    if (!accessToken) throw new Error('Missing Google Health access token');
+    if (!historyEntry) throw new Error('Missing workout entry');
+
+    const endMs = Number(historyEntry.date) || Date.now();
+    const durationSec = Math.max(300, Math.round((Number(historyEntry.durationMin) || 35) * 60));
+    const startMs = Math.max(endMs - durationSec * 1000, Number(options.startedAt) || endMs - durationSec * 1000);
+
+    const startDate = new Date(startMs);
+    const endDate = new Date(Math.max(startMs + 60_000, endMs));
+    const isRecovery = /recovery|cardio\s*&\s*core/i.test(String(historyEntry.splitName || ''));
+    const exerciseType = isRecovery ? 'AEROBIC_WORKOUT' : 'STRENGTH_TRAINING';
+
+    const estKcal =
+      Number(historyEntry.estKcal) > 0
+        ? Math.round(Number(historyEntry.estKcal))
+        : Math.round((durationSec / 60) * (isRecovery ? 5.6 : 6.2));
+
+    const metricsSummary = {
+      caloriesKcal: estKcal,
+    };
+    if (Number(historyEntry.avgBpm) > 40) {
+      metricsSummary.averageHeartRateBeatsPerMinute = Math.round(Number(historyEntry.avgBpm));
+    }
+
+    const exercisePayload = {
+      interval: {
+        startTime: startDate.toISOString(),
+        startUtcOffset: WearableManager._formatUtcOffsetDuration(startDate),
+        endTime: endDate.toISOString(),
+        endUtcOffset: WearableManager._formatUtcOffsetDuration(endDate),
+      },
+      exerciseType,
+      displayName: `Weights · ${historyEntry.splitName || 'Strength'}`,
+      activeDuration: `${Math.round((endDate.getTime() - startDate.getTime()) / 1000)}s`,
+      metricsSummary,
+    };
+
+    const url = `${GOOGLE_HEALTH_BASE}/users/me/dataTypes/exercise/dataPoints`;
+    const sendPost = async (bodyObj) =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(bodyObj),
+      });
+
+    // Try with explicit ACTIVELY_MEASURED dataSource first; retry minimal `{ exercise }` if self-source rejects dataSource fields
+    let res = await sendPost({
+      dataSource: { recordingMethod: 'ACTIVELY_MEASURED' },
+      exercise: exercisePayload,
+    });
+    if (res.status === 400) {
+      res = await sendPost({ exercise: exercisePayload });
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `Google Health write HTTP ${res.status}`;
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+
+    return {
+      name: data.name || `written_${historyEntry.id}`,
+      exerciseType,
+      caloriesKcal: estKcal,
+      syncedAt: Date.now(),
+    };
   }
 
   emit() {

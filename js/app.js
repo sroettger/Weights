@@ -29,7 +29,7 @@ import {
 } from './planner.js';
 import { feedback } from './audio.js';
 import { RestTimer } from './timer.js';
-import { WearableManager } from './wearable.js';
+import { WearableManager, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
 import {
   renderCoachStage,
   renderLiveHrStrip,
@@ -241,6 +241,104 @@ function rebuildBriefingSession(overrides = {}) {
   });
   saveState(state);
   renderAll();
+}
+
+async function copyTextToClipboard(text, label) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    showToast(`Copied ${label}`);
+  } catch {
+    showToast(`Could not copy ${label}`);
+  }
+}
+
+async function syncGoogleHealthNow({ silent = false } = {}) {
+  try {
+    const token = await WearableManager.ensureValidGoogleHealthToken(state.wearable);
+    if (!token) {
+      if (!silent) showToast('Session expired — tap Reconnect below');
+      return null;
+    }
+    const summary = await WearableManager.fetchGoogleHealthSummary(token, {
+      localHistory: state.history,
+      uploadedSessionIds: state.wearable.uploadedSessionIds || {},
+    });
+    state.wearable.googleHealthSummary = summary;
+    WearableManager.applySummaryToAthlete(state.athlete, summary);
+    if (state.athlete.baselineRhr) state.wearable.restingHr = state.athlete.baselineRhr;
+
+    if (!state.activeSession || state.activeSession.phase === 'briefing') {
+      state.activeSession = createDynamicSession(state, {
+        liveWearable: wearable.getSnapshot(),
+      });
+    }
+    saveState(state);
+    renderAll();
+
+    if (!silent) {
+      const bits = [];
+      if (summary.sleep?.lastNightHours) bits.push(`Sleep ${summary.sleep.lastNightHours}h`);
+      if (summary.restingHr) bits.push(`RHR ${summary.restingHr}`);
+      if (summary.hrvMs) bits.push(`HRV ${summary.hrvMs}ms`);
+      showToast(bits.length ? `Google Health · ${bits.join(' · ')}` : 'Google Health synced');
+    }
+    return summary;
+  } catch (err) {
+    if (err?.status === 401) {
+      if (state.wearable.googleHealthAuth) {
+        state.wearable.googleHealthAuth.accessToken = '';
+        state.wearable.googleHealthAuth.expiresAt = 0;
+        saveState(state);
+      }
+    }
+    if (!silent) {
+      showToast(err?.message ? `Sync failed: ${err.message}` : 'Google Health sync failed');
+    }
+    return null;
+  }
+}
+
+async function pushSessionToGoogleHealth(historyEntry, { silent = false } = {}) {
+  if (!historyEntry) return false;
+  if (!state.wearable.uploadedSessionIds) state.wearable.uploadedSessionIds = {};
+  if (state.wearable.uploadedSessionIds[historyEntry.id]) {
+    if (!silent) showToast('Already logged in Google Health');
+    return true;
+  }
+
+  try {
+    const token = await WearableManager.ensureValidGoogleHealthToken(state.wearable);
+    if (!token) {
+      if (!silent) showToast('Reconnect Google Health to push workouts');
+      return false;
+    }
+    const res = await WearableManager.pushWorkoutToGoogleHealth(token, historyEntry, {
+      startedAt: historyEntry.startedAt,
+    });
+    state.wearable.uploadedSessionIds[historyEntry.id] = res.name || true;
+    saveState(state);
+    if (activeModal) refreshOpenModal();
+    if (!silent) showToast('Workout logged to Google Health');
+    return true;
+  } catch (err) {
+    if (!silent) {
+      const hint =
+        err?.status === 403
+          ? 'Enable activity_and_fitness.writeonly scope & Reconnect'
+          : err?.message || 'Could not write workout to Google Health';
+      showToast(hint);
+    }
+    return false;
+  }
 }
 
 // ============================================================================
@@ -569,10 +667,18 @@ document.addEventListener('click', (event) => {
       restTimer.stop();
       feedback.setWakeLock(false);
       finalizeSessionToPlan(state, sess, wearable.getSnapshot());
+      const justSaved = state.history[0] || null;
       state.activeSession = createDynamicSession(state, { liveWearable: wearable.getSnapshot() });
       saveState(state);
       renderAll();
       showToast('Workout saved · Next session ready');
+      if (
+        justSaved &&
+        state.wearable?.googleHealthAutoWrite !== false &&
+        (state.wearable?.googleHealthAuth?.accessToken || state.wearable?.googleHealthAuth?.refreshToken)
+      ) {
+        void pushSessionToGoogleHealth(justSaved, { silent: false });
+      }
       break;
     }
 
@@ -787,6 +893,48 @@ document.addEventListener('click', (event) => {
       break;
     }
 
+    // Google Health API v4 actions
+    case 'gh-sync-now': {
+      showToast('Syncing Google Health…');
+      void syncGoogleHealthNow({ silent: false });
+      break;
+    }
+    case 'gh-toggle-autowrite': {
+      state.wearable.googleHealthAutoWrite = state.wearable.googleHealthAutoWrite === false;
+      saveState(state);
+      refreshOpenModal();
+      showToast(
+        state.wearable.googleHealthAutoWrite
+          ? 'Auto-push workouts to Google Health: On'
+          : 'Auto-push workouts: Off'
+      );
+      break;
+    }
+    case 'gh-push-session': {
+      const sid = btn.dataset.sessionId;
+      const entry = state.history.find((h) => h.id === sid);
+      if (entry) {
+        void pushSessionToGoogleHealth(entry, { silent: false });
+      }
+      break;
+    }
+    case 'gh-copy-redirect': {
+      const uri = window.location.origin + window.location.pathname;
+      void copyTextToClipboard(uri, 'Redirect URI');
+      break;
+    }
+    case 'gh-copy-scopes': {
+      void copyTextToClipboard(GOOGLE_HEALTH_SCOPE_LIST.join('\n'), '4 Google Health scopes');
+      break;
+    }
+    case 'gh-disconnect': {
+      state.wearable.googleHealthAuth = null;
+      saveState(state);
+      refreshOpenModal();
+      showToast('Google Health disconnected');
+      break;
+    }
+
     default:
       break;
   }
@@ -864,17 +1012,51 @@ modalBodyEl.addEventListener('submit', (event) => {
   }
 
   if (event.target.id === 'google-health-form') {
-    const clientId = String(fd.get('clientId') || '').trim();
+    let clientId = String(fd.get('clientId') || '').trim();
+    let clientSecret = String(fd.get('clientSecret') || '').trim();
+
+    const parsedJson = WearableManager.parseOAuthClientJson(clientId);
+    if (parsedJson) {
+      clientId = parsedJson.clientId;
+      if (parsedJson.clientSecret) clientSecret = parsedJson.clientSecret;
+    }
+
     state.wearable.googleHealthClientId = clientId;
+    state.wearable.googleHealthClientSecret = clientSecret;
     saveState(state);
+
     if (!clientId) {
-      showToast('Enter OAuth Client ID');
+      showToast('Enter OAuth Client ID or paste Google JSON');
       return;
     }
-    window.location.href = WearableManager.buildGoogleHealthAuthUrl(
+
+    const redirectUri = window.location.origin + window.location.pathname;
+    WearableManager.startGoogleHealthOAuth({
       clientId,
-      window.location.origin + window.location.pathname
-    );
+      clientSecret,
+      redirectUri,
+    })
+      .then((authUrl) => {
+        window.location.href = authUrl;
+      })
+      .catch((err) => {
+        showToast(err?.message || 'Could not start Google OAuth');
+      });
+  }
+});
+
+modalBodyEl.addEventListener('input', (event) => {
+  if (event.target.id === 'gh-client-id') {
+    const parsed = WearableManager.parseOAuthClientJson(event.target.value);
+    if (parsed) {
+      event.target.value = parsed.clientId;
+      const secEl = modalBodyEl.querySelector('#gh-client-secret');
+      if (secEl && parsed.clientSecret) secEl.value = parsed.clientSecret;
+      state.wearable.googleHealthClientId = parsed.clientId;
+      if (parsed.clientSecret) state.wearable.googleHealthClientSecret = parsed.clientSecret;
+      saveState(state);
+      showToast('Extracted Client ID & Secret from JSON');
+    }
   }
 });
 
@@ -985,18 +1167,30 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && activeModal) closeModal();
 });
 
-const oauthRes = WearableManager.extractAccessTokenFromHash();
-if (oauthRes?.accessToken) {
-  WearableManager.fetchGoogleHealthSummary(oauthRes.accessToken)
-    .then((summary) => {
-      state.wearable.googleHealthSummary = summary;
-      if (summary.restingHr) state.athlete.todayRhr = summary.restingHr;
-      if (summary.hrvMs) state.athlete.todayHrv = summary.hrvMs;
-      rebuildBriefingSession({ useRecommended: true });
-      showToast('Google Health synced');
-    })
-    .catch(() => showToast('Google Health sync failed'));
-}
+WearableManager.consumeOAuthRedirect(
+  state.wearable,
+  window.location.origin + window.location.pathname
+)
+  .then((auth) => {
+    if (auth?.accessToken) {
+      state.wearable.googleHealthAuth = auth;
+      saveState(state);
+      void syncGoogleHealthNow({ silent: false });
+      return;
+    }
+    // Auto-sync silently on launch if PKCE refresh token (or valid token) is stored and last sync > 30 min ago
+    const hasCreds =
+      state.wearable?.googleHealthAuth?.refreshToken ||
+      (state.wearable?.googleHealthAuth?.accessToken &&
+        Number(state.wearable.googleHealthAuth.expiresAt) > Date.now() + 60_000);
+    const lastSynced = Number(state.wearable?.googleHealthSummary?.syncedAt) || 0;
+    if (hasCreds && Date.now() - lastSynced > 30 * 60_000) {
+      void syncGoogleHealthNow({ silent: true });
+    }
+  })
+  .catch((err) => {
+    showToast(err?.message || 'Google Health OAuth failed');
+  });
 
 // Boot
 applyTheme();

@@ -90,11 +90,17 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
     };
   }
 
-  // If fingers are flagged (e.g. climbed yesterday), prefer Finger-Safe Session B
+  // If fingers are flagged OR Google Health synced a climbing session in the last 36h, prefer Finger-Safe Session B
   if (athlete.jointFlags?.fingers && now - athlete.jointFlags.fingers < 36 * 3600000) {
     return {
       splitId: 'finger_safe_lower',
       reason: 'Finger-safe session (grip resting)',
+    };
+  }
+  if (athlete.recentClimbingAt && now >= athlete.recentClimbingAt && now - athlete.recentClimbingAt < 36 * 3600000) {
+    return {
+      splitId: 'finger_safe_lower',
+      reason: 'Climbed recently (Google Health) · Finger-safe session',
     };
   }
 
@@ -1137,6 +1143,7 @@ export function finalizeSessionToPlan(state, session, wearableSnap = null) {
 
   state.history.unshift({
     id: session.id,
+    startedAt: session.startedAt || now - durationSec * 1000,
     date: now,
     splitName: session.splitName,
     mesoWeek: session.mesoWeek,

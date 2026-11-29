@@ -382,9 +382,34 @@ export function evaluateReadiness(athlete, liveWearable = null, now = Date.now()
     }
   }
 
+  const sleepH = Number(athlete.sleepHours);
+  if (Number.isFinite(sleepH) && sleepH > 0) {
+    if (sleepH < 5.5) {
+      score -= 16;
+      reasons.push(`Sleep ${sleepH}h`);
+    } else if (sleepH < 6.5) {
+      score -= 8;
+      reasons.push(`Sleep ${sleepH}h`);
+    } else if (sleepH >= 7.5) {
+      score += 4;
+      reasons.push(`Sleep ${sleepH}h`);
+    } else {
+      reasons.push(`Sleep ${sleepH}h`);
+    }
+  }
+
   const lastAt = athlete.lastWorkoutAt || null;
   const hoursSince = lastAt ? Math.max(0, (now - lastAt) / 3600000) : 72;
   if (hoursSince < 18) score -= 18;
+
+  const climbAt = Number(athlete.recentClimbingAt) || 0;
+  if (climbAt > 0 && now >= climbAt) {
+    const climbHours = (now - climbAt) / 3600000;
+    if (climbHours < 18) {
+      score -= 8;
+      reasons.push('Climbed <18h');
+    }
+  }
 
   score = Math.max(30, Math.min(99, Math.round(score)));
 
