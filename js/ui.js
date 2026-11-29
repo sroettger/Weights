@@ -102,22 +102,64 @@ export function renderLiveHrStrip(wearableSnap, hrBand = null) {
   `;
 }
 
-export function renderCoachStage(state, session, timerSnap, wearableSnap, briefingView = 'plan') {
+export function renderDeckSegments(session) {
+  if (!session?.steps?.length) return '';
+  const isBriefing = session.phase === 'briefing';
+  const isSummary = session.phase === 'summary';
+  const hasProgress = Boolean(session.startedAt);
+
+  return session.steps
+    .map((st, idx) => {
+      const m = getMachineById(st.stationId);
+      let cls = 'deck-seg';
+      if (isSummary || st.done) cls += ' is-done';
+      else if ((!isBriefing || hasProgress) && idx === session.currentStepIndex) cls += ' is-active';
+      return `<button type="button" class="${cls}" data-action="jump-step" data-index="${idx}" aria-label="Step ${idx + 1}: ${esc(
+        m?.shortName || ''
+      )}" title="${idx + 1}. ${esc(m?.name || '')}"></button>`;
+    })
+    .join('');
+}
+
+export function renderHeaderLeft(state, session, wearableSnap) {
+  const inWorkout = session && (session.phase === 'active' || session.phase === 'resting');
+  if (inWorkout) {
+    return `<button type="button" class="deck-back-btn" data-action="return-to-briefing">‹ Overview</button>`;
+  }
+  const ghAuth = state.wearable?.googleHealthAuth;
+  const isGhSynced = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
+  const isBleLive = wearableSnap?.status === 'connected' || wearableSnap?.status === 'simulating';
+  return `
+    <span class="deck-brand">
+      <span class="deck-sync-dot ${isGhSynced || isBleLive ? 'is-synced' : ''}"></span>
+      <span class="brand-name-text">Weights</span>
+    </span>
+  `;
+}
+
+export function renderHeaderHrPill(wearableSnap) {
+  const isLive = wearableSnap?.status === 'connected' || wearableSnap?.status === 'simulating';
+  if (!isLive) return '';
+  return `
+    <button type="button" class="deck-hr-pill" data-action="open-wearable-modal" aria-label="Heart Rate Sensor">
+      ♥ ${wearableSnap.bpm ?? '--'} bpm
+    </button>
+  `;
+}
+
+export function renderCoachStage(state, session, timerSnap, wearableSnap) {
   if (!session) return '';
 
   if (session.phase === 'briefing') {
-    return renderBriefingStage(state, session, wearableSnap, briefingView);
+    return renderBriefingStage(state, session, wearableSnap);
   }
   if (session.phase === 'summary') {
     return renderSummaryStage(state, session, wearableSnap);
   }
-  if (session.phase === 'resting' && timerSnap.running) {
-    return renderRestStage(state, session, timerSnap, wearableSnap);
-  }
-  return renderActiveStepStage(state, session, timerSnap, wearableSnap);
+  return renderActiveDeckStage(state, session, timerSnap, wearableSnap);
 }
 
-const PREWORKOUT_FEEDBACK_CHIPS = [
+export const PREWORKOUT_FEEDBACK_CHIPS = [
   { label: 'Climbed yesterday', text: 'climbed yesterday fingers tired' },
   { label: 'Tired today', text: 'low energy today' },
   { label: 'Feel strong', text: 'feeling strong push hard' },
@@ -126,512 +168,415 @@ const PREWORKOUT_FEEDBACK_CHIPS = [
   { label: 'No legs', text: 'no legs today' },
 ];
 
-function renderBriefingStage(state, session, wearableSnap, briefingView = 'plan') {
+function renderBriefingStage(state, session) {
   const athlete = state.athlete;
   const unit = state.settings.unit;
   const meso = getMesocyclePhase(session.mesoWeek || athlete.mesocycle?.week || 1, athlete.goal);
-  const routeIds = session.steps.map((s) => s.stationId);
   const rd = session.readiness;
-  const rdClass = rd.tier === 'prime' || rd.tier === 'ready' ? 'is-prime' : 'is-warn';
+  const isWarn = rd.tier !== 'prime' && rd.tier !== 'ready';
+  const ghAuth = state.wearable?.googleHealthAuth;
+  const isGhSynced = Boolean(ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now()));
 
-  const phaseLine =
+  const statusText = isGhSynced ? `Google Health Synced · ${rd.label}` : `${rd.label} · ${rd.summary}`;
+  const phaseLabel =
     athlete.goal === 'max_strength'
-      ? `Block ${meso.block} · ${meso.blockName} (Week ${meso.week} of 8)`
-      : `${GOAL_PROFILES[athlete.goal]?.short || 'Plan'} · ${meso.name} (Week ${meso.week} of ${meso.totalWeeks || 5})`;
+      ? `${meso.name} (W${meso.week}/8)`
+      : `${GOAL_PROFILES[athlete.goal]?.short || 'Plan'} · ${meso.name}`;
 
-  const splitBtns = Object.values(SPLIT_TEMPLATES)
-    .map(
-      (sp) => `
-      <button type="button" class="seg-btn ${session.splitId === sp.id ? 'is-active' : ''}" data-action="select-split" data-split="${sp.id}">
-        ${esc(sp.short)}
-      </button>`
-    )
+  const subParts = [];
+  if (session.feedbackNote) {
+    subParts.push(`Adjusted: ${session.feedbackNote}`);
+  } else {
+    if (isGhSynced && rd.summary) subParts.push(rd.summary);
+    subParts.push(session.splitReason || phaseLabel);
+    if (isGhSynced) subParts.push(phaseLabel);
+  }
+  if (state.partner?.enabled) subParts.push(`👥 + ${state.partner.name}`);
+
+  const hasStartedProgress =
+    Boolean(session.startedAt) &&
+    session.steps.some((st) => st.done || (Array.isArray(st.sets) && st.sets.some((s) => s.done)));
+
+  const rowsHtml = session.steps
+    .map((st, idx) => {
+      const m = getEffectiveMachineSpec(getMachineById(st.stationId), state.floorOverrides);
+      let rxRight = '';
+      if (st.done) {
+        rxRight = '✓ Done';
+      } else if (st.type === 'warmup') {
+        rxRight = `${Math.round(st.durationSec / 60)}m warm-up`;
+      } else if (st.type === 'cardio') {
+        const isVo2 = String(st.protocol || '').startsWith('vo2');
+        rxRight = `${Math.round(st.durationSec / 60)}m ${isVo2 ? 'VO₂' : 'Zone 2'}`;
+      } else {
+        const work = st.sets.filter((s) => s.kind === 'work');
+        const fw = work[0] || {};
+        const repStr = formatRepRange(fw.repMin, fw.repMax, fw.targetReps);
+        const loadTxt =
+          m?.loadType === 'bodyweight' ? 'BW' : formatLoad(m, fw.weightKg || 0, unit).primary;
+        rxRight = `${work.length} × ${repStr} · ${loadTxt}`;
+      }
+
+      return `
+        <button type="button" class="deck-set-row ${st.done ? 'is-done' : ''}" data-action="open-form-modal-for" data-machine-id="${esc(
+          st.stationId
+        )}" data-step-index="${idx}">
+          <span class="deck-set-left">
+            <span class="deck-set-title">${idx + 1}. ${esc(compactStationName(m))}</span>
+          </span>
+          <span class="deck-set-right ${st.done ? 'is-done' : ''}">${esc(rxRight)}</span>
+        </button>
+      `;
+    })
     .join('');
-
-  const durBtns = [30, 45, 60]
-    .map(
-      (m) => `
-      <button type="button" class="seg-btn ${session.durationTargetMin === m ? 'is-active' : ''}" data-action="select-duration" data-min="${m}">
-        ${m}m
-      </button>`
-    )
-    .join('');
-
-  const summaryContentHtml =
-    briefingView === 'map'
-      ? `
-      <div data-action="open-floor-modal" style="cursor:pointer;">
-        ${renderFloorPlanSvg({
-          activeId: routeIds[0],
-          routeIds,
-          floorOverrides: state.floorOverrides,
-          compact: false,
-        })}
-      </div>
-    `
-      : `
-      <div class="briefing-step-list">
-        ${session.steps
-          .map((st, idx) => {
-            const m = getEffectiveMachineSpec(getMachineById(st.stationId), state.floorOverrides);
-            let rxLine = '';
-            if (st.type === 'warmup') {
-              rxLine = `${Math.round(st.durationSec / 60)} min warm-up · ${st.hrBand.min}–${st.hrBand.max} bpm`;
-            } else if (st.type === 'cardio') {
-              const isVo2 = String(st.protocol || '').startsWith('vo2');
-              rxLine = `${Math.round(st.durationSec / 60)} min ${isVo2 ? 'VO₂ intervals' : 'Zone 2 cardio'} · ${st.hrBand.min}–${st.hrBand.max} bpm`;
-            } else {
-              const work = st.sets.filter((s) => s.kind === 'work');
-              const firstW = work[0] || {};
-              const repStr = formatRepRange(firstW.repMin, firstW.repMax, firstW.targetReps);
-              const loadTxt = formatLoad(m, firstW.weightKg || 0, unit).primary;
-              rxLine = `${work.length} ${work.length === 1 ? 'set' : 'sets'} × ${repStr} reps @ ${loadTxt}`;
-            }
-            if (st.partner) {
-              rxLine += ` · 👥 ${st.partner.stationName}`;
-            }
-
-            return `
-              <div class="briefing-step-row">
-                <button type="button" class="briefing-step-main" data-action="open-form-modal-for" data-machine-id="${esc(st.stationId)}" title="Preview ${esc(m?.name)}">
-                  <span class="briefing-num">${idx + 1}</span>
-                  <span style="min-width:0;">
-                    <span class="briefing-step-title">${esc(m?.name || '')}</span>
-                    <span class="briefing-step-sub">${esc(m?.gymLabel || '')} · ${esc(m?.muscleTag || '')}</span>
-                    <span class="briefing-step-rx">${esc(rxLine)}</span>
-                  </span>
-                </button>
-                <div class="briefing-step-actions">
-                  <button type="button" class="mini-act-btn" data-action="briefing-swap-step" data-index="${idx}" aria-label="Swap exercise" title="Swap exercise">↻</button>
-                  ${
-                    session.steps.length > 2
-                      ? `<button type="button" class="mini-act-btn" data-action="briefing-remove-step" data-index="${idx}" aria-label="Remove exercise" title="Remove">×</button>`
-                      : ''
-                  }
-                </div>
-              </div>
-            `;
-          })
-          .join('')}
-      </div>
-    `;
-
-  const quickFeedbackHtml = PREWORKOUT_FEEDBACK_CHIPS.map(
-    (c) => `<button type="button" class="seg-btn" data-action="apply-briefing-chip" data-feedback="${esc(c.text)}">${esc(c.label)}</button>`
-  ).join('');
 
   return `
-    <section class="stage">
-      <div class="stage-top">
-        <span class="step-crumb">${esc(phaseLine)}</span>
-        <button type="button" class="chip ${rdClass}" data-action="open-goal-modal">${esc(rd.label)} · ${esc(rd.summary)}</button>
-      </div>
+    <section class="deck-stage">
+      <div class="deck-card">
+        <div class="deck-status-row">
+          <span class="deck-status-pill ${isWarn ? 'is-warn' : ''}">● ${esc(statusText)}</span>
+          <span class="mono" style="color:var(--text-secondary);">~${session.estimatedMin} min</span>
+        </div>
 
-      <div class="stage-body" style="gap:10px;">
         <div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <h2 class="station-title" style="font-size:clamp(1.32rem,5.2vw,1.75rem);">${esc(session.splitName)}</h2>
-            <button type="button" class="seg-btn ${state.partner.enabled ? 'is-active' : ''}" data-action="toggle-partner-quick">
-              ${state.partner.enabled ? `👥 + ${esc(state.partner.name)}` : '+ Partner'}
-            </button>
-          </div>
-          <p class="station-setup">${esc(
-            session.feedbackNote
-              ? `Adjusted: ${session.feedbackNote}`
-              : session.isDeload
-              ? `${session.splitReason} · Deload week: smooth speed, stop at target reps`
-              : `${session.splitReason} · Push ~1–2 reps shy of failure`
-          )}</p>
+          <h2 class="deck-station-title">${esc(session.splitName)}</h2>
+          <div class="deck-station-sub">${esc(subParts.join(' · '))}</div>
         </div>
 
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <div class="seg-row" aria-label="Session focus">${splitBtns}</div>
-          <div class="seg-row" style="flex-shrink:0;">${durBtns}</div>
+        <div class="deck-sets-list">
+          ${rowsHtml}
         </div>
-
-        <div class="briefing-plan-card">
-          <div class="briefing-card-head">
-            <span class="sheet-label">Today's Plan · ~${session.estimatedMin} min</span>
-            <div class="seg-row">
-              <button type="button" class="seg-btn ${briefingView === 'plan' ? 'is-active' : ''}" style="padding:4px 9px;font-size:0.71rem;" data-action="set-briefing-view" data-view="plan">Exercises (${session.steps.length})</button>
-              <button type="button" class="seg-btn ${briefingView === 'map' ? 'is-active' : ''}" style="padding:4px 9px;font-size:0.71rem;" data-action="set-briefing-view" data-view="map">Gym Map</button>
-            </div>
-          </div>
-          ${summaryContentHtml}
-        </div>
-
-        <div class="sheet-section" style="gap:6px;">
-          <div class="seg-row" aria-label="Quick pre-workout feedback">${quickFeedbackHtml}</div>
-          <form id="briefing-feedback-form" class="feedback-bar">
-            <input id="briefing-feedback-input" name="feedback" class="field-input" style="height:38px;font-size:0.81rem;" type="text" placeholder="Want to change anything? (e.g. climbed yesterday, swap row, 30m)..." />
-            <button type="submit" class="btn btn-secondary btn-sm" style="height:38px;">Adjust</button>
-          </form>
-        </div>
-
-        <div id="live-hr-mount">${renderLiveHrStrip(wearableSnap)}</div>
       </div>
 
-      <div class="stage-bottom">
-        <button type="button" id="start-session-btn" class="btn btn-primary cta-giant" data-action="start-session">
-          Start Workout · ${session.estimatedMin} min
+      <div class="deck-arrive-actions">
+        <button type="button" class="deck-tweak-btn" data-action="open-tweak-modal">Tweak</button>
+        <button type="button" id="start-session-btn" class="btn btn-primary cta-giant" style="flex:1;" data-action="${
+          hasStartedProgress ? 'resume-session' : 'start-session'
+        }">
+          ${hasStartedProgress ? 'Resume Workout →' : 'Start Workout'}
         </button>
       </div>
     </section>
   `;
 }
 
-function renderActiveStepStage(state, session, timerSnap, wearableSnap) {
+function compactStationName(m) {
+  if (!m) return '';
+  if (m.id === 'm_abs_mat') return 'Hollow Leg Lowers';
+  if (m.id === 'm_low_row') return 'Low Cable Row';
+  if (m.name && m.name.includes(' · ')) return m.name.split(' · ')[0];
+  return m.name || m.shortName || '';
+}
+
+function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
   const step = getActiveStep(session);
   if (!step) return '';
   const machine = getEffectiveMachineSpec(getMachineById(step.stationId), state.floorOverrides);
-  const zoneInfo = getZoneInfo(machine.zone);
   const unit = state.settings.unit;
-  const stepNum = session.currentStepIndex + 1;
-  const totalSteps = session.steps.length;
+  const isResting = session.phase === 'resting' && timerSnap.running;
+  const info = step.type === 'lift' ? getCurrentSetInfo(step) : null;
+  const walkM = Math.round(Number(step.walkMeters) || 0);
+
+  const isTransitionToNewStation =
+    isResting &&
+    ((step.type === 'lift' && step.sets.every((s) => !s.done)) || step.type === 'cardio');
 
   const partnerHtml = step.partner
     ? `
       <div class="partner-strip">
-        <span>👥 ${esc(step.partner.name)}: <strong>${esc(step.partner.stationName)}</strong> · ${esc(step.partner.prescription)}</span>
-        <span class="partner-strip-meta">${step.partner.distanceM}m</span>
+        <span>👥 ${esc(step.partner.name)}: <strong>${esc(step.partner.stationName)}</strong> · ${esc(
+          step.partner.prescription
+        )}</span>
+        <span class="partner-strip-meta">${Math.round(step.partner.distanceM)}m</span>
       </div>
     `
     : '';
 
-  const locationBtnHtml = `
-    <button type="button" class="walk-pill ${step.walkMeters >= 5 ? 'is-accent' : ''}" data-action="open-floor-modal">
-      ${step.walkMeters > 0 ? `Walk ${step.walkMeters}m · Map` : `${esc(zoneInfo.name)} · Map`}
-    </button>
-  `;
+  const walkLabel = walkM > 0 ? `📍 Walk ${walkM}m · Setup & Map` : '📍 Setup & Map';
+  const defaultGuideTab =
+    walkM >= 4 && (!info || info.arrayIndex === 0) ? 'map' : 'guide';
 
-  const machineHeaderHtml = `
-    <div>
-      <h2 class="station-title">${esc(machine.name)}</h2>
-      <div class="machine-meta-row">
-        <span class="gym-sticker-tag">${esc(machine.gymLabel || machine.name)}</span>
-        <span class="muscle-tag-text">${esc(machine.muscleTag || '')}</span>
-      </div>
-    </div>
-  `;
+  // Card header subtitle + optional +/- weight steppers
+  let subHardwareLine = machine.gymLabel || '';
+  let nudgeBtnsHtml = '';
 
-  const visualCardHtml = `
-    <button type="button" class="machine-visual-card" data-action="open-form-modal" data-tab="guide">
-      <span class="machine-visual-thumb">${renderFormDiagramSvg(machine)}</span>
-      <span class="machine-visual-copy">
-        <span class="machine-setup-text">${esc(step.setup)}</span>
-        <span class="machine-cue-text">${esc(step.cue)}</span>
-        <span class="machine-guide-hint">Tap for full setup &amp; form guide ›</span>
-      </span>
-    </button>
-  `;
-
-  // Timed Guided Block (Warm-up or Cardio)
-  if (step.type === 'warmup' || step.type === 'cardio') {
-    const isRunningThis = timerSnap.running && timerSnap.mode === step.type;
-    const displaySec = isRunningThis ? timerSnap.remainingSec : step.durationSec;
-    const band = step.hrBand;
-
-    return `
-      <section class="stage">
-        <div class="stage-top">
-          <span class="step-crumb">Step ${stepNum} of ${totalSteps}</span>
-          ${locationBtnHtml}
+  if (step.type === 'lift' && info) {
+    const loadInfo = formatLoad(machine, info.set.weightKg, unit);
+    const stepLbl = getStepLabel(machine, unit);
+    if (machine.loadType !== 'bodyweight') {
+      subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${loadInfo.sub}`;
+      nudgeBtnsHtml = `
+        <div class="deck-nudge-pair">
+          <button type="button" class="deck-nudge-btn" data-action="nudge-load" data-dir="-1" aria-label="Decrease weight by ${esc(
+            stepLbl
+          )}" title="−${esc(stepLbl)}">−</button>
+          <button type="button" class="deck-nudge-btn" data-action="nudge-load" data-dir="1" aria-label="Increase weight by ${esc(
+            stepLbl
+          )}" title="+${esc(stepLbl)}">+</button>
         </div>
+      `;
+    } else {
+      subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${step.setup}`;
+    }
+  } else {
+    subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${step.setup}`;
+  }
 
-        <div class="stage-body">
-          ${machineHeaderHtml}
-          ${visualCardHtml}
+  const cueText = step.liveNote || step.cue;
+  const cueHtml = cueText
+    ? `<div class="deck-station-cue ${step.liveNote ? 'is-adapted' : ''}">${esc(cueText)}</div>`
+    : '';
 
-          <div class="hero-panel is-rest">
-            <span class="hero-value">${formatClock(displaySec)}</span>
-            <span class="hero-sub">${esc(
-              step.type === 'warmup'
-                ? `Easy warm-up · ${band.min}–${band.max} bpm`
-                : step.heroLabel ||
-                  (String(step.protocol || '').startsWith('vo2')
-                    ? `VO₂ intervals · ${band.min}–${band.max} bpm`
-                    : `Steady Zone 2 · ${band.min}–${band.max} bpm`)
-            )}</span>
-            ${
-              isRunningThis
-                ? `<div class="rest-progress-track"><div class="rest-progress-fill" style="width:${Math.round(timerSnap.progress * 100)}%;"></div></div>`
-                : ''
+  // Inline Set Checklist inside Station Card
+  let setsListHtml = '';
+  if (step.type === 'lift') {
+    let workCounter = 0;
+    setsListHtml = `
+      <div class="deck-sets-list">
+        ${step.sets
+          .map((s, idx) => {
+            const isWarm = s.kind === 'warmup';
+            if (!isWarm) workCounter += 1;
+            const rowTitle = isWarm
+              ? `Warm-up${s.warmupTotal > 1 ? ` ${s.warmupIndex}` : ''}`
+              : `Set ${workCounter}`;
+            const loadTxt =
+              machine.loadType === 'bodyweight'
+                ? 'Bodyweight'
+                : formatLoad(machine, s.weightKg, unit).primary;
+            const isCurrent = info && idx === info.arrayIndex;
+
+            let rightTxt = '';
+            let rightCls = 'deck-set-right';
+            let rowCls = 'deck-set-row';
+
+            if (s.done) {
+              rowCls += ' is-done';
+              rightCls += ' is-done';
+              rightTxt = `✓ ${s.actualReps || s.targetReps} reps`;
+            } else if (isCurrent) {
+              rowCls += ' is-active';
+              if (!isResting) rightCls += ' is-active';
+              rightTxt = isWarm
+                ? `${s.targetReps} easy reps`
+                : `${formatRepRange(s.repMin, s.repMax, s.targetReps)} reps`;
+            } else {
+              rightTxt = isWarm
+                ? `${s.targetReps} easy reps`
+                : `${formatRepRange(s.repMin, s.repMax, s.targetReps)} reps`;
             }
-          </div>
 
-          ${partnerHtml}
-          <div id="live-hr-mount">${renderLiveHrStrip(wearableSnap, band)}</div>
-        </div>
-
-        <div class="stage-bottom">
-          ${
-            isRunningThis
-              ? `
-              <div class="rest-controls-row">
-                <button type="button" class="btn btn-secondary" data-action="timer-adjust" data-delta="-60">-1m</button>
-                <button type="button" class="btn btn-success cta-giant" data-action="complete-timed-step">Done · Next</button>
-                <button type="button" class="btn btn-secondary" data-action="timer-adjust" data-delta="60">+1m</button>
+            return `
+              <div class="${rowCls}">
+                <span class="deck-set-left">
+                  <span class="deck-set-title">${esc(rowTitle)} ·</span>
+                  <span class="deck-set-load">${esc(loadTxt)}</span>
+                </span>
+                <span class="${rightCls}">${esc(rightTxt)}</span>
               </div>
-            `
-              : `
-              <button type="button" class="btn btn-primary cta-giant" data-action="start-timed-step">
-                Start ${formatClock(step.durationSec)} Timer
-              </button>
-            `
-          }
-          <div class="quiet-actions">
-            <button type="button" class="quiet-btn" data-action="machine-busy">Machine Busy</button>
-            <button type="button" class="quiet-btn" data-action="open-form-modal" data-tab="fix">Feels Wrong / Pain</button>
-            <button type="button" class="quiet-btn" data-action="complete-timed-step">Skip</button>
-          </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  } else {
+    const band = step.hrBand;
+    const blockTitle =
+      step.type === 'warmup'
+        ? 'Easy Progressive Warm-up'
+        : step.heroLabel ||
+          (String(step.protocol || '').startsWith('vo2') ? 'VO₂ Intervals' : 'Steady Zone 2');
+    setsListHtml = `
+      <div class="deck-sets-list">
+        <div class="deck-set-row is-active">
+          <span class="deck-set-title">${esc(blockTitle)}</span>
+          <span class="deck-set-right is-active">${band.min}–${band.max} bpm</span>
         </div>
-      </section>
+        ${renderLiveHrStrip(wearableSnap, band)}
+      </div>
     `;
   }
 
-  // Strength Lift Station
-  const info = getCurrentSetInfo(step);
-  if (!info) return '';
-  const curSet = info.set;
-  const load = formatLoad(machine, curSet.weightKg, unit);
-  const stepLbl = getStepLabel(machine, unit);
-  const workSets = step.sets.filter((s) => s.kind === 'work');
+  // First-exposure 1-tap calibration bar (shown once on Rest right after Set 1 of an uncalibrated weighted machine)
+  const showCalibration =
+    isResting &&
+    !isTransitionToNewStation &&
+    step.type === 'lift' &&
+    info &&
+    !info.isWarmup &&
+    info.workNumber === 2 &&
+    machine.loadType !== 'bodyweight' &&
+    machine.loadType !== 'cardio' &&
+    !state.athlete.lifts?.[step.stationId]?.calibrated &&
+    !session.isDeload;
 
-  const dotsHtml = workSets
-    .map((ws, i) => {
-      const cls = ws.done ? 'is-done' : !info.isWarmup && i + 1 === info.workNumber ? 'is-current' : '';
-      return `<span class="inline-dot ${cls}"></span>`;
-    })
-    .join('');
-
-  const setBadgeHtml = info.isWarmup
-    ? `<span class="set-badge is-warmup">Warm-up${curSet.warmupTotal > 1 ? ` ${curSet.warmupIndex}/${curSet.warmupTotal}` : ''}</span>`
-    : `<span class="set-badge">Set ${info.workNumber} of ${info.totalWorkSets} <span class="inline-dots">${dotsHtml}</span></span>`;
-
-  const repRangeStr = formatRepRange(curSet.repMin, curSet.repMax, curSet.targetReps);
-  const repChoices = buildRepChoices(curSet.repMin, curSet.repMax);
-
-  const nextSetAfterWarmup = info.isWarmup ? step.sets[info.arrayIndex + 1] : null;
-  const nextLoadAfterWarmup = nextSetAfterWarmup
-    ? formatLoad(machine, nextSetAfterWarmup.weightKg, unit).primary
-    : '';
-
-  return `
-    <section class="stage">
-      <div class="stage-top">
-        <div class="top-progress-left">
-          <span class="step-crumb">${stepNum}/${totalSteps}</span>
-          ${setBadgeHtml}
+  const calibrationHtml = showCalibration
+    ? `
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:7px;">
+        <span class="spec-tile-sub" style="font-weight:700;">First time tracking ${esc(
+          machine.shortName
+        )} — how did Set 1 feel?</span>
+        <div class="seg-row">
+          <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="easy">Too Light (+2)</button>
+          <button type="button" class="seg-btn is-active" data-action="calibrate-lift" data-calibrate="good">Spot On</button>
+          <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="hard">Too Heavy (−2)</button>
         </div>
-        ${locationBtnHtml}
-      </div>
-
-      <div class="stage-body" style="gap:10px;">
-        ${machineHeaderHtml}
-        ${visualCardHtml}
-
-        ${
-          step.liveNote
-            ? `<div class="cue-line is-adapted"><span>${esc(step.liveNote)}</span></div>`
-            : ''
-        }
-
-        <div class="rx-panel">
-          <div class="rx-load-row">
-            ${
-              machine.loadType !== 'bodyweight'
-                ? `<button type="button" class="load-step-btn" data-action="nudge-load" data-dir="-1" aria-label="Decrease weight by ${esc(stepLbl)}" title="−${esc(stepLbl)}">−</button>`
-                : `<span style="width:48px;"></span>`
-            }
-            <div class="hero-center">
-              <span class="hero-value ${load.primary.length > 8 ? 'is-combo' : ''}">${esc(load.primary)}</span>
-              <span class="hero-sub">${esc(load.sub)}</span>
-            </div>
-            ${
-              machine.loadType !== 'bodyweight'
-                ? `<button type="button" class="load-step-btn" data-action="nudge-load" data-dir="1" aria-label="Increase weight by ${esc(stepLbl)}" title="+${esc(stepLbl)}">+</button>`
-                : `<span style="width:48px;"></span>`
-            }
-          </div>
-
-          <div class="rx-divider"></div>
-
-          <div class="rx-rep-row">
-            ${
-              info.isWarmup
-                ? `
-                <span class="rx-rep-goal">Do ${curSet.targetReps} easy warm-up reps</span>
-                <span class="rx-rep-rule">Light speed — don't push hard</span>
-              `
-                : session.isDeload
-                ? `
-                <span class="rx-rep-goal">Deload target: ${esc(repRangeStr)} reps</span>
-                <span class="rx-rep-rule">Recovery week — smooth speed, stop right at ${esc(repRangeStr)} reps</span>
-              `
-                : `
-                <span class="rx-rep-goal">Aim for ${esc(repRangeStr)} reps</span>
-                <span class="rx-rep-rule">Stop ~1–2 shy of failure (when speed slows)</span>
-              `
-            }
-          </div>
-        </div>
-
-        ${partnerHtml}
-        <div id="live-hr-mount">${renderLiveHrStrip(wearableSnap)}</div>
-      </div>
-
-      <div class="stage-bottom">
-        ${
-          info.isWarmup
-            ? `
-            <button type="button" class="btn btn-primary cta-giant" data-action="log-reps" data-reps="${curSet.targetReps}">
-              Warm-up Done${nextLoadAfterWarmup ? ` · Next ${esc(nextLoadAfterWarmup)}` : ''}
-            </button>
-          `
-            : `
-            <div class="rep-tap-block">
-              <span class="rep-tap-label">Tap reps completed</span>
-              <div class="rep-tap-grid">
-                ${repChoices
-                  .map(
-                    (c) => `
-                  <button type="button" class="rep-tap-btn ${c.zone === 'target' ? 'is-target' : ''}" data-action="log-reps" data-reps="${c.reps}">
-                    ${esc(c.label)}
-                  </button>`
-                  )
-                  .join('')}
-              </div>
-            </div>
-          `
-        }
-        <div class="quiet-actions">
-          <button type="button" class="quiet-btn" data-action="machine-busy">Machine Busy</button>
-          <button type="button" class="quiet-btn" data-action="open-form-modal" data-tab="fix">Feels Wrong / Pain</button>
-          <button type="button" class="quiet-btn" data-action="skip-step">Skip</button>
-        </div>
-      </div>
-    </section>
-  `;
-}
-
-function renderRestStage(state, session, timerSnap, wearableSnap) {
-  const step = getActiveStep(session);
-  const machine = getEffectiveMachineSpec(getMachineById(step?.stationId), state.floorOverrides);
-  const unit = state.settings.unit;
-  const info = step?.type === 'lift' ? getCurrentSetInfo(step) : null;
-
-  const isTransitionToNewStation =
-    step &&
-    ((step.type === 'lift' && step.sets.every((s) => !s.done)) || step.type === 'cardio');
-
-  const timeStr = timerSnap.overtime
-    ? `+${formatClock(timerSnap.overtimeSec)}`
-    : formatClock(timerSnap.remainingSec);
-
-  const ceilingBpm = getHrBand(state.athlete, 0, 0.6).max;
-
-  const subStatus = timerSnap.hrReason
-    ? timerSnap.hrReason
-    : wearableSnap.bpm
-    ? `Recovering · Waiting for HR below ${ceilingBpm} bpm`
-    : 'Catch your breath before next set';
-
-  const nextRepRange = info
-    ? formatRepRange(info.set.repMin, info.set.repMax, info.set.targetReps)
-    : '';
-
-  const nextLine =
-    step?.type === 'lift' && info
-      ? `${machine.name} (${machine.gymLabel || ''}) · ${
-          info.isWarmup ? 'Warm-up' : `Set ${info.workNumber} of ${info.totalWorkSets}`
-        } · ${formatLoad(machine, info.set.weightKg, unit).primary} × ${nextRepRange}`
-      : `${machine?.name || 'Next Step'}`;
-
-  const transitMap =
-    isTransitionToNewStation && step?.prevStationId
-      ? `
-      <div class="floor-card" data-action="open-floor-modal" style="cursor:pointer;">
-        ${renderFloorPlanSvg({
-          activeId: step.stationId,
-          prevId: step.prevStationId,
-          partnerId: step.partner?.stationId || null,
-          floorOverrides: state.floorOverrides,
-          compact: true,
-        })}
       </div>
     `
-      : '';
+    : '';
 
-  return `
-    <section class="stage">
-      <div class="stage-top">
-        <span class="step-crumb">Rest</span>
-        ${
-          isTransitionToNewStation && step.walkMeters > 0
-            ? `<button type="button" class="walk-pill is-accent" data-action="open-floor-modal">Walk ${step.walkMeters}m · Map</button>`
-            : `<button type="button" class="walk-pill" data-action="open-floor-modal">${esc(getZoneInfo(machine?.zone).name)} · Map</button>`
-        }
-      </div>
+  // Bottom Dock: Rest Countdown vs Timed Block vs Rep Keys
+  let dockHtml = '';
+  if (isResting) {
+    const timeStr = timerSnap.overtime
+      ? `+${formatClock(timerSnap.overtimeSec)}`
+      : formatClock(timerSnap.remainingSec);
+    const hrNote = wearableSnap.bpm ? ` · ♥ ${wearableSnap.bpm}` : '';
+    const restTitle = timerSnap.hrReason
+      ? timerSnap.hrReason
+      : isTransitionToNewStation && walkM > 0
+      ? `Walk ${walkM}m to ${machine.shortName}${hrNote}`
+      : `Next: ${
+          step.type === 'cardio'
+            ? 'Cardio'
+            : info?.isWarmup
+            ? 'Warm-up'
+            : `Set ${info?.workNumber || 1}`
+        }${hrNote}`;
 
-      <div class="stage-body">
-        <div class="hero-panel is-rest">
-          <span class="hero-value">${timeStr}</span>
-          <span class="hero-sub" style="text-transform:none;letter-spacing:0;">${esc(subStatus)}</span>
-          <div class="rest-progress-track">
-            <div class="rest-progress-fill" style="width:${Math.round(timerSnap.progress * 100)}%;"></div>
+    dockHtml = `
+      <div class="deck-dock is-resting">
+        <div class="deck-rest-row">
+          <div>
+            <div class="deck-dock-label">${esc(restTitle)}</div>
+            <div class="deck-rest-clock">${timeStr}</div>
+          </div>
+          <div class="deck-rest-btns">
+            <button type="button" class="btn btn-secondary btn-sm mono" data-action="timer-adjust" data-delta="-15">-15s</button>
+            <button type="button" class="btn btn-secondary btn-sm mono" data-action="timer-adjust" data-delta="30">+30s</button>
+            <button type="button" class="btn btn-primary btn-sm" style="min-height:42px;padding:0 12px;" data-action="end-rest-now">
+              Next Set →
+            </button>
           </div>
         </div>
+        <div class="rest-progress-track" style="margin-top:2px;">
+          <div class="rest-progress-fill" style="width:${Math.round(timerSnap.progress * 100)}%;background:var(--success);"></div>
+        </div>
+      </div>
+    `;
+  } else if (step.type === 'warmup' || step.type === 'cardio') {
+    const isRunningThis = timerSnap.running && timerSnap.mode === step.type;
+    const displaySec = isRunningThis ? timerSnap.remainingSec : step.durationSec;
 
-        ${
-          step?.liveNote && !isTransitionToNewStation
-            ? `<div class="cue-line is-adapted"><span>${esc(step.liveNote)}</span></div>`
-            : ''
-        }
-
-        ${
-          !isTransitionToNewStation &&
-          step?.type === 'lift' &&
-          info &&
-          !info.isWarmup &&
-          info.workNumber === 2 &&
-          machine?.loadType !== 'bodyweight' &&
-          machine?.loadType !== 'cardio' &&
-          !state.athlete.lifts?.[step.stationId]?.calibrated &&
-          !session.isDeload
-            ? `
-          <div class="list-card" style="flex-direction:column;align-items:stretch;gap:7px;">
-            <span class="spec-tile-sub" style="font-weight:700;">First time tracking ${esc(machine.shortName)} — how did Set 1 feel?</span>
-            <div class="seg-row">
-              <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="easy">Too Light (+2)</button>
-              <button type="button" class="seg-btn is-active" data-action="calibrate-lift" data-calibrate="good">Spot On</button>
-              <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="hard">Too Heavy (−2)</button>
+    if (isRunningThis) {
+      dockHtml = `
+        <div class="deck-dock is-resting">
+          <div class="deck-rest-row">
+            <div>
+              <div class="deck-dock-label">${step.type === 'warmup' ? 'Warm-up running' : 'Cardio running'}</div>
+              <div class="deck-rest-clock">${formatClock(displaySec)}</div>
+            </div>
+            <div class="deck-rest-btns">
+              <button type="button" class="btn btn-secondary btn-sm mono" data-action="timer-adjust" data-delta="-60">-1m</button>
+              <button type="button" class="btn btn-secondary btn-sm mono" data-action="timer-adjust" data-delta="60">+1m</button>
+              <button type="button" class="btn btn-primary btn-sm" style="min-height:42px;padding:0 12px;" data-action="complete-timed-step">
+                Done →
+              </button>
             </div>
           </div>
-        `
-            : ''
-        }
+          <div class="rest-progress-track" style="margin-top:2px;">
+            <div class="rest-progress-fill" style="width:${Math.round(timerSnap.progress * 100)}%;background:var(--success);"></div>
+          </div>
+        </div>
+      `;
+    } else {
+      dockHtml = `
+        <div class="deck-dock">
+          <div class="deck-dock-label">
+            <span>${step.type === 'warmup' ? 'Ready for warm-up' : 'Ready for cardio'}</span>
+            <button type="button" class="deck-foot-link" data-action="complete-timed-step">Skip ›</button>
+          </div>
+          <button type="button" class="btn btn-primary cta-giant" data-action="start-timed-step">
+            Start ${formatClock(step.durationSec)} Timer
+          </button>
+        </div>
+      `;
+    }
+  } else if (info) {
+    const curSet = info.set;
+    if (info.isWarmup) {
+      const nextSetAfterWarmup = step.sets[info.arrayIndex + 1] || null;
+      const nextLoadAfterWarmup = nextSetAfterWarmup
+        ? formatLoad(machine, nextSetAfterWarmup.weightKg, unit).primary
+        : '';
+      dockHtml = `
+        <div class="deck-dock">
+          <div class="deck-dock-label">
+            <span>Warm-up · ${curSet.targetReps} easy reps</span>
+            <span>Light speed</span>
+          </div>
+          <button type="button" class="btn btn-primary cta-giant" data-action="log-reps" data-reps="${curSet.targetReps}">
+            Warm-up Done${nextLoadAfterWarmup ? ` · Next ${esc(nextLoadAfterWarmup)}` : ''}
+          </button>
+        </div>
+      `;
+    } else {
+      const repChoices = buildRepChoices(curSet.repMin, curSet.repMax);
+      dockHtml = `
+        <div class="deck-dock">
+          <div class="deck-dock-label">
+            <span>Tap reps completed for Set ${info.workNumber}</span>
+            <span>${session.isDeload ? 'Deload · smooth speed' : 'Stop ~1–2 shy of failure'}</span>
+          </div>
+          <div class="deck-rep-grid">
+            ${repChoices
+              .map((c) => {
+                const isMid = c.reps === curSet.targetReps;
+                const cls = isMid
+                  ? 'deck-rep-key is-mid'
+                  : c.zone === 'target'
+                  ? 'deck-rep-key is-target'
+                  : 'deck-rep-key';
+                return `
+                  <button type="button" class="${cls}" data-action="log-reps" data-reps="${c.reps}">
+                    ${esc(c.label)}
+                  </button>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+    }
+  }
 
-        <div class="cue-line">
-          <span><strong>Up next:</strong> ${esc(nextLine)}</span>
+  return `
+    <section class="deck-stage">
+      <div class="deck-card">
+        <div class="deck-card-head">
+          <div style="min-width:0;">
+            <h2 class="deck-station-title">${esc(machine.name)}</h2>
+            <div class="deck-station-sub">${esc(subHardwareLine)}</div>
+          </div>
+          ${nudgeBtnsHtml}
         </div>
 
-        ${transitMap}
-        <div id="live-hr-mount">${renderLiveHrStrip(wearableSnap, { min: 70, max: ceilingBpm })}</div>
+        ${cueHtml}
+        ${setsListHtml}
+        ${partnerHtml}
+
+        <div class="deck-card-foot">
+          <button type="button" class="deck-foot-link ${walkM >= 4 ? 'is-walk' : ''}" data-action="open-form-modal" data-tab="${defaultGuideTab}">
+            ${esc(walkLabel)}
+          </button>
+          <button type="button" class="deck-foot-link" data-action="open-options-modal">
+            Busy / Pain ⋯
+          </button>
+        </div>
       </div>
 
-      <div class="stage-bottom">
-        <div class="rest-controls-row">
-          <button type="button" class="btn btn-secondary" data-action="timer-adjust" data-delta="-15">-15s</button>
-          <button type="button" class="btn btn-primary cta-giant" data-action="end-rest-now">
-            Ready · Next Set
-          </button>
-          <button type="button" class="btn btn-secondary" data-action="timer-adjust" data-delta="30">+30s</button>
-        </div>
-        <div class="quiet-actions">
-          <button type="button" class="quiet-btn" data-action="open-form-modal" data-tab="guide">Machine Guide</button>
-          <button type="button" class="quiet-btn" data-action="machine-busy">Machine Busy</button>
-          <button type="button" class="quiet-btn" data-action="open-form-modal" data-tab="pain">Pain / Issue</button>
-        </div>
+      <div class="deck-bottom-stack">
+        ${calibrationHtml}
+        ${dockHtml}
       </div>
     </section>
   `;
@@ -648,38 +593,41 @@ function renderSummaryStage(state, session, wearableSnap) {
   );
 
   return `
-    <section class="stage">
-      <div class="stage-top">
-        <span class="step-crumb">Workout Complete</span>
-        <span class="chip is-prime">${esc(session.mesoName || `Week ${session.mesoWeek}`)}</span>
-      </div>
-
-      <div class="stage-body">
-        <div>
-          <h2 class="station-title">${esc(session.splitName)}</h2>
-          <p class="station-setup">${totalSets} working sets completed${
-            wearableSnap.avgBpm ? ` · Avg ${wearableSnap.avgBpm} bpm · Peak ${wearableSnap.peakBpm} bpm` : ''
-          }</p>
+    <section class="deck-stage">
+      <div class="deck-card">
+        <div class="deck-status-row">
+          <span class="deck-status-pill">● Workout Complete</span>
+          <span class="mono" style="color:var(--text-secondary);">${esc(
+            session.mesoName || `W${session.mesoWeek}`
+          )}</span>
         </div>
 
-        <div class="sheet-section">
+        <div>
+          <h2 class="deck-station-title">${esc(session.splitName)}</h2>
+          <div class="deck-station-sub">${totalSets} working sets completed${
+            wearableSnap.avgBpm
+              ? ` · Avg ${wearableSnap.avgBpm} bpm · Peak ${wearableSnap.peakBpm} bpm`
+              : ''
+          }</div>
+        </div>
+
+        <div class="deck-sets-list">
           ${liftSteps
             .map((st) => {
               const m = getMachineById(st.stationId);
               const done = st.sets.filter((s) => s.kind === 'work' && s.done);
               const topW = Math.max(...done.map((s) => s.weightKg || 0));
               const repsList = done.map((s) => s.actualReps || s.targetReps).join(', ');
+              const loadStr =
+                m.loadType === 'bodyweight' ? 'BW' : formatLoad(m, topW, unit).primary;
               return `
-                <div class="list-card">
-                  <div>
-                    <strong style="font-size:0.88rem;">${esc(m.name)}</strong>
-                    <div class="spec-tile-sub">${esc(formatLoad(m, topW, unit).primary)} · Reps: ${esc(repsList)}</div>
-                  </div>
-                  ${
-                    st.e1rmGain > 0
-                      ? `<span class="chip is-prime">+Strength</span>`
-                      : `<span class="chip">Saved</span>`
-                  }
+                <div class="deck-set-row">
+                  <span class="deck-set-left">
+                    <span class="deck-set-title">${esc(compactStationName(m))}</span>
+                  </span>
+                  <span class="deck-set-right ${st.e1rmGain > 0 ? 'is-done' : ''}">
+                    ${esc(`${loadStr} · [${repsList}]`)}${st.e1rmGain > 0 ? ' ↑' : ''}
+                  </span>
                 </div>
               `;
             })
@@ -687,11 +635,9 @@ function renderSummaryStage(state, session, wearableSnap) {
         </div>
       </div>
 
-      <div class="stage-bottom">
-        <button type="button" class="btn btn-success cta-giant" data-action="finish-and-save-session">
-          Save Workout &amp; Advance Plan
-        </button>
-      </div>
+      <button type="button" class="btn btn-primary cta-giant" data-action="finish-and-save-session">
+        Save Workout &amp; Advance Plan
+      </button>
     </section>
   `;
 }
@@ -1376,20 +1322,26 @@ export function renderWearableModalBody(state, snap) {
 export function renderFormModalBody(state, session, formUi = {}) {
   const step = getActiveStep(session);
   const machineId = formUi.machineId || step?.stationId || 'm_ab_crunch';
-  const machine = getMachineById(machineId) || GYM_MACHINES[0];
+  const baseMachine = getMachineById(machineId) || GYM_MACHINES[0];
+  const machine = getEffectiveMachineSpec(baseMachine, state.floorOverrides);
   const guide = getMachineGuide(machine.id);
-  const tab = formUi.tab || 'guide'; // 'guide' | 'fix' | 'pain'
+  const tab = formUi.tab || 'guide'; // 'guide' | 'map' | 'fix' | 'pain'
   const unit = state.settings.unit;
   const stepLbl = getStepLabel(machine, unit);
   const pinnedCue = state.athlete.formNotes?.[machine.id]?.pinnedCue || '';
+  const canSwapInBriefing =
+    session?.phase === 'briefing' &&
+    Number.isFinite(formUi.stepIndex) &&
+    session.steps[formUi.stepIndex]?.stationId === machine.id;
 
   const diagnosis = formUi.query ? diagnoseMachineIssue(machine, formUi.query) : null;
   const swapMachine = diagnosis?.swapId ? getMachineById(diagnosis.swapId) : null;
 
   const tabsHtml = `
     <div class="seg-row">
-      <button type="button" class="seg-btn ${tab === 'guide' ? 'is-active' : ''}" data-action="set-form-tab" data-tab="guide">How to Use</button>
-      <button type="button" class="seg-btn ${tab === 'fix' ? 'is-active' : ''}" data-action="set-form-tab" data-tab="fix">Wrong Muscle / Form</button>
+      <button type="button" class="seg-btn ${tab === 'guide' ? 'is-active' : ''}" data-action="set-form-tab" data-tab="guide">Setup</button>
+      <button type="button" class="seg-btn ${tab === 'map' ? 'is-active' : ''}" data-action="set-form-tab" data-tab="map">Gym Map</button>
+      <button type="button" class="seg-btn ${tab === 'fix' ? 'is-active' : ''}" data-action="set-form-tab" data-tab="fix">Form Fix</button>
       <button type="button" class="seg-btn ${tab === 'pain' ? 'is-active' : ''}" data-action="set-form-tab" data-tab="pain">Joint Pain</button>
     </div>
   `;
@@ -1411,6 +1363,43 @@ export function renderFormModalBody(state, session, formUi = {}) {
       ).join('')}
     </select>
   `;
+
+  if (tab === 'map') {
+    const routeIds = session ? session.steps.map((s) => s.stationId) : [];
+    const completedIds = session ? session.steps.filter((s) => s.done).map((s) => s.stationId) : [];
+    const zone = getZoneInfo(machine.zone);
+    const pos = getEffectivePos(baseMachine, state.floorOverrides);
+
+    return `
+      <div class="sheet-section" style="gap:12px;">
+        ${tabsHtml}
+        ${stationSelectHtml}
+
+        <div class="floor-card">
+          ${renderFloorPlanSvg({
+            activeId: machine.id,
+            partnerId: step?.partner?.stationId || null,
+            routeIds,
+            completedIds,
+            busyIds: session?.busyIds || [],
+            floorOverrides: state.floorOverrides || {},
+            interactive: false,
+          })}
+        </div>
+
+        <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:4px;">
+          <strong style="font-size:0.88rem;">${esc(machine.name)} · ${esc(zone?.label || 'Gym Floor')}</strong>
+          <div class="spec-tile-sub">${esc(machine.matrixCode || '')}${machine.gymLabel ? ` · ${esc(machine.gymLabel)}` : ''} · (${pos.x}m, ${pos.y}m)</div>
+          <div class="spec-tile-sub">${esc(machine.setup || '')}</div>
+        </div>
+
+        <div class="option-grid-2">
+          <button type="button" class="btn btn-secondary" data-action="open-floor-modal">Full Floor Editor</button>
+          <button type="button" class="btn btn-primary" data-action="set-form-tab" data-tab="guide">Setup Steps →</button>
+        </div>
+      </div>
+    `;
+  }
 
   if (tab === 'guide') {
     return `
@@ -1452,7 +1441,11 @@ export function renderFormModalBody(state, session, formUi = {}) {
         }
 
         <div class="option-grid-2">
-          <button type="button" class="btn btn-secondary" data-action="set-form-tab" data-tab="fix">Feels Awkward?</button>
+          ${
+            canSwapInBriefing
+              ? `<button type="button" class="btn btn-secondary" data-action="briefing-swap-step" data-index="${formUi.stepIndex}">Swap Exercise ↻</button>`
+              : `<button type="button" class="btn btn-secondary" data-action="set-form-tab" data-tab="fix">Feels Awkward?</button>`
+          }
           <button type="button" class="btn btn-primary" data-action="confirm-guide-seen" data-machine-id="${machine.id}">Got It</button>
         </div>
       </div>
@@ -1536,3 +1529,276 @@ export function renderFormModalBody(state, session, formUi = {}) {
     </div>
   `;
 }
+
+/**
+ * Station Deck Settings Hub — houses all advanced configuration cleanly behind ⚙
+ */
+export function renderSettingsModalBody(state, session, wearableSnap) {
+  const a = state.athlete;
+  const goal = GOAL_PROFILES[a.goal] || GOAL_PROFILES.max_strength;
+  const meso = getMesocyclePhase(a.mesocycle?.week || 1, a.goal);
+  const activeFlags = Object.keys(a.jointFlags || {}).filter(
+    (k) => a.jointFlags[k] && Date.now() - a.jointFlags[k] < 7 * 86400000
+  );
+
+  const ghAuth = state.wearable?.googleHealthAuth;
+  const isGhConnected = Boolean(
+    ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now())
+  );
+  const isBleLive = wearableSnap?.status === 'connected' || wearableSnap?.status === 'simulating';
+
+  const wearableSubParts = [];
+  if (isGhConnected) wearableSubParts.push('Google Health Auto-Sync');
+  if (isBleLive) wearableSubParts.push(`Live HR ${wearableSnap.bpm ?? '--'} bpm`);
+  const wearableSub = wearableSubParts.length
+    ? wearableSubParts.join(' · ')
+    : 'Connect Google Health PKCE or Bluetooth HR watch';
+
+  const painSub = activeFlags.length
+    ? `${activeFlags.length} area${activeFlags.length > 1 ? 's' : ''} protected for 7 days`
+    : 'All joints clear · Tap to protect strained areas';
+
+  const progSub = `${goal.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg${
+    state.partner?.enabled ? ` · 👥 ${state.partner.name}` : ''
+  }`;
+
+  return `
+    <div class="sheet-section" style="gap:14px;">
+      <div class="sheet-section">
+        <span class="sheet-label">Coaching &amp; Health</span>
+        <div class="settings-menu-group">
+          <button type="button" class="settings-menu-row" data-action="open-goal-modal">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Training Program &amp; Profile</span>
+              <span class="settings-menu-sub">${esc(progSub)}</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+
+          <button type="button" class="settings-menu-row" data-action="open-wearable-modal">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Google Health &amp; Watch HR</span>
+              <span class="settings-menu-sub ${isGhConnected || isBleLive ? 'is-good' : ''}">${esc(wearableSub)}</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+
+          <button type="button" class="settings-menu-row" data-action="open-pain-modal">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Joint Pain Protection</span>
+              <span class="settings-menu-sub">${esc(painSub)}</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">Gym &amp; History</span>
+        <div class="settings-menu-group">
+          <button type="button" class="settings-menu-row" data-action="open-plan-modal">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Workout Queue &amp; History</span>
+              <span class="settings-menu-sub">${state.history.length} logged session${
+    state.history.length === 1 ? '' : 's'
+  } · Jump station or reset today</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+
+          <button type="button" class="settings-menu-row" data-action="open-floor-modal">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Manegg Motion Floor Map</span>
+              <span class="settings-menu-sub">20 Matrix stations · Pin layout &amp; Studio</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">Quick Preferences</span>
+        <div class="pill-row">
+          <button type="button" class="seg-btn" data-action="toggle-theme">
+            Theme: ${state.settings.theme === 'light' ? 'Light' : 'Dark'}
+          </button>
+          <button type="button" class="seg-btn" data-action="toggle-unit">
+            Units: ${esc(state.settings.unit.toUpperCase())}
+          </button>
+          <button type="button" class="seg-btn ${state.settings.sound ? 'is-active' : ''}" data-action="toggle-setting" data-key="sound">
+            Sound: ${state.settings.sound ? 'On' : 'Off'}
+          </button>
+          <button type="button" class="seg-btn ${state.settings.hrAutoExtendRest ? 'is-active' : ''}" data-action="toggle-setting" data-key="hrAutoExtendRest">
+            Smart HR Rest: ${state.settings.hrAutoExtendRest ? 'On' : 'Off'}
+          </button>
+        </div>
+        <button type="button" class="btn btn-danger btn-sm" style="margin-top:4px;align-self:flex-start;" data-action="reset-all">
+          Reset All Data
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Customize Today ("Tweak") Sheet — keeps Arrive screen clean while giving 1-tap session control
+ */
+export function renderTweakModalBody(state, session) {
+  const curDur = session?.durationTargetMin || state.athlete.targetMinutes || 45;
+  const curSplit = session?.splitId || 'upper_push_pull';
+  const liftCount = (session?.steps || []).filter((s) => s.type === 'lift').length;
+
+  return `
+    <div class="sheet-section" style="gap:14px;">
+      <div class="sheet-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="sheet-label">Session Duration</span>
+          <button type="button" class="seg-btn ${state.partner?.enabled ? 'is-active' : ''}" style="flex:0 0 auto;padding:5px 10px;" data-action="toggle-partner-quick">
+            👥 Partner: ${state.partner?.enabled ? 'On' : 'Off'}
+          </button>
+        </div>
+        <div class="seg-row">
+          ${[30, 45, 60]
+            .map(
+              (m) => `
+              <button type="button" class="seg-btn ${curDur === m ? 'is-active' : ''}" data-action="select-duration" data-min="${m}">
+                ${m} min
+              </button>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">Workout Split</span>
+        <div class="option-grid-2">
+          ${Object.values(SPLIT_TEMPLATES)
+            .map(
+              (sp) => `
+              <button type="button" class="option-card ${curSplit === sp.id ? 'is-selected' : ''}" data-action="select-split" data-split="${sp.id}">
+                <strong>${esc(sp.short || sp.name)}</strong>
+                <span>${esc(sp.name)}</span>
+              </button>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <span class="sheet-label">How Do You Feel Today?</span>
+        <div class="pill-row">
+          ${PREWORKOUT_FEEDBACK_CHIPS.map(
+            (c) => `
+              <button type="button" class="seg-btn" data-action="apply-briefing-chip" data-feedback="${esc(c.text)}">
+                ${esc(c.label)}
+              </button>`
+          ).join('')}
+        </div>
+        <form id="briefing-feedback-form" style="display:flex;gap:8px;margin-top:4px;">
+          <input name="feedback" class="field-input" type="text" placeholder="e.g. climbed yesterday, shoulder tight..." />
+          <button type="submit" class="btn btn-secondary btn-sm">Adjust</button>
+        </form>
+        ${
+          session?.feedbackNote
+            ? `<div class="cue-line is-adapted"><span>Adjusted: ${esc(session.feedbackNote)}</span></div>`
+            : ''
+        }
+      </div>
+
+      <div class="sheet-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="sheet-label">Swap or Remove Stations</span>
+          <button type="button" class="deck-foot-link" data-action="regenerate-session">Reset Default</button>
+        </div>
+        ${(session?.steps || [])
+          .map((st, idx) => {
+            const m = getMachineById(st.stationId);
+            const canRemove = st.type === 'cardio' || (st.type === 'lift' && liftCount > 2);
+            return `
+              <div class="list-card" style="padding:8px 10px;">
+                <div style="min-width:0;">
+                  <strong style="font-size:0.84rem;">${idx + 1}. ${esc(m?.name || '')}</strong>
+                  <div class="spec-tile-sub">${esc(m?.gymLabel || st.type)}</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-shrink:0;">
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:4px 9px;" data-action="briefing-swap-step" data-index="${idx}" title="Swap station">↻</button>
+                  ${
+                    canRemove
+                      ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:4px 9px;" data-action="briefing-remove-step" data-index="${idx}" title="Remove station">×</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <button type="button" class="btn btn-primary" style="width:100%;" data-action="close-modal">Done</button>
+    </div>
+  `;
+}
+
+/**
+ * Mid-Workout Station Options ("Busy / Pain ⋯") Sheet
+ */
+export function renderOptionsModalBody(state, session) {
+  const step = getActiveStep(session);
+  const machine = getMachineById(step?.stationId) || GYM_MACHINES[0];
+  const isLift = step?.type === 'lift';
+
+  return `
+    <div class="sheet-section" style="gap:12px;">
+      <span class="spec-tile-sub">Current station: <strong>${esc(machine.name)}</strong></span>
+
+      <div class="settings-menu-group">
+        ${
+          isLift
+            ? `
+          <button type="button" class="settings-menu-row" data-action="machine-busy">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Machine is busy — reroute me</span>
+              <span class="settings-menu-sub">Swaps to nearest open equivalent on the floor</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+
+          <button type="button" class="settings-menu-row" data-action="open-form-modal" data-tab="fix">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Feels awkward / wrong muscle</span>
+              <span class="settings-menu-sub">Troubleshoot seat setup, lower pin, or swap</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+        `
+            : ''
+        }
+
+        <button type="button" class="settings-menu-row" data-action="open-pain-modal">
+          <span class="settings-menu-left">
+            <span class="settings-menu-title">Joint or tendon pain</span>
+            <span class="settings-menu-sub">Protect area for 7 days &amp; swap stressful lifts</span>
+          </span>
+          <span class="settings-menu-chev">›</span>
+        </button>
+
+        <button type="button" class="settings-menu-row" data-action="compress-time">
+          <span class="settings-menu-left">
+            <span class="settings-menu-title">Short on time</span>
+            <span class="settings-menu-sub">Trims remaining accessory volume to finish faster</span>
+          </span>
+          <span class="settings-menu-chev">›</span>
+        </button>
+
+        <button type="button" class="settings-menu-row" data-action="skip-step">
+          <span class="settings-menu-left">
+            <span class="settings-menu-title">Skip ${esc(machine.shortName)}</span>
+            <span class="settings-menu-sub">Mark station done and move to next step</span>
+          </span>
+          <span class="settings-menu-chev">›</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+

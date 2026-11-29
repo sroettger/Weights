@@ -1,5 +1,5 @@
 /**
- * Weights — AI-First Strength & Cardio Coach Controller (Clean 1-Tap Rep Overhaul)
+ * Weights — AI-First Strength & Cardio Coach Controller (Station Deck UI)
  */
 
 import { loadState, saveState, createDefaultState } from './state.js';
@@ -12,8 +12,6 @@ import {
   buildFloorDiffSummary,
 } from './floor.js';
 import {
-  GOAL_PROFILES,
-  getMesocyclePhase,
   estimateMaxHrFromAge,
   nudgeWeightKg,
   evaluateHrRestBrake,
@@ -38,32 +36,38 @@ import { feedback } from './audio.js';
 import { RestTimer } from './timer.js';
 import { WearableManager, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
 import {
+  renderDeckSegments,
+  renderHeaderLeft,
+  renderHeaderHrPill,
   renderCoachStage,
-  renderLiveHrStrip,
   renderGoalModalBody,
   renderFloorModalBody,
   renderPainModalBody,
   renderPlanModalBody,
   renderWearableModalBody,
   renderFormModalBody,
+  renderSettingsModalBody,
+  renderTweakModalBody,
+  renderOptionsModalBody,
 } from './ui.js';
 
 const state = loadState();
 
-let activeModal = null; // 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
+let activeModal = null; // 'settings' | 'tweak' | 'options' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
+let modalFromSettings = false;
 let editFloorPins = false;
 let selectedFloorEditId = null;
 let draggingMachineId = null;
 let didDragPin = false;
-let briefingView = 'plan'; // 'plan' | 'map'
-let formUi = { tab: 'guide', machineId: null, query: '', rawText: '' };
+let formUi = { tab: 'guide', machineId: null, stepIndex: null, query: '', rawText: '' };
 let toastTimer = null;
 
 const mainEl = document.getElementById('app-main');
-const headerMesoTagEl = document.getElementById('header-meso-tag');
-const wearableBtnEl = document.getElementById('wearable-btn');
-const wearableBtnLabelEl = document.getElementById('wearable-btn-label');
+const deckSegmentsEl = document.getElementById('deck-segments');
+const headerLeftSlotEl = document.getElementById('header-left-slot');
+const headerHrSlotEl = document.getElementById('header-hr-slot');
 const modalBackdropEl = document.getElementById('modal-backdrop');
+const modalBackBtnEl = document.getElementById('modal-back-btn');
 const modalTitleEl = document.getElementById('modal-title');
 const modalBodyEl = document.getElementById('modal-body');
 const toastEl = document.getElementById('toast');
@@ -82,7 +86,7 @@ function applyTheme() {
   document.documentElement.setAttribute('data-theme', state.settings.theme);
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', state.settings.theme === 'light' ? '#f3f0ea' : '#111317');
+    metaTheme.setAttribute('content', state.settings.theme === 'light' ? '#f4f3ee' : '#0d1115');
   }
 }
 
@@ -94,17 +98,6 @@ function ensureSession() {
     saveState(state);
   }
   return state.activeSession;
-}
-
-function syncHeader() {
-  const goal = GOAL_PROFILES[state.athlete.goal] || GOAL_PROFILES.max_strength;
-  const meso = getMesocyclePhase(state.athlete.mesocycle?.week || 1, state.athlete.goal);
-  if (headerMesoTagEl) {
-    headerMesoTagEl.textContent =
-      state.athlete.goal === 'max_strength'
-        ? meso.headerTag
-        : `${goal.short} · W${meso.week}/${meso.totalWeeks || 5}`;
-  }
 }
 
 // ============================================================================
@@ -164,24 +157,38 @@ const restTimer = new RestTimer(
   }
 );
 
+function syncHeader() {
+  const sess = ensureSession();
+  const wSnap = wearable.getSnapshot();
+  if (deckSegmentsEl) {
+    deckSegmentsEl.innerHTML = renderDeckSegments(sess);
+  }
+  if (headerLeftSlotEl) {
+    headerLeftSlotEl.innerHTML = renderHeaderLeft(state, sess, wSnap);
+  }
+  if (headerHrSlotEl) {
+    headerHrSlotEl.innerHTML = renderHeaderHrPill(wSnap);
+  }
+}
+
 function syncWearableUI(snap) {
-  const isLive = snap.status === 'connected' || snap.status === 'simulating';
-  if (wearableBtnEl && wearableBtnLabelEl) {
-    wearableBtnEl.classList.toggle('is-live', isLive);
-    wearableBtnLabelEl.textContent = isLive
-      ? `${snap.bpm ?? '--'} bpm`
-      : snap.preset?.shortLabel || 'Air';
+  const sess = ensureSession();
+  if (headerHrSlotEl) {
+    headerHrSlotEl.innerHTML = renderHeaderHrPill(snap);
+  }
+  if (headerLeftSlotEl) {
+    headerLeftSlotEl.innerHTML = renderHeaderLeft(state, sess, snap);
   }
 
-  const mount = document.getElementById('live-hr-mount');
-  if (mount) {
-    const sess = state.activeSession;
-    const step = getActiveStep(sess);
-    mount.innerHTML = renderLiveHrStrip(snap, step?.hrBand || null);
+  if (sess.phase === 'active' || sess.phase === 'resting') {
+    renderStageOnly();
   }
 
-  if (activeModal === 'wearable') {
+  const focusedInsideModal = modalBodyEl.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT';
+  if (activeModal === 'wearable' && !focusedInsideModal) {
     modalBodyEl.innerHTML = renderWearableModalBody(state, snap);
+  } else if (activeModal === 'settings') {
+    modalBodyEl.innerHTML = renderSettingsModalBody(state, sess, snap);
   }
 }
 
@@ -191,15 +198,13 @@ function renderStageOnly() {
     state,
     sess,
     restTimer.getSnapshot(),
-    wearable.getSnapshot(),
-    briefingView
+    wearable.getSnapshot()
   );
 }
 
 function renderAll() {
   syncHeader();
   renderStageOnly();
-  syncWearableUI(wearable.getSnapshot());
   if (activeModal) refreshOpenModal();
 }
 
@@ -207,8 +212,12 @@ function renderAll() {
 // Modals
 // ============================================================================
 
-function openModal(type, title) {
+function openModal(type, title, { fromSettings = false } = {}) {
   activeModal = type;
+  modalFromSettings = Boolean(fromSettings);
+  if (modalBackBtnEl) {
+    modalBackBtnEl.hidden = !modalFromSettings;
+  }
   modalTitleEl.textContent = title;
   refreshOpenModal();
   modalBackdropEl.classList.add('is-open');
@@ -217,7 +226,14 @@ function openModal(type, title) {
 
 function refreshOpenModal() {
   const sess = ensureSession();
-  if (activeModal === 'goal') {
+  const wSnap = wearable.getSnapshot();
+  if (activeModal === 'settings') {
+    modalBodyEl.innerHTML = renderSettingsModalBody(state, sess, wSnap);
+  } else if (activeModal === 'tweak') {
+    modalBodyEl.innerHTML = renderTweakModalBody(state, sess);
+  } else if (activeModal === 'options') {
+    modalBodyEl.innerHTML = renderOptionsModalBody(state, sess);
+  } else if (activeModal === 'goal') {
     modalBodyEl.innerHTML = renderGoalModalBody(state);
   } else if (activeModal === 'floor') {
     modalBodyEl.innerHTML = renderFloorModalBody(state, sess, editFloorPins, selectedFloorEditId);
@@ -226,7 +242,7 @@ function refreshOpenModal() {
   } else if (activeModal === 'plan') {
     modalBodyEl.innerHTML = renderPlanModalBody(state, sess);
   } else if (activeModal === 'wearable') {
-    modalBodyEl.innerHTML = renderWearableModalBody(state, wearable.getSnapshot());
+    modalBodyEl.innerHTML = renderWearableModalBody(state, wSnap);
   } else if (activeModal === 'form') {
     modalBodyEl.innerHTML = renderFormModalBody(state, sess, formUi);
   }
@@ -234,8 +250,10 @@ function refreshOpenModal() {
 
 function closeModal() {
   activeModal = null;
+  modalFromSettings = false;
   editFloorPins = false;
   draggingMachineId = null;
+  if (modalBackBtnEl) modalBackBtnEl.hidden = true;
   modalBackdropEl.classList.remove('is-open');
   modalBackdropEl.setAttribute('aria-hidden', 'true');
 }
@@ -363,40 +381,57 @@ document.addEventListener('click', (event) => {
   const sess = ensureSession();
 
   switch (action) {
+    case 'open-settings-modal':
+      editFloorPins = false;
+      openModal('settings', 'Settings');
+      break;
+    case 'back-to-settings':
+      editFloorPins = false;
+      openModal('settings', 'Settings');
+      break;
+    case 'open-tweak-modal':
+      openModal('tweak', 'Customize Today');
+      break;
+    case 'open-options-modal':
+      openModal('options', 'Station Options');
+      break;
     case 'open-goal-modal':
-      openModal('goal', 'Training Plan & Goals');
+      openModal('goal', 'Program & Profile', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-floor-modal':
-      openModal('floor', 'Manegg Motion Floor Map');
+      openModal('floor', 'Manegg Motion Floor Map', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-pain-modal':
-      openModal('pain', 'Joint Pain Protection');
+      openModal('pain', 'Joint Pain Protection', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-plan-modal':
-      openModal('plan', 'Workout Queue & Settings');
+      openModal('plan', 'Queue & History', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-wearable-modal':
-      openModal('wearable', 'Heart Rate Sensor');
+      openModal('wearable', 'Google Health & Watch HR', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-form-modal': {
       const curSt = getActiveStep(sess);
       formUi = {
         tab: btn.dataset.tab || 'guide',
         machineId: curSt?.stationId || 'm_ab_crunch',
+        stepIndex: sess.currentStepIndex,
         query: '',
         rawText: '',
       };
-      openModal('form', 'Machine Guide & Troubleshooting');
+      openModal('form', 'Station Setup & Map');
       break;
     }
     case 'open-form-modal-for': {
+      const sIdx = btn.dataset.stepIndex !== undefined ? parseInt(btn.dataset.stepIndex, 10) : null;
       formUi = {
-        tab: 'guide',
+        tab: btn.dataset.tab || 'guide',
         machineId: btn.dataset.machineId || 'm_ab_crunch',
+        stepIndex: Number.isFinite(sIdx) ? sIdx : null,
         query: '',
         rawText: '',
       };
-      openModal('form', 'Machine Guide & Troubleshooting');
+      openModal('form', 'Station Setup & Map');
       break;
     }
     case 'set-form-tab': {
@@ -487,15 +522,31 @@ document.addEventListener('click', (event) => {
       closeModal();
       break;
 
-    // Briefing controls
-    case 'set-briefing-view': {
-      briefingView = btn.dataset.view === 'map' ? 'map' : 'plan';
-      renderStageOnly();
+    // Briefing & Station Deck overview controls
+    case 'return-to-briefing': {
+      sess.phase = 'briefing';
+      saveState(state);
+      renderAll();
+      break;
+    }
+    case 'resume-session': {
+      feedback.ensureAudio();
+      if (state.settings.wakeLock) feedback.setWakeLock(true);
+      const tSnap = restTimer.getSnapshot();
+      sess.phase = tSnap.running && tSnap.mode === 'rest' ? 'resting' : 'active';
+      if (!sess.startedAt) sess.startedAt = Date.now();
+      saveState(state);
+      renderAll();
       break;
     }
     case 'briefing-swap-step': {
       const idx = parseInt(btn.dataset.index, 10);
       const msg = swapBriefingStep(state, sess, idx);
+      if (activeModal === 'form' && sess.steps[idx]) {
+        formUi.machineId = sess.steps[idx].stationId;
+        formUi.query = '';
+        formUi.rawText = '';
+      }
       saveState(state);
       renderAll();
       if (msg) showToast(msg);
@@ -572,6 +623,7 @@ document.addEventListener('click', (event) => {
     case 'complete-timed-step': {
       restTimer.stop();
       completeCurrentStep(sess, state.athlete);
+      if (activeModal === 'options') closeModal();
       saveState(state);
       renderAll();
       break;
@@ -644,6 +696,7 @@ document.addEventListener('click', (event) => {
     case 'machine-busy': {
       restTimer.stop();
       const msg = rerouteBusyStation(sess, state.athlete, state.floorOverrides);
+      if (activeModal === 'options') closeModal();
       saveState(state);
       renderAll();
       showToast(msg);
@@ -677,6 +730,7 @@ document.addEventListener('click', (event) => {
     case 'skip-step': {
       restTimer.stop();
       completeCurrentStep(sess, state.athlete);
+      if (activeModal === 'options') closeModal();
       saveState(state);
       renderAll();
       showToast('Skipped exercise');
@@ -978,6 +1032,18 @@ modalBodyEl.addEventListener('submit', (event) => {
   event.preventDefault();
   const fd = new FormData(event.target);
 
+  if (event.target.id === 'briefing-feedback-form') {
+    const raw = String(fd.get('feedback') || '').trim();
+    if (raw) {
+      const sess = ensureSession();
+      const msg = applyPreWorkoutFeedback(state, sess, raw, wearable.getSnapshot());
+      saveState(state);
+      renderAll();
+      if (msg) showToast(msg);
+    }
+    return;
+  }
+
   if (event.target.id === 'goal-form') {
     const prevAge = state.athlete.age || 34;
     const prevAutoMaxHr = estimateMaxHrFromAge(prevAge);
@@ -1099,6 +1165,7 @@ modalBodyEl.addEventListener('change', (event) => {
   const id = event.target.id;
   if (id === 'form-station-select') {
     formUi.machineId = event.target.value;
+    formUi.stepIndex = null;
     formUi.query = '';
     formUi.rawText = '';
     refreshOpenModal();
