@@ -361,7 +361,14 @@ function consumeShareHash() {
   if (!inviteEnc && !partnerWorkoutEnc) return;
 
   if (window.history?.replaceState) {
-    window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+    const cleanUrl = window.location.pathname + window.location.search;
+    setTimeout(() => {
+      try {
+        window.history.replaceState({}, document.title, cleanUrl);
+      } catch {
+        // Ignore history state errors
+      }
+    }, 0);
   }
 
   if (inviteEnc) {
@@ -1594,6 +1601,26 @@ window.addEventListener('hashchange', () => {
   consumeShareHash();
 });
 
+function syncViewportHeight() {
+  const activeTag = document.activeElement?.tagName;
+  const isEditingInput =
+    activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+  const vvH = window.visualViewport?.height || window.innerHeight;
+  const rawH = isEditingInput ? window.innerHeight : Math.min(window.innerHeight, vvH);
+  if (Number.isFinite(rawH) && rawH > 240) {
+    document.documentElement.style.setProperty('--app-height', `${Math.floor(rawH)}px`);
+  }
+}
+
+syncViewportHeight();
+window.addEventListener('resize', syncViewportHeight, { passive: true });
+window.addEventListener('orientationchange', () => setTimeout(syncViewportHeight, 80), {
+  passive: true,
+});
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewportHeight, { passive: true });
+}
+
 WearableManager.consumeOAuthRedirect(
   state.wearable,
   window.location.origin + window.location.pathname
@@ -1627,9 +1654,15 @@ renderAll();
 restTimer.init();
 
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
   let reloadingSw = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!reloadingSw && state.activeSession?.phase === 'briefing' && !restTimer.getSnapshot().running) {
+    if (
+      hadController &&
+      !reloadingSw &&
+      state.activeSession?.phase === 'briefing' &&
+      !restTimer.getSnapshot().running
+    ) {
       reloadingSw = true;
       window.location.reload();
     }
