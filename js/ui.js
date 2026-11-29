@@ -36,6 +36,8 @@ import {
   getActiveStep,
   getCurrentSetInfo,
 } from './planner.js';
+import { renderQrCodeSvg } from './qr.js';
+import { encodeSharePayload } from './state.js';
 import {
   getMachineGuide,
   diagnoseMachineIssue,
@@ -382,49 +384,52 @@ function renderBriefingStage(state, session, partnerSnap = null) {
     .join('');
 
   const pMode = partnerSnap?.mode || (session.tempGroup ? 'grouped' : 'off');
-  const candidates = partnerSnap?.candidates || [];
-  const groupPeer = session.livePartnerName || partnerSnap?.peerName || session.tempGroup?.peerName || 'Partner';
+  const sessionInvites = partnerSnap?.sessionInvites || [];
+  const friendRequests = partnerSnap?.friendRequests || [];
+  const invitingName = partnerSnap?.invitingFriend?.name || 'Friend';
+  const groupPeer = session.livePartnerName || partnerSnap?.peerName || session.tempGroup?.peerName || 'Friend';
 
   let footHtml = '';
   if (pMode === 'grouped') {
     footHtml = `
       <div class="deck-card-foot">
         <button type="button" class="deck-foot-link is-walk" data-action="open-partner-modal">
-          👥 Partner: ${esc(groupPeer)} · Shared Plan
+          👥 Training w/ ${esc(groupPeer)} · Shared Plan
         </button>
         <button type="button" class="deck-foot-link" data-action="leave-partner-group">
           Leave
         </button>
       </div>
     `;
-  } else if (pMode === 'searching') {
-    if (candidates.length > 0) {
-      const cand = candidates[0];
-      footHtml = `
-        <div class="deck-card-foot">
-          <button type="button" class="deck-foot-link is-walk" data-action="confirm-join-partner" data-peer-id="${esc(cand.peerId)}">
-            📡 Join ${esc(cand.name)} →
-          </button>
-          <button type="button" class="deck-foot-link" data-action="leave-partner-group">
-            Cancel
-          </button>
-        </div>
-      `;
-    } else {
-      footHtml = `
-        <div class="deck-card-foot">
-          <span class="deck-foot-link is-walk">📡 Scanning local network…</span>
-          <button type="button" class="deck-foot-link" data-action="leave-partner-group">
-            Cancel
-          </button>
-        </div>
-      `;
-    }
-  } else {
+  } else if (pMode === 'inviting') {
     footHtml = `
       <div class="deck-card-foot">
-        <button type="button" class="deck-foot-link" data-action="start-partner-discovery">
-          👥 Partner Mode
+        <button type="button" class="deck-foot-link is-walk" data-action="open-partner-modal">
+          ⏳ Waiting for ${esc(invitingName)} to join…
+        </button>
+        <button type="button" class="deck-foot-link" data-action="leave-partner-group">
+          Cancel
+        </button>
+      </div>
+    `;
+  } else if (sessionInvites.length > 0) {
+    const inv = sessionInvites[0];
+    footHtml = `
+      <div class="deck-card-foot">
+        <button type="button" class="deck-foot-link is-walk" data-action="accept-friend-session" data-friend-id="${esc(inv.friendId)}">
+          👥 Join ${esc(inv.friendName)}'s Workout →
+        </button>
+        <button type="button" class="deck-foot-link" data-action="dismiss-friend-session" data-friend-id="${esc(inv.friendId)}">
+          Dismiss
+        </button>
+      </div>
+    `;
+  } else {
+    const reqBadge = friendRequests.length > 0 ? ` (${friendRequests.length})` : '';
+    footHtml = `
+      <div class="deck-card-foot">
+        <button type="button" class="deck-foot-link ${friendRequests.length > 0 ? 'is-walk' : ''}" data-action="open-partner-modal">
+          👥 Train w/ Friend${esc(reqBadge)}
         </button>
         ${
           needsGoogleSignIn
@@ -1745,11 +1750,14 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
     : 'All joints clear · Tap to protect strained areas';
 
   const inGroup = Boolean(session?.tempGroup || session?.livePartnerName);
+  const friendCount = Array.isArray(state.friends) ? state.friends.length : 0;
   const namePrefix = a.name && a.name !== 'You' ? `${a.name} · ` : '';
   const progSub = `${namePrefix}${goal.short} · W${meso.week}/${meso.totalWeeks || 8} · ${a.bodyweightKg || 70} kg`;
   const partnerSub = inGroup
-    ? `Active temporary group with ${session.livePartnerName || session.tempGroup?.peerName || 'Partner'}`
-    : 'Find partner on local network for a temporary shared workout';
+    ? `Training together with ${session.livePartnerName || session.tempGroup?.peerName || 'Friend'}`
+    : friendCount > 0
+    ? `${friendCount} friend${friendCount === 1 ? '' : 's'} saved · Start an online shared session`
+    : 'Add friends by QR code or email to train together';
 
   const cloud = state.cloudSync || {};
   const isSignedIn = Boolean(cloud.email);
@@ -1830,7 +1838,7 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
 
           <button type="button" class="settings-menu-row" data-action="open-partner-modal">
             <span class="settings-menu-left">
-              <span class="settings-menu-title">Partner Mode (Temporary Group)</span>
+              <span class="settings-menu-title">Friends &amp; Shared Workouts</span>
               <span class="settings-menu-sub ${inGroup ? 'is-good' : ''}">${esc(partnerSub)}</span>
             </span>
             <span class="settings-menu-chev">›</span>
@@ -1920,14 +1928,14 @@ export function renderTweakModalBody(state, session, partnerSnap = null) {
             ${
               pMode === 'grouped'
                 ? `<button type="button" class="seg-btn is-active" style="padding:5px 10px;" data-action="open-partner-modal">
-                    👥 Grouped w/ ${esc(peerLabel)}
+                    👥 Training w/ ${esc(peerLabel)}
                   </button>`
-                : pMode === 'searching'
+                : pMode === 'inviting'
                 ? `<button type="button" class="seg-btn is-active" style="padding:5px 10px;" data-action="leave-partner-group">
-                    📡 Scanning… (Cancel)
+                    ⏳ Waiting… (Cancel)
                   </button>`
-                : `<button type="button" class="seg-btn" style="padding:5px 10px;" data-action="start-partner-discovery">
-                    👥 Partner Mode
+                : `<button type="button" class="seg-btn" style="padding:5px 10px;" data-action="open-partner-modal">
+                    👥 Train w/ Friend
                   </button>`
             }
           </div>
@@ -2015,114 +2023,240 @@ export function renderTweakModalBody(state, session, partnerSnap = null) {
 }
 
 /**
- * Temporary Partner Workout Sheet — local-network discovery into a single-workout shared group
+ * Friends & Online Shared Workout Sheet — add friends by QR Code or Email & start a shared session
  */
-export function renderPartnerModalBody(state, session, partnerSnap = null) {
+export function renderPartnerModalBody(state, session, partnerSnap = null, partnerUi = {}) {
   const a = state.athlete;
-  const myName = a.name && a.name !== 'You' ? a.name : '';
+  const myName = a.name && a.name !== 'You' ? a.name : state.cloudSync?.name || 'Friend';
+  const myEmail = String(state.cloudSync?.email || state.partnerSync?.localEmail || '').trim();
+  const signedInEmail = String(state.cloudSync?.email || '').trim();
+  const friends = Array.isArray(state.friends) ? state.friends : [];
   const pMode = partnerSnap?.mode || (session?.tempGroup ? 'grouped' : 'off');
-  const candidates = partnerSnap?.candidates || [];
+  const sessionInvites = partnerSnap?.sessionInvites || [];
+  const friendRequests = partnerSnap?.friendRequests || [];
+  const invitingName = partnerSnap?.invitingFriend?.name || 'Friend';
   const peerLabel =
-    session?.livePartnerName || partnerSnap?.peerName || session?.tempGroup?.peerName || 'Partner';
+    session?.livePartnerName || partnerSnap?.peerName || session?.tempGroup?.peerName || 'Friend';
   const peerEstMin = session?.tempGroupPeerSnap?.estimatedMin;
-  const hasGhCreds = Boolean(state.wearable?.googleHealthClientId);
+  const addTab = partnerUi.addTab === 'email' ? 'email' : 'qr';
+  const scanningQr = Boolean(partnerUi.scanningQr);
 
-  const pairedStepsHtml =
-    pMode === 'grouped' && session?.steps?.some((s) => s.partner)
+  const baseUrl =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin !== 'null' &&
+    !window.location.protocol.startsWith('file')
+      ? window.location.origin + window.location.pathname
+      : 'https://sroettger.github.io/Weights/';
+
+  const qrToken = encodeSharePayload({
+    v: 1,
+    s: state.partnerSync?.myInviteSecret || 'WGTFRIEND28',
+    n: myName,
+    e: signedInEmail || myEmail || '',
+  });
+  const qrUrl = `${baseUrl}#fr=${qrToken}`;
+  const qrSvg = renderQrCodeSvg(qrUrl, { pixelSize: 176 });
+
+  const activeSessionHtml =
+    pMode === 'grouped'
       ? `
-      <div class="sheet-section" style="gap:5px;margin-top:4px;">
-        <span class="sheet-label">Adapted Temporary Group Plan (~${session.estimatedMin}m${
-          peerEstMin ? ` vs ~${peerEstMin}m` : ''
-        })</span>
-        ${session.steps
-          .map((st, idx) => {
-            const myM = getMachineById(st.stationId);
-            const shared = Boolean(st.partner?.shared);
-            const relation = shared
-              ? `🔄 Share ${compactStationName(myM)} (alternate sets)`
-              : `${compactStationName(myM)} ↔ ${st.partner?.stationName || 'Nearby'} · ${Math.round(
-                  st.partner?.distanceM || 0
-                )}m`;
-            return `
-              <div class="list-card" style="padding:7px 10px;">
-                <div style="min-width:0;">
-                  <strong style="font-size:0.8rem;">${idx + 1}. ${esc(relation)}</strong>
-                  <div class="spec-tile-sub">${esc(peerLabel)}: ${esc(st.partner?.prescription || '')}</div>
-                </div>
-              </div>
-            `;
-          })
-          .join('')}
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:9px;">
+        <div>
+          <span class="sheet-label">Active Shared Session</span>
+          <div class="spec-tile-sub" style="margin-top:3px;">
+            ● Training online with <strong>${esc(peerLabel)}</strong> for this workout. Both plans are adapted for matched time, shared pin-stack stations, nearby machines, and synced rest timers.
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" style="align-self:flex-start;" data-action="leave-partner-group">
+          Leave Shared Session (Restore Solo Plan)
+        </button>
+        ${
+          session?.steps?.some((s) => s.partner)
+            ? `
+          <div class="sheet-section" style="gap:5px;margin-top:4px;">
+            <span class="sheet-label">Shared Plan (~${session.estimatedMin}m${
+                peerEstMin ? ` vs ~${peerEstMin}m` : ''
+              })</span>
+            ${session.steps
+              .map((st, idx) => {
+                const myM = getMachineById(st.stationId);
+                const shared = Boolean(st.partner?.shared);
+                const relation = shared
+                  ? `🔄 Share ${compactStationName(myM)} (alternate sets)`
+                  : `${compactStationName(myM)} ↔ ${st.partner?.stationName || 'Nearby'} · ${Math.round(
+                      st.partner?.distanceM || 0
+                    )}m`;
+                return `
+                  <div class="list-card" style="padding:7px 10px;">
+                    <div style="min-width:0;">
+                      <strong style="font-size:0.8rem;">${idx + 1}. ${esc(relation)}</strong>
+                      <div class="spec-tile-sub">${esc(peerLabel)}: ${esc(st.partner?.prescription || '')}</div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`
+            : ''
+        }
+      </div>
+    `
+      : pMode === 'inviting'
+      ? `
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <div>
+          <span class="sheet-label">Invite Sent</span>
+          <div class="spec-tile-sub" style="margin-top:3px;">
+            ⏳ Waiting for <strong>${esc(invitingName)}</strong> to tap <strong>Join Workout</strong> in their app…
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" style="align-self:flex-start;" data-action="leave-partner-group">
+          Cancel Invite
+        </button>
       </div>
     `
       : '';
 
-  return `
-    <div class="sheet-section" style="gap:14px;">
-      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:9px;">
+  const incomingInvitesHtml = sessionInvites
+    .map(
+      (inv) => `
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;border-color:var(--accent-green);">
         <div>
-          <span class="sheet-label">Temporary Partner Group</span>
-          <div class="spec-tile-sub" style="margin-top:3px;">
+          <strong style="font-size:0.88rem;">👥 ${esc(inv.friendName)} invited you to train together!</strong>
+          <div class="spec-tile-sub">Join to align workout duration, share pin-stack machines &amp; sync rest timers for this session.</div>
+        </div>
+        <div class="pill-row">
+          <button type="button" class="btn btn-primary btn-sm" data-action="accept-friend-session" data-friend-id="${esc(inv.friendId)}">
+            Join Shared Workout →
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="dismiss-friend-session" data-friend-id="${esc(inv.friendId)}">
+            Dismiss
+          </button>
+        </div>
+      </div>`
+    )
+    .join('');
+
+  const incomingReqsHtml = friendRequests
+    .map(
+      (req) => `
+      <div class="list-card" style="padding:9px 11px;">
+        <div style="min-width:0;">
+          <strong style="font-size:0.84rem;">👋 ${esc(req.fromName)}</strong>
+          <div class="spec-tile-sub">${esc(req.fromEmail)} wants to add you as a friend</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button type="button" class="btn btn-primary btn-sm" data-action="accept-friend-request" data-email="${esc(req.fromEmail)}" data-name="${esc(req.fromName)}">Accept</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="dismiss-friend-request" data-email="${esc(req.fromEmail)}">×</button>
+        </div>
+      </div>`
+    )
+    .join('');
+
+  const friendsListHtml = friends.length
+    ? friends
+        .map((f) => {
+          const hasInviteFromF = sessionInvites.some((i) => i.friendId === f.id);
+          const isActiveWithF = pMode === 'grouped' && partnerSnap?.activeFriendId === f.id;
+          return `
+            <div class="list-card" style="padding:9px 11px;">
+              <div style="min-width:0;">
+                <strong style="font-size:0.86rem;">${esc(f.name || 'Friend')}</strong>
+                <div class="spec-tile-sub">${esc(f.email || 'Paired via QR code')}</div>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+                ${
+                  isActiveWithF
+                    ? `<span class="chip is-prime">In Session</span>`
+                    : hasInviteFromF
+                    ? `<button type="button" class="btn btn-primary btn-sm" data-action="accept-friend-session" data-friend-id="${esc(f.id)}">Join →</button>`
+                    : `<button type="button" class="btn btn-primary btn-sm" data-action="start-friend-session" data-friend-id="${esc(f.id)}">Start Session →</button>`
+                }
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:4px 8px;" data-action="remove-friend" data-friend-id="${esc(f.id)}" title="Remove friend">×</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('')
+    : `<div class="list-card"><div class="spec-tile-sub">No friends added yet. Add your partner or gym buddy below via QR code or email.</div></div>`;
+
+  const addFriendBodyHtml =
+    addTab === 'qr'
+      ? `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding-top:4px;">
+          ${qrSvg}
+          <div class="spec-tile-sub" style="text-align:center;">
+            Have your friend scan this QR code with their phone camera (or share your invite link) to add each other.
+          </div>
+          ${
+            scanningQr
+              ? `
+              <div style="width:100%;display:flex;flex-direction:column;gap:6px;align-items:center;">
+                <video id="qr-scan-video" playsinline muted style="width:100%;max-width:240px;border-radius:10px;background:#000;"></video>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="stop-qr-scanner">Close Camera</button>
+              </div>`
+              : ''
+          }
+          <div class="pill-row" style="justify-content:center;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="share-friend-qr-link">
+              📲 Share Invite Link ↗
+            </button>
             ${
-              pMode === 'grouped'
-                ? `● Grouped with <strong>${esc(peerLabel)}</strong> for this workout only. Both plans were slightly adapted for matched time, shared pin-stack stations, nearby machines, and synced rest timers.`
-                : pMode === 'searching'
-                ? `📡 Scanning local network… Have your partner tap <strong>👥 Partner Mode</strong> on their phone too.`
-                : `Both of you keep your own independent training plans. When training together, tap below on both phones to find each other on the local network and form a temporary group for this workout.`
+              !scanningQr && typeof window !== 'undefined' && 'BarcodeDetector' in window
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-action="start-qr-scanner">📷 Scan QR</button>`
+                : ''
             }
           </div>
         </div>
-
-        ${
-          pMode === 'grouped'
-            ? `
-            <button type="button" class="btn btn-secondary btn-sm" style="align-self:flex-start;" data-action="leave-partner-group">
-              Leave Temporary Group (Restore Solo Plan)
-            </button>
-            ${pairedStepsHtml}
-          `
-            : pMode === 'searching'
-            ? `
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              ${candidates
-                .map(
-                  (c) => `
-                  <button type="button" class="btn btn-primary btn-sm" data-action="confirm-join-partner" data-peer-id="${esc(c.peerId)}">
-                    Join ${esc(c.name)} →
-                  </button>`
-                )
-                .join('')}
-              <button type="button" class="btn btn-secondary btn-sm" data-action="leave-partner-group">
-                Cancel Search
-              </button>
+      `
+      : `
+        <form id="add-friend-email-form" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+          ${
+            signedInEmail
+              ? `<div class="spec-tile-sub">Adding from your Google account: <strong>${esc(signedInEmail)}</strong></div>`
+              : `
+              <div class="field">
+                <label for="af-my-email">Your Email (or sign in with Google)</label>
+                <input id="af-my-email" name="myEmail" class="field-input" type="email" required placeholder="you@gmail.com" value="${esc(myEmail)}" />
+              </div>`
+          }
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="af-email">Friend's Email</label>
+              <input id="af-email" name="friendEmail" class="field-input" type="email" required placeholder="partner@gmail.com" />
             </div>
-          `
-            : `
-            <button type="button" class="btn btn-primary" data-action="start-partner-discovery">
-              📡 Enable Partner Mode &amp; Find Partner
-            </button>
-          `
-        }
+            <div class="field">
+              <label for="af-name">Friend's Name (optional)</label>
+              <input id="af-name" name="friendName" class="field-input" type="text" placeholder="e.g. Anna" />
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">
+            + Add Friend by Email
+          </button>
+        </form>
+      `;
+
+  return `
+    <div class="sheet-section" style="gap:14px;">
+      ${activeSessionHtml}
+      ${incomingInvitesHtml}
+      ${incomingReqsHtml}
+
+      <div class="sheet-section" style="gap:7px;">
+        <span class="sheet-label">Your Friends</span>
+        ${friendsListHtml}
       </div>
 
-      <form id="partner-name-form" style="display:flex;gap:8px;align-items:flex-end;">
-        <div class="field" style="flex:1;">
-          <label for="pf-my-name">Your First Name (shown during local discovery)</label>
-          <input id="pf-my-name" name="myName" class="field-input" type="text" placeholder="e.g. Stefan" value="${esc(myName)}" />
-        </div>
-        <button type="submit" class="btn btn-secondary btn-sm" style="height:40px;">Save Name</button>
-      </form>
-
-      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:7px;">
-        <div>
-          <span class="sheet-label">Install on Another Device</span>
-          <div class="spec-tile-sub" style="margin-top:2px;">
-            Your partner can open the app directly on their phone, build their custom plan, and sign in with their own Google account.
+      <div class="list-card" style="flex-direction:column;align-items:stretch;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="sheet-label">Add a Friend</span>
+          <div class="seg-row" style="width:auto;">
+            <button type="button" class="seg-btn ${addTab === 'qr' ? 'is-active' : ''}" style="padding:4px 10px;" data-action="set-friend-add-tab" data-tab="qr">QR Code</button>
+            <button type="button" class="seg-btn ${addTab === 'email' ? 'is-active' : ''}" style="padding:4px 10px;" data-action="set-friend-add-tab" data-tab="email">By Email</button>
           </div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="share-device-invite">
-          📲 Share App Link ↗
-        </button>
+        ${addFriendBodyHtml}
       </div>
     </div>
   `;

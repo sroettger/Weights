@@ -4,7 +4,7 @@
 
 import { GYM_MACHINES, getMachineById } from './floor.js';
 import { totalMechanicalKg, estimate1RM, resolveMachineE1rm, snapMachineLoadKg } from './science.js';
-import { generateSyncDeviceId } from './sync.js';
+import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -249,8 +249,11 @@ export function createDefaultState(now = Date.now()) {
       mesocycle: { week: 1, sessionInWeek: 1, totalCompleted: 0 },
       lifts: {},
     },
+    friends: [],
     partnerSync: {
       deviceId: generateSyncDeviceId(),
+      myInviteSecret: generateEphemeralSecret(14),
+      localEmail: '',
     },
     cloudSync: {
       sub: '',
@@ -347,8 +350,12 @@ export function loadState() {
               enabled: false,
               lifts: upgradeLiftsMap(legacy.partner?.lifts, {}),
             },
+            friends: Array.isArray(legacy.friends) ? legacy.friends : [],
             partnerSync: {
               deviceId: legacy.partnerSync?.deviceId || defaults.partnerSync.deviceId,
+              myInviteSecret:
+                legacy.partnerSync?.myInviteSecret || defaults.partnerSync.myInviteSecret,
+              localEmail: legacy.partnerSync?.localEmail || '',
             },
             cloudSync: { ...defaults.cloudSync, ...(legacy.cloudSync || {}) },
             wearable: legWearable,
@@ -387,8 +394,12 @@ export function loadState() {
         enabled: false,
         lifts: upgradeLiftsMap(parsed.partner?.lifts, {}),
       },
+      friends: Array.isArray(parsed.friends) ? parsed.friends : [],
       partnerSync: {
         deviceId: parsed.partnerSync?.deviceId || defaults.partnerSync.deviceId,
+        myInviteSecret:
+          parsed.partnerSync?.myInviteSecret || defaults.partnerSync.myInviteSecret,
+        localEmail: parsed.partnerSync?.localEmail || '',
       },
       cloudSync: { ...defaults.cloudSync, ...(parsed.cloudSync || {}) },
       wearable: mergedWearable,

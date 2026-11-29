@@ -61,8 +61,11 @@ import {
   mergeCloudAndLocalState,
 } from './cloud-sync.js';
 import {
-  TemporaryPartnerGroupEngine,
+  OnlineFriendEngine,
   generateSyncDeviceId,
+  generateEphemeralSecret,
+  normalizeFriendEmail,
+  deriveEmailPairSecret,
 } from './sync.js';
 import {
   renderDeckSegments,
@@ -92,6 +95,9 @@ let didDragPin = false;
 let onboardingDraft = null;
 let pendingPartnerWorkout = null;
 let formUi = { tab: 'guide', machineId: null, stepIndex: null, query: '', rawText: '' };
+let partnerUi = { addTab: 'qr', scanningQr: false };
+let qrScanStream = null;
+let qrScanFrameId = null;
 let toastTimer = null;
 
 const mainEl = document.getElementById('app-main');
@@ -274,8 +280,93 @@ function syncWearableUI(snap) {
   }
 }
 
+function getMyDisplayName() {
+  if (state.athlete?.name && state.athlete.name !== 'You') return state.athlete.name;
+  if (state.cloudSync?.name) return state.cloudSync.name;
+  const em = state.cloudSync?.email || state.partnerSync?.localEmail || '';
+  if (em.includes('@')) return em.split('@')[0];
+  return 'Friend';
+}
+
+function getMyEmail() {
+  return normalizeFriendEmail(state.cloudSync?.email || state.partnerSync?.localEmail || '');
+}
+
+function syncFriendEngineIdentity() {
+  if (!state.partnerSync) {
+    state.partnerSync = {
+      deviceId: generateSyncDeviceId(),
+      myInviteSecret: generateEphemeralSecret(14),
+      localEmail: '',
+    };
+  }
+  if (!state.partnerSync.myInviteSecret) {
+    state.partnerSync.myInviteSecret = generateEphemeralSecret(14);
+  }
+  void partnerGroupEngine.syncIdentityAndFriends({
+    deviceId: state.partnerSync.deviceId,
+    myName: getMyDisplayName(),
+    myEmail: getMyEmail(),
+    myInviteSecret: state.partnerSync.myInviteSecret,
+    friends: state.friends || [],
+  });
+}
+
+function upsertFriendRecord({ pairSecret, name, email = '', rotateQr = false, silent = false }) {
+  if (!pairSecret) return null;
+  if (!Array.isArray(state.friends)) state.friends = [];
+  const normEmail = normalizeFriendEmail(email);
+  const cleanName =
+    String(name || '').trim() ||
+    (normEmail ? normEmail.split('@')[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Friend');
+
+  let existing = state.friends.find(
+    (f) => f.pairSecret === pairSecret || (normEmail && normalizeFriendEmail(f.email) === normEmail)
+  );
+  if (existing) {
+    existing.pairSecret = pairSecret;
+    if (cleanName && cleanName !== 'Friend') existing.name = cleanName;
+    if (normEmail) existing.email = normEmail;
+  } else {
+    existing = {
+      id: `fr_${pairSecret.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}_${Date.now().toString(36).slice(-3)}`,
+      name: cleanName,
+      email: normEmail,
+      pairSecret,
+      addedAt: Date.now(),
+    };
+    state.friends.push(existing);
+  }
+
+  if (rotateQr) {
+    state.partnerSync.myInviteSecret = generateEphemeralSecret(14);
+  }
+
+  saveState(state);
+  syncFriendEngineIdentity();
+  renderAll();
+  if (!silent) {
+    showToast(`✓ Added ${existing.name} to Friends`);
+  }
+  return existing;
+}
+
+function stopQrScanner() {
+  partnerUi.scanningQr = false;
+  if (qrScanFrameId) {
+    cancelAnimationFrame(qrScanFrameId);
+    qrScanFrameId = null;
+  }
+  if (qrScanStream) {
+    try {
+      qrScanStream.getTracks().forEach((t) => t.stop());
+    } catch {}
+    qrScanStream = null;
+  }
+}
+
 let prevPartnerMode = 'off';
-const partnerGroupEngine = new TemporaryPartnerGroupEngine({
+const partnerGroupEngine = new OnlineFriendEngine({
   onStateChange: (pSnap) => {
     const justJoined = prevPartnerMode !== 'grouped' && pSnap.mode === 'grouped';
     prevPartnerMode = pSnap.mode;
@@ -283,7 +374,8 @@ const partnerGroupEngine = new TemporaryPartnerGroupEngine({
     if (pSnap.mode === 'grouped' && sess) {
       sess.tempGroup = {
         groupSecret: partnerGroupEngine.groupSecret,
-        peerName: pSnap.peerName || 'Partner',
+        peerName: pSnap.peerName || 'Friend',
+        friendId: pSnap.activeFriendId || '',
         joinedAt: sess.tempGroup?.joinedAt || Date.now(),
       };
       saveState(state);
@@ -303,6 +395,18 @@ const partnerGroupEngine = new TemporaryPartnerGroupEngine({
         refreshOpenModal();
       }
     }
+  },
+  onFriendPaired: ({ pairSecret, name, email, wasMyQrInvite, silent }) => {
+    upsertFriendRecord({
+      pairSecret,
+      name,
+      email,
+      rotateQr: Boolean(wasMyQrInvite),
+      silent: Boolean(silent),
+    });
+  },
+  onFriendRequestReceived: ({ fromName }) => {
+    showToast(`👋 Friend request from ${fromName}`);
   },
   onPeerGroupSnapshot: (peerMsg) => {
     if (state.athlete?.onboarded === false) return;
@@ -330,7 +434,7 @@ const partnerGroupEngine = new TemporaryPartnerGroupEngine({
         if (snap) partnerGroupEngine.publishGroupSnapshot(snap, { immediate: true });
       }
       if (!hadPartnerBefore && res.active) {
-        showToast(`👥 Joined temporary group with ${res.peerName}`);
+        showToast(`👥 Training session started with ${res.peerName}`);
       }
     }
   },
@@ -343,8 +447,8 @@ const partnerGroupEngine = new TemporaryPartnerGroupEngine({
     renderAll();
     showToast(
       reason === 'finished'
-        ? `${endedBy} finished workout · Group ended`
-        : `${endedBy} left partner group`
+        ? `${endedBy} finished workout · Shared session ended`
+        : `${endedBy} left shared session`
     );
   },
 });
@@ -380,6 +484,9 @@ function renderAll({ immediateSync = false } = {}) {
 // ============================================================================
 
 function openModal(type, title, { fromSettings = false } = {}) {
+  if (activeModal === 'partner' && type !== 'partner') {
+    stopQrScanner();
+  }
   activeModal = type;
   modalFromSettings = Boolean(fromSettings);
   if (modalBackBtnEl) {
@@ -400,7 +507,7 @@ function refreshOpenModal() {
   } else if (activeModal === 'tweak') {
     modalBodyEl.innerHTML = renderTweakModalBody(state, sess, pSnap);
   } else if (activeModal === 'partner') {
-    modalBodyEl.innerHTML = renderPartnerModalBody(state, sess, pSnap);
+    modalBodyEl.innerHTML = renderPartnerModalBody(state, sess, pSnap, partnerUi);
   } else if (activeModal === 'options') {
     modalBodyEl.innerHTML = renderOptionsModalBody(state, sess);
   } else if (activeModal === 'goal') {
@@ -419,6 +526,7 @@ function refreshOpenModal() {
 }
 
 function closeModal() {
+  stopQrScanner();
   activeModal = null;
   modalFromSettings = false;
   editFloorPins = false;
@@ -488,13 +596,38 @@ function getBaseShareUrl() {
   return 'https://sroettger.github.io/Weights/';
 }
 
+function consumeFriendInviteToken(friendTokenEnc) {
+  const data = decodeSharePayload(friendTokenEnc);
+  if (!data || !data.s || String(data.s).length < 6) return false;
+  if (data.s === state.partnerSync?.myInviteSecret) {
+    showToast('That is your own Friend QR code');
+    return false;
+  }
+  const added = upsertFriendRecord({
+    pairSecret: String(data.s),
+    name: String(data.n || 'Friend'),
+    email: String(data.e || ''),
+    rotateQr: false,
+    silent: false,
+  });
+  if (added) {
+    void partnerGroupEngine.announceFriendPair(added.pairSecret);
+    if (state.athlete?.onboarded !== false) {
+      openModal('partner', 'Friends & Shared Workouts');
+    }
+    return true;
+  }
+  return false;
+}
+
 function consumeShareHash() {
   const rawHash = String(window.location.hash || '').replace(/^#/, '');
   if (!rawHash) return;
   const params = new URLSearchParams(rawHash);
+  const friendEnc = params.get('fr');
   const inviteEnc = params.get('invite');
   const partnerWorkoutEnc = params.get('partner_workout');
-  if (!inviteEnc && !partnerWorkoutEnc) return;
+  if (!friendEnc && !inviteEnc && !partnerWorkoutEnc) return;
 
   if (window.history?.replaceState) {
     const cleanUrl = window.location.pathname + window.location.search;
@@ -505,6 +638,10 @@ function consumeShareHash() {
         // Ignore history state errors
       }
     }, 0);
+  }
+
+  if (friendEnc) {
+    consumeFriendInviteToken(friendEnc);
   }
 
   if (inviteEnc) {
@@ -880,7 +1017,7 @@ document.addEventListener('click', (event) => {
       openModal('goal', 'Program & Profile', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-partner-modal':
-      openModal('partner', 'Partner Mode', { fromSettings: activeModal === 'settings' });
+      openModal('partner', 'Friends & Shared Workouts', { fromSettings: activeModal === 'settings' });
       break;
     case 'open-floor-modal':
       openModal('floor', 'Manegg Motion Floor Map', { fromSettings: activeModal === 'settings' });
@@ -944,31 +1081,150 @@ document.addEventListener('click', (event) => {
       break;
     }
 
-    // Per-workout Local-Network Partner Discovery & Temporary Group actions
-    case 'start-partner-discovery': {
-      const myNameIn = modalBodyEl.querySelector('#pf-my-name');
-      if (myNameIn && myNameIn.value.trim()) {
-        state.athlete.name = myNameIn.value.trim();
-        saveState(state);
+    // Online Friends & Shared Workout Session actions
+    case 'start-friend-session': {
+      const fid = btn.dataset.friendId;
+      const friend = (state.friends || []).find((f) => f.id === fid);
+      if (friend) {
+        syncFriendEngineIdentity();
+        void partnerGroupEngine.startSessionWithFriend(friend);
+        showToast(`Sent workout invite to ${friend.name}`);
       }
-      if (!state.partnerSync?.deviceId) {
-        state.partnerSync = { deviceId: generateSyncDeviceId() };
-        saveState(state);
-      }
-      const myLabel =
-        state.athlete.name && state.athlete.name !== 'You' ? state.athlete.name : 'Partner';
-      void partnerGroupEngine.startDiscovery({
-        deviceId: state.partnerSync.deviceId,
-        myName: myLabel,
-      });
-      showToast('📡 Scanning local network for partner…');
       break;
     }
-    case 'confirm-join-partner': {
-      const peerId = btn.dataset.peerId;
-      if (peerId) {
-        partnerGroupEngine.confirmJoinCandidate(peerId);
+    case 'accept-friend-session': {
+      const fid = btn.dataset.friendId;
+      if (fid) {
+        syncFriendEngineIdentity();
+        void partnerGroupEngine.acceptSessionInvite(fid);
       }
+      break;
+    }
+    case 'dismiss-friend-session': {
+      const fid = btn.dataset.friendId;
+      if (fid) {
+        partnerGroupEngine.dismissSessionInvite(fid);
+      }
+      break;
+    }
+    case 'accept-friend-request': {
+      const fromEmail = normalizeFriendEmail(btn.dataset.email || '');
+      const fromName = String(btn.dataset.name || '').trim();
+      const myEmail = getMyEmail();
+      if (fromEmail && myEmail) {
+        const pairSecret = deriveEmailPairSecret(myEmail, fromEmail);
+        partnerGroupEngine.dismissFriendRequest(fromEmail);
+        const added = upsertFriendRecord({
+          pairSecret,
+          name: fromName,
+          email: fromEmail,
+        });
+        if (added) {
+          void partnerGroupEngine.announceFriendPair(pairSecret);
+        }
+      }
+      break;
+    }
+    case 'dismiss-friend-request': {
+      partnerGroupEngine.dismissFriendRequest(btn.dataset.email || '');
+      break;
+    }
+    case 'remove-friend': {
+      const fid = btn.dataset.friendId;
+      const target = (state.friends || []).find((f) => f.id === fid);
+      if (target) {
+        if (partnerGroupEngine.activeFriendId === fid && partnerGroupEngine.mode !== 'off') {
+          void partnerGroupEngine.leaveGroup({ notifyPeer: true });
+          restoreSoloSessionFromGroup(state, sess);
+        }
+        state.friends = (state.friends || []).filter((f) => f.id !== fid);
+        saveState(state);
+        syncFriendEngineIdentity();
+        renderAll();
+        showToast(`Removed ${target.name}`);
+      }
+      break;
+    }
+    case 'set-friend-add-tab': {
+      stopQrScanner();
+      partnerUi.addTab = btn.dataset.tab === 'email' ? 'email' : 'qr';
+      refreshOpenModal();
+      break;
+    }
+    case 'share-friend-qr-link': {
+      syncFriendEngineIdentity();
+      const qrToken = encodeSharePayload({
+        v: 1,
+        s: state.partnerSync.myInviteSecret,
+        n: getMyDisplayName(),
+        e: getMyEmail(),
+      });
+      const url = `${getBaseShareUrl()}#fr=${qrToken}`;
+      void shareOrCopyUrl({
+        url,
+        title: 'Weights — Add Me as a Friend',
+        text: `Tap to add ${getMyDisplayName()} as a workout friend in Weights:`,
+        copyLabel: 'Friend Invite Link',
+      });
+      break;
+    }
+    case 'start-qr-scanner': {
+      if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+        showToast('Point your phone Camera app directly at your friend’s QR code');
+        break;
+      }
+      partnerUi.scanningQr = true;
+      refreshOpenModal();
+      navigator.mediaDevices
+        .getUserMedia({ video: { facingMode: 'environment' } })
+        .then((stream) => {
+          if (!partnerUi.scanningQr) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          qrScanStream = stream;
+          const video = modalBodyEl.querySelector('#qr-scan-video');
+          if (!video) return;
+          video.srcObject = stream;
+          void video.play();
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          const scanLoop = () => {
+            if (!partnerUi.scanningQr || !video) return;
+            detector
+              .detect(video)
+              .then((codes) => {
+                for (const c of codes || []) {
+                  const raw = String(c.rawValue || '');
+                  const m = raw.match(/[#?&]fr=([A-Za-z0-9_-]+)/);
+                  if (m?.[1]) {
+                    stopQrScanner();
+                    consumeFriendInviteToken(m[1]);
+                    refreshOpenModal();
+                    return;
+                  }
+                }
+                if (partnerUi.scanningQr) {
+                  qrScanFrameId = requestAnimationFrame(scanLoop);
+                }
+              })
+              .catch(() => {
+                if (partnerUi.scanningQr) {
+                  qrScanFrameId = requestAnimationFrame(scanLoop);
+                }
+              });
+          };
+          qrScanFrameId = requestAnimationFrame(scanLoop);
+        })
+        .catch(() => {
+          stopQrScanner();
+          refreshOpenModal();
+          showToast('Camera permission denied — use your phone Camera app instead');
+        });
+      break;
+    }
+    case 'stop-qr-scanner': {
+      stopQrScanner();
+      refreshOpenModal();
       break;
     }
     case 'leave-partner-group': {
@@ -977,7 +1233,7 @@ document.addEventListener('click', (event) => {
       restoreSoloSessionFromGroup(state, sess);
       saveState(state);
       renderAll();
-      showToast(wasGrouped ? 'Left partner group · Solo plan restored' : 'Partner search cancelled');
+      showToast(wasGrouped ? 'Left shared session · Solo plan restored' : 'Workout invite cancelled');
       break;
     }
     case 'share-device-invite': {
@@ -1772,12 +2028,34 @@ modalBodyEl.addEventListener('submit', (event) => {
     return;
   }
 
-  if (event.target.id === 'partner-name-form') {
-    const myName = String(fd.get('myName') || '').trim();
-    state.athlete.name = myName || 'You';
-    saveState(state);
-    renderAll({ immediateSync: true });
-    showToast('Name saved');
+  if (event.target.id === 'add-friend-email-form') {
+    const rawMyEmail = String(fd.get('myEmail') || state.cloudSync?.email || state.partnerSync?.localEmail || '').trim();
+    const rawFriendEmail = String(fd.get('friendEmail') || '').trim();
+    const rawFriendName = String(fd.get('friendName') || '').trim();
+
+    const myNorm = normalizeFriendEmail(rawMyEmail);
+    const friendNorm = normalizeFriendEmail(rawFriendEmail);
+    if (!myNorm) {
+      showToast('Enter your email or Sign in with Google first');
+      return;
+    }
+    if (!friendNorm || friendNorm === myNorm) {
+      showToast('Enter a valid friend email address');
+      return;
+    }
+    if (!state.cloudSync?.email) {
+      state.partnerSync.localEmail = myNorm;
+    }
+    const pairSecret = deriveEmailPairSecret(myNorm, friendNorm);
+    const added = upsertFriendRecord({
+      pairSecret,
+      name: rawFriendName,
+      email: friendNorm,
+    });
+    if (added) {
+      syncFriendEngineIdentity();
+      void partnerGroupEngine.announceFriendPair(pairSecret, { targetEmail: friendNorm });
+    }
     return;
   }
 
@@ -2002,6 +2280,7 @@ WearableManager.consumeOAuthRedirect(
       state.wearable.googleHealthAuth = auth;
       saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
       const cloudOk = await syncGoogleAccountAndCloud({ silent: false });
+      syncFriendEngineIdentity();
       if (hasGoogleHealthScope(auth.scope)) {
         void syncGoogleHealthNow({ silent: Boolean(cloudOk) });
       }
@@ -2018,6 +2297,7 @@ WearableManager.consumeOAuthRedirect(
         Date.now() - lastCloud > 5 * 60_000
       ) {
         await syncGoogleAccountAndCloud({ silent: true });
+        syncFriendEngineIdentity();
       }
       const lastGh = Number(state.wearable?.googleHealthSummary?.syncedAt) || 0;
       if (
@@ -2032,17 +2312,19 @@ WearableManager.consumeOAuthRedirect(
     showToast(err?.message || 'Google Sign-In failed');
   });
 
-// Boot: resume an in-progress temporary group ONLY if the current active workout joined one < 2.5h ago
+// Boot: sync online friend channels & resume an in-progress shared session if < 2.5h old
 applyTheme();
+syncFriendEngineIdentity();
 const bootSess = ensureSession();
 if (bootSess?.tempGroup?.groupSecret) {
   const ageMs = Date.now() - (Number(bootSess.tempGroup.joinedAt) || 0);
   if (ageMs < 2.5 * 3600 * 1000 && bootSess.phase !== 'summary') {
     void partnerGroupEngine.joinTemporaryGroup({
       deviceId: state.partnerSync?.deviceId,
-      myName: state.athlete?.name,
+      myName: getMyDisplayName(),
       groupSecret: bootSess.tempGroup.groupSecret,
-      peerName: bootSess.tempGroup.peerName || 'Partner',
+      peerName: bootSess.tempGroup.peerName || 'Friend',
+      friendId: bootSess.tempGroup.friendId || '',
     });
   } else {
     restoreSoloSessionFromGroup(state, bootSess);

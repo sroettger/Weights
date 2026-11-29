@@ -239,6 +239,9 @@ export function buildCloudPayloadFromState(state) {
       formNotes: { ...(state.athlete?.formNotes || {}) },
     },
     floorOverrides: { ...(state.floorOverrides || {}) },
+    friends: Array.isArray(state.friends)
+      ? state.friends.map((f) => ({ ...f }))
+      : [],
     history: historyToSave,
     wearablePrefs: {
       deviceType: state.wearable?.deviceType || 'fitbit_air',
@@ -256,6 +259,28 @@ export function buildCloudPayloadFromState(state) {
 export function computeCloudPayloadDigest(payload) {
   if (!payload) return '';
   return JSON.stringify({ ...payload, updatedAt: 0 });
+}
+
+function mergeFriendsLists(localFriends = [], cloudFriends = []) {
+  const combined = [...(localFriends || []), ...(cloudFriends || [])].filter(
+    (f) => f && f.pairSecret
+  );
+  const bySecret = new Map();
+  for (const f of combined) {
+    const prev = bySecret.get(f.pairSecret);
+    if (!prev) {
+      bySecret.set(f.pairSecret, { ...f });
+    } else {
+      bySecret.set(f.pairSecret, {
+        ...prev,
+        ...f,
+        name: f.name && f.name !== 'Friend' ? f.name : prev.name,
+        email: f.email || prev.email || '',
+        addedAt: Math.min(Number(prev.addedAt) || Date.now(), Number(f.addedAt) || Date.now()),
+      });
+    }
+  }
+  return [...bySecret.values()];
 }
 
 function mergeHistories(localHist = [], cloudHist = []) {
@@ -410,6 +435,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
         formNotes: { ...(cAth.formNotes || {}) },
       },
       floorOverrides: { ...(cloudPayload.floorOverrides || {}) },
+      friends: mergeFriendsLists([], cloudPayload.friends || []),
       history: mergeHistories([], cloudPayload.history || []),
       wearable: {
         ...baseLocal.wearable,
@@ -499,6 +525,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
     floorOverrides: cloudNewer
       ? { ...(baseLocal.floorOverrides || {}), ...(cloudPayload.floorOverrides || {}) }
       : { ...(cloudPayload.floorOverrides || {}), ...(baseLocal.floorOverrides || {}) },
+    friends: mergeFriendsLists(baseLocal.friends, cloudPayload.friends),
     history: mergedHistory,
     wearable: {
       ...baseLocal.wearable,
