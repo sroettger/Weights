@@ -24,6 +24,7 @@ import {
   STANDARD_MESO_WEEKS,
   getSelectableGoalsForUi,
   hasAthleteGoal,
+  isClimberAthlete,
   describeAthleteGoals,
   getMesocyclePhase,
   computeRelativePullInfo,
@@ -37,6 +38,7 @@ import {
 } from './science.js';
 import {
   SPLIT_TEMPLATES,
+  getAvailableSplitsForAthlete,
   getActiveStep,
   getCurrentSetInfo,
 } from './planner.js';
@@ -193,12 +195,14 @@ export function renderOnboardingStage(state, draft = null) {
     daysPerWeek: 3,
     targetMinutes: 45,
     experience: 'moderate',
+    climberMode: false,
   };
 
   const cloudEmail = String(state.cloudSync?.email || '').trim();
   const selectedGoals = getSelectableGoalsForUi(d);
   const goalSummary = describeAthleteGoals({ ...d, goals: selectedGoals, goal: selectedGoals[0] });
   const isBalancedFocus = !Array.isArray(d.focusAreas) || d.focusAreas.length === 0;
+  const isClimberDraft = Boolean(d.climberMode);
 
   const expLevels = [
     { id: 'beginner', label: 'New / Light' },
@@ -263,7 +267,12 @@ export function renderOnboardingStage(state, draft = null) {
         </div>
 
         <div class="sheet-section" style="gap:6px;">
-          <span class="sheet-label">Priority Areas</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span class="sheet-label">Priority Areas</span>
+            <button type="button" class="deck-foot-link ${isClimberDraft ? 'is-walk' : ''}" style="font-size:0.68rem;padding:0;" data-action="onboard-toggle-climber" aria-pressed="${isClimberDraft}">
+              🧗 Climber mode: ${isClimberDraft ? 'On' : 'Off'}
+            </button>
+          </div>
           <div class="pill-row">
             <button type="button" class="seg-btn ${isBalancedFocus ? 'is-active' : ''}" data-action="onboard-toggle-focus" data-area="balanced">Full Body</button>
             ${FOCUS_AREAS.map((f) => {
@@ -993,7 +1002,12 @@ export function renderGoalModalBody(state) {
       }
 
       <div class="sheet-section">
-        <span class="sheet-label">Priority Body Areas</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span class="sheet-label">Priority Body Areas</span>
+          <button type="button" class="seg-btn ${isClimberAthlete(a) ? 'is-active' : ''}" style="padding:4px 9px;font-size:0.72rem;" data-action="toggle-climber-mode" aria-pressed="${isClimberAthlete(a)}">
+            🧗 Climber / Grip-Safe: ${isClimberAthlete(a) ? 'On' : 'Off'}
+          </button>
+        </div>
         <div class="pill-row">
           <button type="button" class="seg-btn ${isBalancedFocus ? 'is-active' : ''}" data-action="toggle-focus-area" data-area="balanced">Full Body</button>
           ${FOCUS_AREAS.map((f) => {
@@ -1991,7 +2005,7 @@ export function renderTweakModalBody(state, session, partnerSnap = null) {
       <div class="sheet-section">
         <span class="sheet-label">Workout Split</span>
         <div class="option-grid-2">
-          ${Object.values(SPLIT_TEMPLATES)
+          ${getAvailableSplitsForAthlete(state.athlete)
             .map(
               (sp) => `
               <button type="button" class="option-card ${curSplit === sp.id ? 'is-selected' : ''}" data-action="select-split" data-split="${sp.id}">

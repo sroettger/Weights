@@ -27,6 +27,7 @@ import {
   getSelectableGoalsForUi,
   applySelectedGoals,
   hasAthleteGoal,
+  isClimberAthlete,
 } from './science.js';
 import {
   createDynamicSession,
@@ -138,12 +139,16 @@ function applyTheme() {
 
 function ensureOnboardingDraft() {
   if (!onboardingDraft) {
-    const hasCustomProfile = Boolean(state.athlete?.name && state.athlete.name !== 'You');
+    const hasCustomProfile = Boolean(
+      state.athlete?.onboarded && state.athlete?.name && state.athlete.name !== 'You'
+    );
+    const prefillName =
+      state.athlete?.name && state.athlete.name !== 'You' ? state.athlete.name : '';
     const initGoals = hasCustomProfile
       ? getSelectableGoalsForUi(state.athlete)
       : ['hypertrophy', 'fat_loss'];
     const draft = {
-      name: hasCustomProfile ? state.athlete.name : '',
+      name: prefillName,
       bodyweightKg: state.athlete?.bodyweightKg || 65,
       age: state.athlete?.age || 33,
       goal: 'hypertrophy',
@@ -157,6 +162,7 @@ function ensureOnboardingDraft() {
       daysPerWeek: state.athlete?.daysPerWeek || 3,
       targetMinutes: state.athlete?.targetMinutes || 45,
       experience: state.athlete?.experience || 'moderate',
+      climberMode: hasCustomProfile ? isClimberAthlete(state.athlete) : false,
     };
     applySelectedGoals(draft, initGoals);
     onboardingDraft = draft;
@@ -1149,6 +1155,12 @@ document.addEventListener('click', (event) => {
       renderStageOnly();
       break;
     }
+    case 'onboard-toggle-climber': {
+      const d = syncOnboardingInputsFromDom();
+      d.climberMode = !d.climberMode;
+      renderStageOnly();
+      break;
+    }
 
     // Online Friends & Shared Workout Session actions
     case 'start-friend-session': {
@@ -1733,6 +1745,9 @@ document.addEventListener('click', (event) => {
       } else {
         cur.add(nextGoal);
       }
+      if (typeof state.athlete.climberMode !== 'boolean') {
+        state.athlete.climberMode = isClimberAthlete(state.athlete);
+      }
       applySelectedGoals(state.athlete, [...cur]);
       if (hasAthleteGoal(state.athlete, 'endurance')) {
         state.athlete.cardioGoal = 'cardio_health';
@@ -1742,7 +1757,15 @@ document.addEventListener('click', (event) => {
       if (!hasAthleteGoal(state.athlete, 'max_strength') && state.athlete.mesocycle.week > 5) {
         state.athlete.mesocycle.week = ((state.athlete.mesocycle.week - 1) % 5) + 1;
       }
-      saveState(state);
+      if (sess.phase === 'briefing') rebuildBriefingSession({ useRecommended: true });
+      else saveState(state);
+      refreshOpenModal();
+      break;
+    }
+    case 'toggle-climber-mode': {
+      state.athlete.climberMode = !isClimberAthlete(state.athlete);
+      if (sess.phase === 'briefing') rebuildBriefingSession({ useRecommended: true });
+      else saveState(state);
       refreshOpenModal();
       break;
     }
@@ -1750,7 +1773,8 @@ document.addEventListener('click', (event) => {
       const blk = parseInt(btn.dataset.block, 10) || 1;
       state.athlete.mesocycle.week = blk === 2 ? 5 : 1;
       state.athlete.mesocycle.sessionInWeek = 1;
-      saveState(state);
+      if (sess.phase === 'briefing') rebuildBriefingSession();
+      else saveState(state);
       refreshOpenModal();
       break;
     }
@@ -1758,7 +1782,8 @@ document.addEventListener('click', (event) => {
       const w = parseInt(btn.dataset.week, 10) || 1;
       state.athlete.mesocycle.week = w;
       state.athlete.mesocycle.sessionInWeek = 1;
-      saveState(state);
+      if (sess.phase === 'briefing') rebuildBriefingSession();
+      else saveState(state);
       refreshOpenModal();
       break;
     }
@@ -1768,7 +1793,8 @@ document.addEventListener('click', (event) => {
         state.athlete.mesocycle.week = 5;
         state.athlete.mesocycle.sessionInWeek = 1;
       }
-      saveState(state);
+      if (sess.phase === 'briefing') rebuildBriefingSession();
+      else saveState(state);
       refreshOpenModal();
       break;
     }
@@ -1785,13 +1811,15 @@ document.addEventListener('click', (event) => {
         }
         state.athlete.focusAreas = [...cur];
       }
-      saveState(state);
+      if (sess.phase === 'briefing') rebuildBriefingSession({ useRecommended: true });
+      else saveState(state);
       refreshOpenModal();
       break;
     }
     case 'set-cardio-goal': {
       state.athlete.cardioGoal = btn.dataset.cardio;
-      saveState(state);
+      if (sess.phase === 'briefing') rebuildBriefingSession();
+      else saveState(state);
       refreshOpenModal();
       break;
     }
@@ -2029,6 +2057,7 @@ mainEl.addEventListener('submit', (event) => {
       age,
       maxHr,
       experience: d.experience || 'moderate',
+      climberMode: Boolean(d.climberMode),
       cardioGoal:
         d.cardioGoal ||
         (selectedGoals.includes('fat_loss') && !selectedGoals.includes('endurance')
@@ -2038,6 +2067,8 @@ mainEl.addEventListener('submit', (event) => {
       daysPerWeek: d.daysPerWeek || 3,
       targetMinutes: d.targetMinutes || 45,
       lastWorkoutAt: null,
+      lastSplitId: null,
+      lastUpperSplitId: null,
       mesocycle: { week: 1, sessionInWeek: 1, totalCompleted: 0 },
       lifts: buildPersonalizedInitialLifts(bw, d.experience || 'moderate'),
     };

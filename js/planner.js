@@ -17,6 +17,7 @@ import {
   derivePrimaryGoalId,
   normalizeAthleteGoals,
   hasAthleteGoal,
+  isClimberAthlete,
   getMesocyclePhase,
   evaluateReadiness,
   totalMechanicalKg,
@@ -40,6 +41,7 @@ export const SPLIT_TEMPLATES = {
   upper_push_pull: {
     id: 'upper_push_pull',
     code: 'A',
+    family: 'upper',
     name: 'Upper Pull, Chest & Core',
     short: 'A · Upper + Core',
     candidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_abs_mat', 'm_cable_pull', 'm_butterfly'],
@@ -49,6 +51,7 @@ export const SPLIT_TEMPLATES = {
   finger_safe_lower: {
     id: 'finger_safe_lower',
     code: 'B',
+    family: 'lower',
     name: 'Lower Body, Posterior & Shoulders',
     short: 'B · Lower + Shoulders',
     candidates: ['m_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_cable_pull', 'm_lower_back', 'm_calf'],
@@ -58,6 +61,7 @@ export const SPLIT_TEMPLATES = {
   power_vo2: {
     id: 'power_vo2',
     code: 'C',
+    family: 'full',
     name: 'Full-Body Power + VO₂max',
     short: 'C · Power + VO₂',
     candidates: ['m_pullup', 'm_hip_thrust', 'm_smith_incline', 'm_ab_crunch', 'm_leg_curl', 'm_low_row'],
@@ -67,6 +71,7 @@ export const SPLIT_TEMPLATES = {
   cardio_core: {
     id: 'cardio_core',
     code: 'R',
+    family: 'recovery',
     name: 'Active Recovery · Cardio & Core',
     short: 'Recovery',
     candidates: ['m_abs_mat', 'm_cable_pull', 'm_calf'],
@@ -75,15 +80,190 @@ export const SPLIT_TEMPLATES = {
   },
 };
 
-const SPLIT_ROTATION = ['finger_safe_lower', 'upper_push_pull', 'power_vo2'];
-const TWO_DAY_ROTATION = ['finger_safe_lower', 'power_vo2'];
+export const CADENCE_SPLIT_TEMPLATES = {
+  ...SPLIT_TEMPLATES,
+  full_body_a: {
+    id: 'full_body_a',
+    code: 'A',
+    family: 'full',
+    name: 'Full Body A · Squat, Push & Pull',
+    short: 'A · Full Body',
+    candidates: ['m_seated_leg_press', 'm_chest_press', 'm_lat_pull', 'm_leg_curl', 'm_abs_mat', 'm_shoulder_press'],
+    hypertrophyCandidates: ['m_seated_leg_press', 'm_chest_press', 'm_lat_pull', 'm_leg_curl', 'm_abs_mat', 'm_shoulder_press'],
+    cardioMode: 'zone2',
+  },
+  full_body_b: {
+    id: 'full_body_b',
+    code: 'B',
+    family: 'full',
+    name: 'Full Body B · Glutes, Incline & Row',
+    short: 'B · Full Body',
+    candidates: ['m_hip_thrust', 'm_smith_incline', 'm_low_row', 'm_leg_ext', 'm_ab_crunch', 'm_pullup'],
+    hypertrophyCandidates: ['m_hip_thrust', 'm_smith_incline', 'm_low_row', 'm_leg_ext', 'm_ab_crunch', 'm_pullup'],
+    cardioMode: 'vo2_4x3',
+  },
+  lower_a: {
+    id: 'lower_a',
+    code: 'L1',
+    family: 'lower',
+    name: 'Lower A · Squat, Glutes & Hamstrings',
+    short: 'L1 · Lower + Glutes',
+    candidates: ['m_seated_leg_press', 'm_hip_thrust', 'm_leg_curl', 'm_abs_mat', 'm_calf', 'm_leg_ext'],
+    hypertrophyCandidates: ['m_seated_leg_press', 'm_hip_thrust', 'm_leg_curl', 'm_abs_mat', 'm_calf', 'm_leg_ext'],
+    cardioMode: 'zone2',
+  },
+  upper_a: {
+    id: 'upper_a',
+    code: 'U1',
+    family: 'upper',
+    name: 'Upper A · Lat Pull, Chest & Shoulders',
+    short: 'U1 · Upper Push/Pull',
+    candidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_cable_pull'],
+    hypertrophyCandidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_cable_pull'],
+    cardioMode: 'zone2',
+  },
+  lower_b: {
+    id: 'lower_b',
+    code: 'L2',
+    family: 'lower',
+    name: 'Lower B · Hip Thrust, Quads & Core',
+    short: 'L2 · Glutes + Quads',
+    candidates: ['m_hip_thrust', 'm_leg_ext', 'm_leg_curl', 'm_ab_crunch', 'm_seated_leg_press', 'm_calf'],
+    hypertrophyCandidates: ['m_hip_thrust', 'm_leg_ext', 'm_leg_curl', 'm_ab_crunch', 'm_seated_leg_press', 'm_calf'],
+    cardioMode: 'zone2',
+  },
+  upper_b: {
+    id: 'upper_b',
+    code: 'U2',
+    family: 'upper',
+    name: 'Upper B · Neutral Pull, Incline & Rear Delt',
+    short: 'U2 · Upper Sculpt',
+    candidates: ['m_pullup', 'm_smith_incline', 'm_low_row', 'm_cable_pull', 'm_shoulder_press', 'm_butterfly'],
+    hypertrophyCandidates: ['m_pullup', 'm_smith_incline', 'm_low_row', 'm_cable_pull', 'm_shoulder_press', 'm_butterfly'],
+    cardioMode: 'vo2_4x3',
+  },
+};
+
+const CLIMBER_SPLIT_ROTATION = ['finger_safe_lower', 'upper_push_pull', 'power_vo2'];
+const CLIMBER_TWO_DAY_ROTATION = ['finger_safe_lower', 'power_vo2'];
 
 function normalizeSplitId(id) {
-  if (SPLIT_TEMPLATES[id]) return id;
+  if (CADENCE_SPLIT_TEMPLATES[id]) return id;
   if (id === 'pull_posterior') return 'upper_push_pull';
   if (id === 'lower_push') return 'finger_safe_lower';
   if (id === 'full_force_vo2') return 'power_vo2';
   return null;
+}
+
+function getSplitTemplateById(id) {
+  const norm = normalizeSplitId(id);
+  return (norm && CADENCE_SPLIT_TEMPLATES[norm]) || SPLIT_TEMPLATES.upper_push_pull;
+}
+
+function isLowerSplitId(id) {
+  return id === 'finger_safe_lower' || id === 'lower_a' || id === 'lower_b';
+}
+
+function athleteRunsVo2OnIntervalSplit(athlete) {
+  const wantsFatLoss = hasAthleteGoal(athlete, 'fat_loss') || athlete?.cardioGoal === 'fat_burn';
+  const wantsEndurance = hasAthleteGoal(athlete, 'endurance');
+  const cardioId = athlete?.cardioGoal || 'cardio_health';
+  if (cardioId === 'minimal') return false;
+  return Boolean(wantsEndurance || (cardioId === 'cardio_health' && !wantsFatLoss));
+}
+
+export function resolveSplitDisplayMeta(split, athlete, cardioRx = null) {
+  if (!split) return { code: 'A', name: 'Custom Workout', short: 'Workout' };
+  const isClimber = isClimberAthlete(athlete);
+  const areas = Array.isArray(athlete?.focusAreas) ? athlete.focusAreas : [];
+  const wantsStrength = hasAthleteGoal(athlete, 'max_strength');
+  const isVo2 = cardioRx
+    ? String(cardioRx.protocol || '').startsWith('vo2')
+    : split.cardioMode === 'vo2_4x3' && athleteRunsVo2OnIntervalSplit(athlete);
+  const hasCardio = cardioRx ? cardioRx.cardioMin >= 6 : athlete?.cardioGoal !== 'minimal';
+
+  if (split.id === 'finger_safe_lower' && !isClimber) {
+    const hasCoreOrBalanced = areas.includes('core') || areas.length === 0;
+    return {
+      code: 'B',
+      name: hasCoreOrBalanced ? 'Lower Body, Glutes & Core' : 'Lower Body, Glutes & Quads',
+      short: 'B · Lower + Glutes',
+    };
+  }
+
+  if (split.id === 'upper_push_pull' && !isClimber) {
+    return {
+      code: 'A',
+      name: 'Upper Push, Pull & Shoulders',
+      short: 'A · Upper Body',
+    };
+  }
+
+  if (split.id === 'power_vo2') {
+    if (isClimber || (wantsStrength && isVo2)) {
+      return { code: 'C', name: 'Full-Body Power + VO₂max', short: 'C · Power + VO₂' };
+    }
+    if (isVo2) {
+      return { code: 'C', name: 'Full-Body Sculpt + VO₂max', short: 'C · Full Body + VO₂' };
+    }
+    if (wantsStrength) {
+      return {
+        code: 'C',
+        name: hasCardio ? 'Full-Body Strength + Zone 2' : 'Full-Body Strength & Core',
+        short: 'C · Full Body',
+      };
+    }
+    return {
+      code: 'C',
+      name: hasCardio ? 'Full-Body Sculpt + Zone 2' : 'Full-Body Sculpt & Core',
+      short: 'C · Full Body',
+    };
+  }
+
+  return {
+    code: split.code,
+    name: split.name,
+    short: split.short || split.name,
+  };
+}
+
+export function getAthleteSplitRotation(athlete) {
+  const days = Math.max(2, Math.min(4, Number(athlete?.daysPerWeek) || 3));
+  const isClimber = isClimberAthlete(athlete);
+  const areas = Array.isArray(athlete?.focusAreas) ? athlete.focusAreas : [];
+  const prefersUpperFirst =
+    areas.length > 0 &&
+    !areas.includes('glutes') &&
+    !areas.includes('legs') &&
+    (areas.includes('pull') || areas.includes('push'));
+
+  if (isClimber) {
+    return days === 2 ? CLIMBER_TWO_DAY_ROTATION : CLIMBER_SPLIT_ROTATION;
+  }
+  if (days === 2) {
+    return areas.includes('glutes') && !areas.includes('legs')
+      ? ['full_body_b', 'full_body_a']
+      : ['full_body_a', 'full_body_b'];
+  }
+  if (days === 4) {
+    return prefersUpperFirst
+      ? ['upper_a', 'lower_a', 'upper_b', 'lower_b']
+      : ['lower_a', 'upper_a', 'lower_b', 'upper_b'];
+  }
+  return prefersUpperFirst
+    ? ['upper_push_pull', 'finger_safe_lower', 'power_vo2']
+    : ['finger_safe_lower', 'upper_push_pull', 'power_vo2'];
+}
+
+export function getAvailableSplitsForAthlete(athlete) {
+  const rotationIds = getAthleteSplitRotation(athlete);
+  const items = rotationIds.map((id) => {
+    const sp = getSplitTemplateById(id);
+    const meta = resolveSplitDisplayMeta(sp, athlete, null);
+    return { ...sp, code: meta.code, name: meta.name, short: meta.short };
+  });
+  items.push(SPLIT_TEMPLATES.cardio_core);
+  return items;
 }
 
 export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
@@ -94,25 +274,38 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
     };
   }
 
+  const isClimber = isClimberAthlete(athlete);
   const normLast = normalizeSplitId(athlete.lastSplitId);
-  const rotation = Number(athlete.daysPerWeek) === 2 ? TWO_DAY_ROTATION : SPLIT_ROTATION;
-  const rotLast = rotation.includes(normLast) ? normLast : 'finger_safe_lower';
-  const lastIdx = rotation.indexOf(rotLast);
-  const nextSplit = rotation[(lastIdx + 1) % rotation.length];
+  const rotation = getAthleteSplitRotation(athlete);
+
+  let nextSplit = rotation[0];
+  if (normLast && rotation.includes(normLast)) {
+    nextSplit = rotation[(rotation.indexOf(normLast) + 1) % rotation.length];
+  } else if (normLast) {
+    // Smoothly bridge across split families if the athlete changed daysPerWeek or climberMode
+    const lastFamily = getSplitTemplateById(normLast).family;
+    const diffFamily = rotation.find((id) => getSplitTemplateById(id).family !== lastFamily);
+    nextSplit = diffFamily || rotation[0];
+  }
+
+  const lowerOption = rotation.find((id) => isLowerSplitId(id)) || 'finger_safe_lower';
+  const upperOptions = rotation.filter((id) => !isLowerSplitId(id));
   const altUpperSplit =
-    Number(athlete.daysPerWeek) === 2
+    upperOptions.length === 0
       ? 'power_vo2'
-      : athlete.lastUpperSplitId === 'upper_push_pull'
-      ? 'power_vo2'
-      : 'upper_push_pull';
+      : upperOptions.length === 1
+      ? upperOptions[0]
+      : athlete.lastUpperSplitId === upperOptions[0]
+      ? upperOptions[1]
+      : upperOptions[0];
 
   // Acute grip/wrist protection or recent grip-intensive activity (<36h, >=25 min):
-  // prefer Lower & Shoulders Split B ONCE, then alternate cleanly across Upper A & Power C.
+  // prefer Lower split ONCE, then alternate cleanly across Upper / Full-Body splits.
   if (athlete.jointFlags?.fingers && now - athlete.jointFlags.fingers < 36 * 3600000) {
-    if (normLast !== 'finger_safe_lower') {
+    if (!isLowerSplitId(normLast)) {
       return {
-        splitId: 'finger_safe_lower',
-        reason: 'Grip resting · Lower body & shoulders',
+        splitId: lowerOption,
+        reason: isClimber ? 'Grip resting · Lower body & shoulders' : 'Grip resting · Lower body & glutes',
       };
     }
     return {
@@ -128,10 +321,10 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
     now - athlete.recentClimbingAt < 36 * 3600000 &&
     climbMin >= 25
   ) {
-    if (normLast !== 'finger_safe_lower') {
+    if (!isLowerSplitId(normLast)) {
       return {
-        splitId: 'finger_safe_lower',
-        reason: 'Recent grip activity · Lower body & shoulders',
+        splitId: lowerOption,
+        reason: isClimber ? 'Recent grip activity · Lower body & shoulders' : 'Recent grip activity · Lower body & glutes',
       };
     }
     return {
@@ -141,11 +334,23 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
   }
 
   const lastTxt = athlete.lastWorkoutAt ? `Last workout ${formatRelativeDays(athlete.lastWorkoutAt, now)} · ` : '';
+  const runsVo2 = athleteRunsVo2OnIntervalSplit(athlete);
+  const cardTxt = athlete?.cardioGoal === 'minimal' ? 'core' : runsVo2 ? 'VO₂ intervals' : 'Zone 2 burn';
   const reasonMap = {
-    upper_push_pull: `${lastTxt}Upper body & core focus`,
-    finger_safe_lower: `${lastTxt}Lower body & shoulders`,
-    power_vo2: Number(athlete.daysPerWeek) === 2 ? 'Full-body strength & VO₂ intervals' : 'Full-body strength + weekly intervals',
+    upper_push_pull: isClimber ? `${lastTxt}Upper body & core focus` : `${lastTxt}Upper push, pull & shoulders`,
+    finger_safe_lower: isClimber ? `${lastTxt}Lower body & shoulders` : `${lastTxt}Lower body, glutes & core`,
+    power_vo2: `${lastTxt}Full-body sculpt + ${cardTxt}`,
+    full_body_a: `${lastTxt}Full-body squat, push & pull`,
+    full_body_b: `${lastTxt}Full-body glutes, incline & ${cardTxt}`,
+    lower_a: `${lastTxt}Lower A · Squat, glutes & hamstrings`,
+    upper_a: `${lastTxt}Upper A · Pull, chest & shoulders`,
+    lower_b: `${lastTxt}Lower B · Hip thrust, quads & core`,
+    upper_b: `${lastTxt}Upper B · Incline, neutral pull & ${cardTxt}`,
   };
+  if (isClimber && nextSplit === 'power_vo2') {
+    reasonMap.power_vo2 =
+      Number(athlete.daysPerWeek) === 2 ? 'Full-body strength & VO₂ intervals' : 'Full-body strength + weekly intervals';
+  }
 
   return {
     splitId: nextSplit,
@@ -224,7 +429,7 @@ function orderStationsByPriorityAndFloor(stations, goalId, floorOverrides = {}) 
 }
 
 function pickWarmupMachine(athlete, splitId, firstLift, meso, floorOverrides = {}, now = Date.now()) {
-  if (splitId === 'finger_safe_lower' || meso?.deload) {
+  if (isLowerSplitId(splitId) || meso?.deload) {
     const bike = getMachineById('c_bike');
     if (bike && !isJointFlagActive(athlete, bike, now)) return bike;
   }
@@ -537,6 +742,213 @@ function estimateSetsDurationSec(sets) {
   return sets.reduce((acc, s) => acc + 35 + (s.restSec || 90), 0);
 }
 
+function buildSplitCandidateIds(split, athlete, maxLifts) {
+  if (split.cardioMode === 'dedicated') {
+    return [...(split.candidates || ['m_abs_mat', 'm_cable_pull', 'm_calf'])];
+  }
+
+  const activeGoals = normalizeAthleteGoals(athlete);
+  const isLegacyBodyFocus = activeGoals.length === 1 && activeGoals[0] === 'body_focus';
+  const isClimber = isClimberAthlete(athlete);
+  const areas = Array.isArray(athlete.focusAreas) ? athlete.focusAreas : [];
+  const hasFocus = (id) => areas.includes(id);
+  const isBalanced = areas.length === 0;
+  const wantsMuscle = hasAthleteGoal(athlete, 'hypertrophy');
+  const wantsStrength = hasAthleteGoal(athlete, 'max_strength');
+
+  // Preserve exact climber candidate tables when Climbing / Grip-Safe mode is active
+  if (isClimber || isLegacyBodyFocus) {
+    const baseCandidates =
+      wantsMuscle && !wantsStrength && split.hypertrophyCandidates
+        ? [...split.hypertrophyCandidates]
+        : [...split.candidates];
+
+    const hasCustomClimberFocus =
+      areas.length > 0 && !(areas.length === 2 && areas.includes('pull') && areas.includes('core'));
+    if (!isLegacyBodyFocus && !hasCustomClimberFocus) {
+      return baseCandidates;
+    }
+
+    const keepCount = isLegacyBodyFocus ? 2 : Math.max(2, maxLifts - 1);
+    const maxInject = isLegacyBodyFocus ? 2 : 1;
+    const skeletonKeep = baseCandidates.slice(0, keepCount);
+    const injected = [];
+    const activeSet = new Set(skeletonKeep);
+    const targetAreas = areas.length ? areas : ['pull', 'core'];
+    const hitsArea = (m, area) =>
+      area?.id === 'glutes'
+        ? (m?.muscles?.glutes || 0) >= 0.85
+        : area?.muscles.some((mus) => (m?.muscles?.[mus] || 0) >= 0.7);
+    const splitCompatibleAreas =
+      isLowerSplitId(split.id)
+        ? new Set(['glutes', 'legs'])
+        : split.id === 'upper_push_pull'
+        ? new Set(['pull', 'push', 'core'])
+        : null;
+
+    for (const areaId of targetAreas) {
+      if (injected.length >= maxInject) break;
+      if (!isLegacyBodyFocus && splitCompatibleAreas && !splitCompatibleAreas.has(areaId)) continue;
+      const area = FOCUS_AREAS.find((f) => f.id === areaId);
+      if (!area) continue;
+      const existingHits = [...activeSet].filter((id) => hitsArea(getMachineById(id), area)).length;
+      if (existingHits >= (isLegacyBodyFocus ? 2 : 1)) continue;
+      const pool = [...baseCandidates.map((id) => getMachineById(id)), ...GYM_MACHINES].filter(
+        (m, idx, arr) =>
+          m &&
+          m.loadType !== 'cardio' &&
+          m.id !== 'm_lower_back' &&
+          !activeSet.has(m.id) &&
+          arr.findIndex((x) => x?.id === m.id) === idx &&
+          hitsArea(m, area)
+      );
+      if (pool[0]) {
+        injected.push(pool[0].id);
+        activeSet.add(pool[0].id);
+      }
+    }
+    return [...new Set([...skeletonKeep, ...injected, ...baseCandidates])];
+  }
+
+  // Non-climber Weekly Split & Volume Solver:
+  // Promotes Priority Areas directly INSIDE the 3- (30m), 4- (45m), or 5-lift (60m) budget
+  // while guaranteeing balanced weekly Quads, Glutes, Hamstrings, Push, Pull, and varied Core.
+  const legPressId =
+    wantsStrength && athlete.experience === 'experienced' ? 'm_leg_press' : 'm_seated_leg_press';
+  const dedup = (arr) => [...new Set(arr.filter(Boolean))];
+
+  switch (split.id) {
+    case 'finger_safe_lower': {
+      if (maxLifts <= 3) {
+        return hasFocus('legs') && !hasFocus('glutes')
+          ? dedup([legPressId, 'm_leg_curl', 'm_leg_ext', 'm_hip_thrust', 'm_calf'])
+          : dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_leg_ext', 'm_calf']);
+      }
+      if (maxLifts === 4) {
+        return hasFocus('core') || isBalanced
+          ? dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_abs_mat', 'm_leg_ext', 'm_calf'])
+          : dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_leg_ext', 'm_calf', 'm_abs_mat']);
+      }
+      return hasFocus('core')
+        ? dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_leg_ext', 'm_abs_mat', 'm_calf'])
+        : dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_leg_ext', 'm_calf', 'm_abs_mat']);
+    }
+
+    case 'upper_push_pull': {
+      return dedup([
+        'm_lat_pull',
+        'm_chest_press',
+        'm_low_row',
+        'm_shoulder_press',
+        'm_butterfly',
+        'm_cable_pull',
+      ]);
+    }
+
+    case 'power_vo2': {
+      if (maxLifts <= 3) {
+        if (hasFocus('core')) {
+          const lower3 = hasFocus('legs') && !hasFocus('glutes') ? 'm_leg_ext' : 'm_hip_thrust';
+          return dedup([lower3, 'm_smith_incline', 'm_ab_crunch', 'm_pullup', 'm_leg_ext']);
+        }
+        return dedup([
+          'm_hip_thrust',
+          'm_smith_incline',
+          hasFocus('legs') ? 'm_leg_ext' : 'm_pullup',
+          'm_ab_crunch',
+        ]);
+      }
+      if (maxLifts === 4) {
+        if (hasFocus('glutes') && hasFocus('core')) {
+          const upperSlot = hasFocus('push') ? 'm_smith_incline' : 'm_pullup';
+          return dedup(['m_hip_thrust', 'm_leg_ext', upperSlot, 'm_ab_crunch', 'm_smith_incline']);
+        }
+        if (hasFocus('glutes') && !hasFocus('core')) {
+          return dedup([
+            'm_hip_thrust',
+            'm_leg_ext',
+            'm_smith_incline',
+            hasFocus('legs') ? 'm_calf' : 'm_pullup',
+            'm_ab_crunch',
+          ]);
+        }
+        if (hasFocus('legs') && !hasFocus('core')) {
+          return dedup(['m_leg_ext', 'm_calf', 'm_smith_incline', 'm_pullup', 'm_hip_thrust']);
+        }
+        return dedup(['m_leg_ext', 'm_smith_incline', 'm_pullup', 'm_ab_crunch', 'm_hip_thrust']);
+      }
+      // 60m (5 lifts): place Core ahead of 2nd upper lift so 4-set hypertrophy VO2 budgets still keep Core
+      if (hasFocus('legs') && !hasFocus('core')) {
+        return dedup(['m_hip_thrust', 'm_leg_ext', 'm_pullup', 'm_smith_incline', 'm_calf', 'm_ab_crunch']);
+      }
+      return dedup(['m_hip_thrust', 'm_leg_ext', 'm_pullup', 'm_ab_crunch', 'm_smith_incline', 'm_calf']);
+    }
+
+    case 'full_body_a': {
+      if (maxLifts <= 3) {
+        return dedup([legPressId, 'm_chest_press', 'm_lat_pull', 'm_leg_curl', 'm_abs_mat']);
+      }
+      if (maxLifts === 4 && hasFocus('core')) {
+        return dedup([legPressId, 'm_chest_press', 'm_lat_pull', 'm_abs_mat', 'm_leg_curl']);
+      }
+      return dedup([legPressId, 'm_chest_press', 'm_lat_pull', 'm_leg_curl', 'm_abs_mat']);
+    }
+
+    case 'full_body_b': {
+      if (maxLifts <= 3) {
+        return hasFocus('core')
+          ? dedup(['m_hip_thrust', 'm_low_row', 'm_ab_crunch', 'm_smith_incline', 'm_leg_ext'])
+          : dedup(['m_hip_thrust', 'm_smith_incline', 'm_low_row', 'm_leg_ext', 'm_ab_crunch']);
+      }
+      if (maxLifts === 4 && (hasFocus('core') || isBalanced)) {
+        return dedup(['m_hip_thrust', 'm_smith_incline', 'm_low_row', 'm_ab_crunch', 'm_leg_ext']);
+      }
+      return dedup(['m_hip_thrust', 'm_smith_incline', 'm_low_row', 'm_leg_ext', 'm_ab_crunch']);
+    }
+
+    case 'lower_a': {
+      if (maxLifts <= 3) {
+        return dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_abs_mat', 'm_calf']);
+      }
+      if (maxLifts === 4 && hasFocus('legs') && !hasFocus('core')) {
+        return dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_calf', 'm_abs_mat']);
+      }
+      if (maxLifts >= 5) {
+        return dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_calf', 'm_abs_mat', 'm_leg_ext']);
+      }
+      return dedup([legPressId, 'm_hip_thrust', 'm_leg_curl', 'm_abs_mat', 'm_calf']);
+    }
+
+    case 'upper_a': {
+      return dedup(['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_cable_pull']);
+    }
+
+    case 'lower_b': {
+      if (maxLifts <= 3) {
+        return hasFocus('core')
+          ? dedup(['m_hip_thrust', 'm_leg_ext', 'm_ab_crunch', 'm_leg_curl'])
+          : dedup(['m_hip_thrust', 'm_leg_ext', 'm_leg_curl', 'm_ab_crunch']);
+      }
+      if (maxLifts === 4 && hasFocus('legs') && !hasFocus('core')) {
+        return dedup(['m_hip_thrust', legPressId, 'm_leg_ext', 'm_calf', 'm_leg_curl']);
+      }
+      if (maxLifts >= 5) {
+        return dedup(['m_hip_thrust', legPressId, 'm_leg_ext', 'm_leg_curl', 'm_ab_crunch', 'm_calf']);
+      }
+      return dedup(['m_hip_thrust', 'm_leg_ext', 'm_leg_curl', 'm_ab_crunch', legPressId]);
+    }
+
+    case 'upper_b': {
+      return hasFocus('push')
+        ? dedup(['m_pullup', 'm_smith_incline', 'm_low_row', 'm_shoulder_press', 'm_cable_pull', 'm_butterfly'])
+        : dedup(['m_pullup', 'm_smith_incline', 'm_low_row', 'm_cable_pull', 'm_shoulder_press', 'm_butterfly']);
+    }
+
+    default:
+      return [...(split.candidates || [])];
+  }
+}
+
 export function createDynamicSession(state, options = {}) {
   const now = options.now || Date.now();
   const athlete = state.athlete;
@@ -546,81 +958,19 @@ export function createDynamicSession(state, options = {}) {
   const rec = recommendTodaySplit(athlete, readiness, now);
 
   const requestedSplit = normalizeSplitId(options.splitOverride) || rec.splitId;
-  const split = SPLIT_TEMPLATES[requestedSplit] || SPLIT_TEMPLATES.upper_push_pull;
+  const split = getSplitTemplateById(requestedSplit);
   const targetMinutes = Number(options.durationMin || athlete.targetMinutes) || 45;
   const cardioProfile = CARDIO_PROFILES[athlete.cardioGoal] || CARDIO_PROFILES.cardio_health;
   const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete);
   const activeGoals = normalizeAthleteGoals(athlete);
-  const isLegacyBodyFocus = activeGoals.length === 1 && activeGoals[0] === 'body_focus';
 
   const cardioRx = resolveCardioPrescription(split, cardioProfile, targetMinutes, meso, athlete);
   let cardioMin = cardioRx.cardioMin;
   const warmupMin = targetMinutes <= 34 ? 4 : 5;
 
-  const baseCandidates =
-    hasAthleteGoal(athlete, 'hypertrophy') &&
-    !hasAthleteGoal(athlete, 'max_strength') &&
-    split.hypertrophyCandidates
-      ? [...split.hypertrophyCandidates]
-      : [...split.candidates];
-
-  let candidateIds = [...baseCandidates];
-
-  // Priority Body Areas: preserve primary split compounds, then promote/inject chosen focus areas
-  const hasExplicitFocus = Array.isArray(athlete.focusAreas) && athlete.focusAreas.length > 0;
-  if (
-    split.cardioMode !== 'dedicated' &&
-    (isLegacyBodyFocus || (hasExplicitFocus && !hasAthleteGoal(athlete, 'max_strength')))
-  ) {
-    const keepCount = isLegacyBodyFocus ? 2 : 3;
-    const maxInject = isLegacyBodyFocus ? 2 : 1;
-    const skeletonKeep = baseCandidates.slice(0, keepCount);
-    const injected = [];
-    const activeSet = new Set(skeletonKeep);
-    const areas = hasExplicitFocus ? athlete.focusAreas : ['pull', 'core'];
-
-    const hitsArea = (m, area) =>
-      area?.id === 'glutes'
-        ? (m?.muscles?.glutes || 0) >= 0.85
-        : area?.muscles.some((mus) => (m?.muscles?.[mus] || 0) >= 0.7);
-
-    const splitCompatibleAreas =
-      split.id === 'finger_safe_lower'
-        ? new Set(['glutes', 'legs'])
-        : split.id === 'upper_push_pull'
-        ? new Set(['pull', 'push', 'core'])
-        : null;
-
-    for (const areaId of areas) {
-      if (injected.length >= maxInject) break;
-      if (!isLegacyBodyFocus && splitCompatibleAreas && !splitCompatibleAreas.has(areaId)) continue;
-      const area = FOCUS_AREAS.find((f) => f.id === areaId);
-      if (!area) continue;
-      const existingHits = [...activeSet].filter((id) => hitsArea(getMachineById(id), area)).length;
-      if (existingHits >= (isLegacyBodyFocus ? 2 : 1)) continue;
-
-      // Prefer focus stations native to this split first for upper/lower coherence, then wider gym pool
-      const pool = [
-        ...baseCandidates.map((id) => getMachineById(id)),
-        ...GYM_MACHINES,
-      ].filter(
-        (m, idx, arr) =>
-          m &&
-          m.loadType !== 'cardio' &&
-          m.id !== 'm_lower_back' &&
-          !activeSet.has(m.id) &&
-          arr.findIndex((x) => x?.id === m.id) === idx &&
-          hitsArea(m, area)
-      );
-
-      if (pool[0]) {
-        injected.push(pool[0].id);
-        activeSet.add(pool[0].id);
-      }
-    }
-
-    candidateIds = [...new Set([...skeletonKeep, ...injected, ...baseCandidates])];
-  }
+  const minLifts = split.cardioMode === 'dedicated' ? 2 : targetMinutes <= 34 ? 3 : 4;
+  const maxLifts = split.cardioMode === 'dedicated' ? 2 : targetMinutes <= 34 ? 3 : targetMinutes >= 55 ? 5 : 4;
+  const candidateIds = buildSplitCandidateIds(split, athlete, maxLifts);
 
   // Resolve valid, pain-safe candidate machines first
   const resolvedPool = [];
@@ -648,8 +998,6 @@ export function createDynamicSession(state, options = {}) {
 
   // Exact cumulative duration budgeting so 30m / 45m / 60m sessions actually match targetMinutes!
   const chosenMachines = [];
-  const minLifts = split.cardioMode === 'dedicated' ? 2 : targetMinutes <= 34 ? 3 : 4;
-  const maxLifts = split.cardioMode === 'dedicated' ? 2 : targetMinutes <= 34 ? 3 : targetMinutes >= 55 ? 5 : 4;
   const athleteForRx = { ...athlete, targetMinutes };
 
   let runningLiftSec = 0;
@@ -675,7 +1023,7 @@ export function createDynamicSession(state, options = {}) {
   const warmupMachine = pickWarmupMachine(athlete, split.id, warmupSeed, meso, floorOverrides, now);
 
   const climbedRecentlyHard =
-    split.id !== 'finger_safe_lower' &&
+    !isLowerSplitId(split.id) &&
     athlete.recentClimbingAt &&
     now >= athlete.recentClimbingAt &&
     now - athlete.recentClimbingAt < 30 * 3600000 &&
@@ -796,14 +1144,16 @@ export function createDynamicSession(state, options = {}) {
     return sum + estimateSetsDurationSec(st.sets);
   }, 0);
 
+  const splitMeta = resolveSplitDisplayMeta(split, athlete, { ...cardioRx, cardioMin });
+
   return {
     id: `sess_${now}`,
     createdAt: now,
     startedAt: null,
     phase: 'briefing',
     splitId: split.id,
-    splitCode: split.code,
-    splitName: split.name,
+    splitCode: splitMeta.code,
+    splitName: splitMeta.name,
     splitReason: options.splitOverride ? meso.summary : rec.reason,
     mesoWeek: meso.week,
     mesoBlock: meso.block,
@@ -1429,7 +1779,7 @@ export function finalizeSessionToPlan(state, session, wearableSnap = null) {
     advanceEntityMesocycle(athlete, targetDays);
     athlete.lastWorkoutAt = now;
     athlete.lastSplitId = session.splitId;
-    if (session.splitId === 'upper_push_pull' || session.splitId === 'power_vo2') {
+    if (!isLowerSplitId(session.splitId)) {
       athlete.lastUpperSplitId = session.splitId;
     }
     if (state.partner?.enabled) {
@@ -1574,16 +1924,18 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
     notes.push(`${mins}m workout`);
   }
 
-  // Grip / forearm fatigue -> switch to Lower & Shoulders Split B or swap grip-heavy stations
+  // Grip / forearm fatigue -> switch to Lower split or swap grip-heavy stations
   if (q.includes('climb') || q.includes('boulder') || q.includes('finger') || q.includes('forearm') || q.includes('grip') || q.includes('wrist') || q.includes('skin')) {
-    if (session.splitId !== 'finger_safe_lower' && !q.includes('upper')) {
+    const rot = getAthleteSplitRotation(athlete);
+    const lowerTarget = rot.find((id) => isLowerSplitId(id)) || 'finger_safe_lower';
+    if (!isLowerSplitId(session.splitId) && !q.includes('upper') && (rot.some((id) => isLowerSplitId(id)) || isClimberAthlete(athlete))) {
       const rebuilt = createDynamicSession(state, {
-        splitOverride: 'finger_safe_lower',
+        splitOverride: lowerTarget,
         durationMin: session.durationTargetMin,
         liveWearable,
       });
       Object.assign(session, rebuilt);
-      notes.push('Switched to Lower Body & Shoulders');
+      notes.push(`Switched to ${rebuilt.splitName}`);
     } else {
       const used = new Set(session.steps.map((s) => s.stationId));
       for (const st of session.steps) {
@@ -1629,8 +1981,10 @@ export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable =
   }
 
   if (q.includes('no leg') || q.includes('skip leg') || q.includes('legs sore') || q.includes('sore legs')) {
+    const rot = getAthleteSplitRotation(athlete);
+    const upperTarget = rot.find((id) => getSplitTemplateById(id).family === 'upper') || 'upper_push_pull';
     const rebuilt = createDynamicSession(state, {
-      splitOverride: 'upper_push_pull',
+      splitOverride: upperTarget,
       durationMin: session.durationTargetMin,
       liveWearable,
     });
@@ -2033,9 +2387,10 @@ function adjustSoloStepsToSharedBlockBudget(
     lifts.pop();
   }
   if (lifts.length < targetLiftCount) {
-    const split = SPLIT_TEMPLATES[session.splitId] || SPLIT_TEMPLATES.upper_push_pull;
+    const split = getSplitTemplateById(session.splitId);
+    const splitCandIds = buildSplitCandidateIds(split, state.athlete, targetLiftCount);
     const usedIds = new Set(lifts.map((s) => s.stationId));
-    for (const candId of split.candidates || []) {
+    for (const candId of splitCandIds) {
       if (lifts.length >= targetLiftCount) break;
       if (usedIds.has(candId)) continue;
       const m = getMachineById(candId);

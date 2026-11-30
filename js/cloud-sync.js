@@ -542,6 +542,8 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
       (cloudNewer &&
         (cldAth.goal !== locAth.goal ||
           JSON.stringify(cldAth.goals || []) !== JSON.stringify(locAth.goals || []) ||
+          cldAth.climberMode !== locAth.climberMode ||
+          cldAth.daysPerWeek !== locAth.daysPerWeek ||
           cldAth.targetMinutes !== locAth.targetMinutes ||
           JSON.stringify(cldAth.focusAreas) !== JSON.stringify(locAth.focusAreas))));
 

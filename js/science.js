@@ -23,7 +23,7 @@ export const GOAL_PROFILES = {
     compoundRestSec: 120,
     posteriorRestSec: 95,
     isolationRestSec: 75,
-    priorityMovements: ['squat', 'horiz_push', 'vert_pull', 'horiz_pull', 'vert_push', 'hinge', 'knee_flex', 'knee_ext', 'pec_fly', 'core', 'calf'],
+    priorityMovements: ['squat', 'hinge', 'vert_pull', 'horiz_push', 'horiz_pull', 'vert_push', 'knee_flex', 'knee_ext', 'pec_fly', 'calf', 'core'],
   },
   fat_loss: {
     id: 'fat_loss',
@@ -33,7 +33,7 @@ export const GOAL_PROFILES = {
     compoundRestSec: 105,
     posteriorRestSec: 85,
     isolationRestSec: 65,
-    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'horiz_pull', 'hinge', 'vert_push', 'knee_flex', 'core'],
+    priorityMovements: ['squat', 'hinge', 'vert_pull', 'horiz_push', 'horiz_pull', 'vert_push', 'knee_flex', 'knee_ext', 'core'],
   },
   max_strength: {
     id: 'max_strength',
@@ -53,7 +53,7 @@ export const GOAL_PROFILES = {
     compoundRestSec: 95,
     posteriorRestSec: 80,
     isolationRestSec: 60,
-    priorityMovements: ['squat', 'vert_pull', 'horiz_push', 'hinge', 'horiz_pull', 'vert_push', 'knee_flex', 'core'],
+    priorityMovements: ['squat', 'hinge', 'vert_pull', 'horiz_push', 'horiz_pull', 'vert_push', 'knee_flex', 'core'],
   },
   body_focus: {
     id: 'body_focus',
@@ -113,6 +113,19 @@ export function getSelectableGoalsForUi(athleteOrDraft) {
 
 export function hasAthleteGoal(athleteOrDraft, goalId) {
   return normalizeAthleteGoals(athleteOrDraft).includes(goalId);
+}
+
+/**
+ * Determine whether climbing / grip-sport programming is active.
+ * Explicit `athlete.climberMode` (true/false) wins; legacy profiles with pure `max_strength`
+ * or climbing telemetry default to `true` so existing climber accounts stay untouched.
+ */
+export function isClimberAthlete(athleteOrDraft) {
+  if (!athleteOrDraft || typeof athleteOrDraft !== 'object') return false;
+  if (typeof athleteOrDraft.climberMode === 'boolean') return athleteOrDraft.climberMode;
+  if (athleteOrDraft.inSeasonNeuralOnly || athleteOrDraft.recentClimbingAt) return true;
+  const goals = normalizeAthleteGoals(athleteOrDraft);
+  return goals.length === 1 && goals[0] === 'max_strength';
 }
 
 export function applySelectedGoals(target, nextGoalIds) {
@@ -702,6 +715,7 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
     return area?.muscles.some((m) => (machine.muscles?.[m] || 0) >= 0.5);
   });
 
+  const isClimber = isClimberAthlete(athlete);
   let repMin = 8;
   let repMax = 10;
   let rawSets = 3;
@@ -712,8 +726,8 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       rawSets = 3;
     } else if (tier === 't2_lean_legs') {
       [repMin, repMax] = meso.compoundWindow;
-      // Keep lean-leg cap at 2 sets for pure Max Strength; step up to 3 sets if Build Muscle is also selected
-      rawSets = wantsMuscle ? 3 : 2;
+      // Keep lean-leg cap at 2 sets only for Climber Max Strength; general lifters & hypertrophy hybrids get 3 sets
+      rawSets = !isClimber || wantsMuscle ? 3 : 2;
     } else if (tier === 't3_posterior') {
       if (machine.id === 'm_lower_back') {
         [repMin, repMax] = [10, 12];
@@ -779,8 +793,9 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
   let pct1RM = 0.75;
 
   if (machine.loadType !== 'bodyweight' && currentE1rm > 0) {
+    const phaseLoadFactor = meso.deload ? 1 + meso.loadDelta : 1 + meso.loadDelta * 0.6;
     const rawTotalKg =
-      inverseEpleyKg(currentE1rm, targetReps, rir) * (1 + meso.loadDelta * 0.6) * loadMult * rustMult;
+      inverseEpleyKg(currentE1rm, targetReps, rir) * phaseLoadFactor * loadMult * rustMult;
     const rawDisplayedKg = displayedFromTotalKg(machine, rawTotalKg);
     weightKg = snapMachineLoadKg(machine, rawDisplayedKg);
 
@@ -789,7 +804,12 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
     const lastRepMax = Number(liftRec?.lastRepMax) || repMax;
     const progState = liftRec?.progressionState || null;
 
-    if (!isDiscounted && lastWorkKg > 0 && repMax <= lastRepMax) {
+    if (meso.deload && lastWorkKg > 0) {
+      // Ensure recovery deload drops at least 1 physical pin/plate below peak working weight
+      const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
+      const maxDeloadKg = stepMachineLoadKg(machine, snappedLast, -1);
+      if (weightKg > maxDeloadKg) weightKg = maxDeloadKg;
+    } else if (!isDiscounted && lastWorkKg > 0 && repMax <= lastRepMax) {
       const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
       if (progState === 'step_up') {
         const minStepped = stepMachineLoadKg(machine, snappedLast, +1);
