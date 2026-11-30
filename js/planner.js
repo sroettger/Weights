@@ -278,16 +278,6 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
   const normLast = normalizeSplitId(athlete.lastSplitId);
   const rotation = getAthleteSplitRotation(athlete);
 
-  let nextSplit = rotation[0];
-  if (normLast && rotation.includes(normLast)) {
-    nextSplit = rotation[(rotation.indexOf(normLast) + 1) % rotation.length];
-  } else if (normLast) {
-    // Smoothly bridge across split families if the athlete changed daysPerWeek or climberMode
-    const lastFamily = getSplitTemplateById(normLast).family;
-    const diffFamily = rotation.find((id) => getSplitTemplateById(id).family !== lastFamily);
-    nextSplit = diffFamily || rotation[0];
-  }
-
   const lowerOption = rotation.find((id) => isLowerSplitId(id)) || 'finger_safe_lower';
   const upperOptions = rotation.filter((id) => !isLowerSplitId(id));
   const altUpperSplit =
@@ -298,6 +288,19 @@ export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
       : athlete.lastUpperSplitId === upperOptions[0]
       ? upperOptions[1]
       : upperOptions[0];
+
+  let nextSplit = rotation[0];
+  if (normLast && rotation.includes(normLast)) {
+    nextSplit = rotation[(rotation.indexOf(normLast) + 1) % rotation.length];
+    if (isLowerSplitId(normLast) && upperOptions.length >= 2 && athlete.lastUpperSplitId === nextSplit) {
+      nextSplit = altUpperSplit;
+    }
+  } else if (normLast) {
+    // Smoothly bridge across split families if the athlete changed daysPerWeek or climberMode
+    const lastFamily = getSplitTemplateById(normLast).family;
+    const diffFamily = rotation.find((id) => getSplitTemplateById(id).family !== lastFamily);
+    nextSplit = diffFamily || rotation[0];
+  }
 
   // Acute grip/wrist protection or recent grip-intensive activity (<36h, >=25 min):
   // prefer Lower split ONCE, then alternate cleanly across Upper / Full-Body splits.
@@ -2450,7 +2453,7 @@ function rebuildStepForMachine(oldStep, newM, state, session, now) {
     { now }
   );
   const oldWorkLen = (oldStep.sets || []).filter((s) => s.kind === 'work').length;
-  if (oldWorkLen >= 2) rx.sets = oldWorkLen;
+  if (oldWorkLen >= 2) rx.sets = newM.id === 'm_lower_back' ? Math.min(2, oldWorkLen) : oldWorkLen;
   return {
     ...oldStep,
     stationId: newM.id,
@@ -2613,20 +2616,27 @@ export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Da
             const myW = perm[j].sets?.find((x) => x.kind === 'work')?.weightKg || 0;
             const pStep = peerLifts[Math.min(j, peerLifts.length - 1)];
             const peerM = pStep ? getMachineById(pStep.id) : null;
+            let isSharingThisSlot = false;
 
             if (myM && peerM) {
               if (j < peerLifts.length && myM.id === peerM.id) {
                 if (isEasyToShareMachine(myM, myW, pStep.wKg)) {
-                  cost -= 14; // Share pin-stack / bodyweight station & alternate sets!
+                  cost -= 18; // Share pin-stack / bodyweight station & alternate sets!
+                  isSharingThisSlot = true;
                 } else {
                   cost += 5000; // Avoid sharing heavy plate-loaded station with different plate loads!
                 }
               } else {
-                cost += distanceMeters(myM, peerM, floorOverrides) * 2.2;
-                if (myM.zone === peerM.zone) cost -= 6;
+                cost += distanceMeters(myM, peerM, floorOverrides) * 1.4;
+                if (myM.zone === peerM.zone) cost -= 5;
               }
             }
-            if (j === 0 && hasCompound && myM && !myM.compound) cost += 7;
+            // Keep compound lifts ahead of unshared isolation/core lifts
+            if (myM && !myM.compound && !isSharingThisSlot) {
+              const laterCompounds = perm.slice(j + 1).filter((st) => getMachineById(st.stationId)?.compound).length;
+              cost += laterCompounds * 16;
+            }
+            if (j === 0 && hasCompound && myM && !myM.compound) cost += 10;
             if (j > 0) {
               const prevM = getMachineById(perm[j - 1].stationId);
               if (prevM && myM) cost += distanceMeters(prevM, myM, floorOverrides) * 0.35;
@@ -2639,7 +2649,7 @@ export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Da
         }
         lifts = bestPerm;
 
-        // Resolve unshareable collisions & swap cross-wing (>16m) stations to closer equivalent machines
+        // Resolve unshareable same-slot collisions & only swap non-compound cross-wing (>18m) accessories
         const curUsed = new Set(lifts.map((s) => s.stationId));
         for (let j = 0; j < Math.min(lifts.length, peerLifts.length); j += 1) {
           const myM = getMachineById(lifts[j].stationId);
@@ -2652,7 +2662,7 @@ export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Da
             !isEasyToShareMachine(myM, myW, peerLifts[j].wKg)
           ) {
             const subM = findBestSubstitute(myM, {
-              excludeIds: [peerLifts[j].id, ...curUsed],
+              excludeIds: [peerLifts[j].id, 'm_lower_back', ...curUsed],
               fromMachine: peerM,
               floorOverrides,
             });
@@ -2661,12 +2671,12 @@ export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Da
               curUsed.add(subM.id);
               lifts[j] = rebuildStepForMachine(lifts[j], subM, state, session, now);
             }
-          } else if (lifts[j].stationId !== peerLifts[j].id) {
+          } else if (lifts[j].stationId !== peerLifts[j].id && !myM.compound) {
             const curDist = distanceMeters(myM, peerM, floorOverrides);
-            if (curDist > 16) {
+            if (curDist > 18) {
               const excludeUnshareable = isEasyToShareMachine(peerM, myW, peerLifts[j].wKg)
-                ? [...curUsed]
-                : [peerM.id, ...curUsed];
+                ? ['m_lower_back', ...curUsed]
+                : [peerM.id, 'm_lower_back', ...curUsed];
               const subM = findBestSubstitute(myM, {
                 excludeIds: excludeUnshareable,
                 fromMachine: peerM,
@@ -2674,6 +2684,7 @@ export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Da
               });
               if (
                 subM &&
+                subM.movement === myM.movement &&
                 !isJointFlagActive(state.athlete, subM, now) &&
                 distanceMeters(subM, peerM, floorOverrides) + 6 < curDist
               ) {
