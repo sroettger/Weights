@@ -748,7 +748,8 @@ function startGoogleHealthConnect({ promptMode = 'auto' } = {}) {
     DEFAULT_GOOGLE_CLIENT_ID;
   const clientSecret = String(state.wearable?.googleHealthClientSecret || '').trim();
   const redirectUri = window.location.origin + window.location.pathname;
-  const loginHint = String(state.cloudSync?.email || '').trim();
+  const loginHint =
+    promptMode === 'select_account' ? '' : String(state.cloudSync?.email || '').trim();
   const hasExistingRefreshToken = Boolean(state.wearable?.googleHealthAuth?.refreshToken);
 
   WearableManager.startGoogleHealthOAuth({
@@ -960,7 +961,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-async function syncGoogleHealthNow({ silent = false, allowInteractiveConnect = false } = {}) {
+async function syncGoogleHealthNow({ silent = false, allowInteractiveConnect = false, openModalOnError = false } = {}) {
   try {
     const token = await WearableManager.ensureValidGoogleHealthToken(state.wearable);
     if (!token) {
@@ -976,6 +977,7 @@ async function syncGoogleHealthNow({ silent = false, allowInteractiveConnect = f
       uploadedSessionIds: state.wearable.uploadedSessionIds || {},
     });
     state.wearable.googleHealthSummary = summary;
+    state.wearable.googleHealthLastError = null;
     WearableManager.applySummaryToAthlete(state.athlete, summary);
     if (state.athlete.baselineRhr) state.wearable.restingHr = state.athlete.baselineRhr;
 
@@ -998,11 +1000,24 @@ async function syncGoogleHealthNow({ silent = false, allowInteractiveConnect = f
   } catch (err) {
     if (err?.status === 401 || err?.reason === 'DISALLOWED_OAUTH_SCOPES') {
       state.wearable.googleHealthAuth = null;
+      state.wearable.googleHealthLastError = null;
       saveState(state);
       renderAll();
       if (allowInteractiveConnect && !silent) {
         startGoogleHealthConnect({ promptMode: 'auto' });
         return null;
+      }
+    } else {
+      state.wearable.googleHealthLastError = {
+        reason: err?.reason || '',
+        message: err?.message || 'Google Health sync failed',
+        signupUrl: err?.signupUrl || 'https://fitbit.google.com/auth/signup',
+        at: Date.now(),
+      };
+      saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
+      renderAll();
+      if (openModalOnError && !silent && state.athlete?.onboarded !== false) {
+        openModal('wearable', 'Google Health & Watch HR');
       }
     }
     if (!silent) {
@@ -1338,6 +1353,10 @@ document.addEventListener('click', (event) => {
     }
     case 'gh-reconsent': {
       startGoogleHealthConnect({ promptMode: 'consent' });
+      break;
+    }
+    case 'gh-switch-account': {
+      startGoogleHealthConnect({ promptMode: 'select_account' });
       break;
     }
     case 'google-sync-now': {
@@ -2027,6 +2046,7 @@ document.addEventListener('click', (event) => {
     }
     case 'gh-disconnect': {
       state.wearable.googleHealthAuth = null;
+      state.wearable.googleHealthLastError = null;
       saveState(state);
       refreshOpenModal();
       showToast('Google Health disconnected');
@@ -2416,7 +2436,7 @@ WearableManager.consumeOAuthRedirect(
         state.wearable.googleHealthAuth = auth;
         saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
         renderAll();
-        await syncGoogleHealthNow({ silent: false });
+        await syncGoogleHealthNow({ silent: false, openModalOnError: true });
         return;
       }
       state.cloudSync.auth = auth;

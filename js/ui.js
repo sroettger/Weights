@@ -1483,47 +1483,97 @@ export function renderWearableModalBody(state, snap) {
       </form>
 
       <div class="sheet-section" style="gap:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <div>
-            <span class="sheet-label">Google Health API v4 · Two-Way Sync</span>
-            <div class="spec-tile-sub">
-              ${
-                isGhConnected
-                  ? `${hasRefresh ? 'PKCE Auto-Refresh Active' : 'Connected (1h token)'}${
-                      gh?.syncedAt ? ` · Synced ${formatRelativeDays(gh.syncedAt)}` : ''
-                    }`
-                  : 'Sync Sleep, 28d RHR/HRV, Activity/AZM/VO₂ & write workouts back'
-              }
+        ${(() => {
+          const ghErr = state.wearable?.googleHealthLastError || null;
+          const isUnlinked = ghErr?.reason === 'ACCOUNT_NOT_LINKED';
+          const isTrulyLinked = isGhConnected && !isUnlinked;
+          const signupHref = ghErr?.signupUrl || 'https://fitbit.google.com/auth/signup';
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <span class="sheet-label">Google Health API v4 · Two-Way Sync</span>
+                <div class="spec-tile-sub">
+                  ${
+                    isUnlinked
+                      ? 'Authorized Google account does not have a Google Health cloud profile yet'
+                      : isTrulyLinked
+                      ? `${hasRefresh ? 'PKCE Auto-Refresh Active' : 'Connected (1h token)'}${
+                          gh?.syncedAt ? ` · Synced ${formatRelativeDays(gh.syncedAt)}` : ''
+                        }`
+                      : 'Sync Sleep, 28d RHR/HRV, Activity/AZM/VO₂ & write workouts back'
+                  }
+                </div>
+              </div>
+              <span class="chip ${isUnlinked ? 'is-warn' : isTrulyLinked ? 'is-prime' : ''}">${
+                isUnlinked ? 'Profile Needed' : hasRefresh ? 'Auto-Sync' : isTrulyLinked ? 'Connected' : 'Not Linked'
+              }</span>
             </div>
-          </div>
-          <span class="chip ${isGhConnected ? 'is-prime' : ''}">${
-            hasRefresh ? 'Auto-Sync' : isGhConnected ? 'Connected' : 'Not Linked'
-          }</span>
-        </div>
 
-        ${
-          isGhConnected
-            ? `
-          <div class="pill-row">
-            <button type="button" class="btn btn-primary btn-sm" data-action="gh-sync-now">Sync Now</button>
-            <button type="button" class="seg-btn ${autoWrite ? 'is-active' : ''}" data-action="gh-toggle-autowrite">
-              Auto-Push Workouts: ${autoWrite ? 'On' : 'Off'}
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="gh-reconsent" title="Re-check Google Health permission boxes">Permissions</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="gh-disconnect">Disconnect</button>
-          </div>
-        `
-            : `
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <button type="button" class="btn btn-primary" data-action="gh-quick-connect">
-              ${gh?.syncedAt ? 'Reconnect Google Health →' : 'Connect Google Health →'}
-            </button>
-            <div class="spec-tile-sub">
-              Uses a dedicated Health-only token (Google Health API v4 rejects tokens mixed with Drive/Sign-In scopes).
-            </div>
-          </div>
-        `
-        }
+            ${
+              ghErr
+                ? `
+              <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:8px;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);">
+                <strong style="font-size:0.84rem;color:var(--accent-amber);">${
+                  isUnlinked
+                    ? 'Why sync stopped: Google Health cloud profile not set up yet'
+                    : esc(ghErr.message || 'Google Health sync error')
+                }</strong>
+                ${
+                  isUnlinked
+                    ? `
+                  <div class="spec-tile-sub" style="line-height:1.45;">
+                    Google's cloud API (<code>health.googleapis.com/v4</code>) requires a free <strong>Google Health (Fitbit)</strong> cloud profile on this Google account (Android's local <em>Health Connect</em> settings alone don't sync to the web):<br/>
+                    <strong>1.</strong> Open the <strong>Google Health / Fitbit</strong> app (or tap Activate below) and choose <strong>Sign in with Google</strong> using the same email.<br/>
+                    <strong>2.</strong> Using <strong>Garmin / Samsung / Apple Health</strong>? Inside the Google Health app, tap <strong>Connections → Health Connect (or Apple Health)</strong> so watch data bridges to Google's cloud.
+                  </div>
+                  <div class="pill-row">
+                    <a class="btn btn-primary btn-sm" href="${esc(signupHref)}" target="_blank" rel="noopener noreferrer">1. Activate Google Health Profile ↗</a>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="gh-sync-now">2. Retry Sync</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="gh-switch-account">Switch Google Account</button>
+                  </div>
+                `
+                    : `
+                  <div class="pill-row">
+                    <button type="button" class="btn btn-primary btn-sm" data-action="gh-sync-now">Retry Sync</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="gh-reconsent">Permissions</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="gh-switch-account">Switch Account</button>
+                  </div>
+                `
+                }
+              </div>
+            `
+                : ''
+            }
+
+            ${
+              isGhConnected
+                ? `
+              <div class="pill-row">
+                <button type="button" class="btn btn-primary btn-sm" data-action="gh-sync-now">Sync Now</button>
+                <button type="button" class="seg-btn ${autoWrite ? 'is-active' : ''}" data-action="gh-toggle-autowrite">
+                  Auto-Push Workouts: ${autoWrite ? 'On' : 'Off'}
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="gh-switch-account">Switch Account</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="gh-reconsent" title="Re-check Google Health permission boxes">Permissions</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="gh-disconnect">Disconnect</button>
+              </div>
+            `
+                : `
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <div class="pill-row">
+                  <button type="button" class="btn btn-primary" style="flex:1;" data-action="gh-quick-connect">
+                    ${gh?.syncedAt ? 'Reconnect Google Health →' : 'Connect Google Health →'}
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-action="gh-switch-account">Pick Account</button>
+                </div>
+                <div class="spec-tile-sub">
+                  Optional: pulls Sleep, RHR &amp; HRV from your Google Health / Fitbit cloud profile. (Workout backup &amp; shared friend sessions already work via Google Sign-In!)
+                </div>
+              </div>
+            `
+            }
+          `;
+        })()}
 
         ${ghGridHtml}
 

@@ -1307,6 +1307,9 @@ export class WearableManager {
 
     let reasonCode = '';
     let friendly = '';
+    const detailMetaUri = details
+      .map((d) => d?.metadata?.redirect_uri || d?.metadata?.signup_url || '')
+      .find(Boolean);
 
     if (/DISALLOWED_OAUTH_SCOPES|disallowed oauth scope|non-google health scope/i.test(combined)) {
       reasonCode = 'DISALLOWED_OAUTH_SCOPES';
@@ -1316,7 +1319,7 @@ export class WearableManager {
       friendly = 'Missing Health permission — tap Permissions to check all Google Health boxes';
     } else if (/ACCOUNT_NOT_LINKED|ubermint|gaiamint|not linked to google health/i.test(combined)) {
       reasonCode = 'ACCOUNT_NOT_LINKED';
-      friendly = 'Open the Fitbit / Google Health app on your phone & sign in with this Google account first';
+      friendly = 'Google account has no Google Health profile yet — activate profile or switch account';
     } else if (/API_PRIVATE_PREVIEW_ACCESS_DENIED|accessNotConfigured|has not been used in project/i.test(combined)) {
       reasonCode = 'API_NOT_ENABLED_OR_TESTER';
       friendly = rawMsg || 'Enable Google Health API & add this email to OAuth Test Users';
@@ -1331,6 +1334,7 @@ export class WearableManager {
     err.status = status;
     err.reason = reasonCode;
     err.rawMessage = rawMsg;
+    err.signupUrl = detailMetaUri || 'https://fitbit.google.com/auth/signup';
     return err;
   }
 
