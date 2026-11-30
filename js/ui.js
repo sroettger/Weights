@@ -333,16 +333,20 @@ function renderBriefingStage(state, session, partnerSnap = null) {
   const rd = session.readiness;
   const isWarn = rd.tier !== 'prime' && rd.tier !== 'ready';
   const ghAuth = state.wearable?.googleHealthAuth;
-  const hasActiveToken = Boolean(
+  const hasActiveHealthToken = Boolean(
     ghAuth?.refreshToken || (ghAuth?.accessToken && Number(ghAuth.expiresAt) > Date.now())
   );
-  const isGhSynced = Boolean(hasActiveToken && state.wearable?.googleHealthSummary);
+  const isGhSynced = Boolean(hasActiveHealthToken && state.wearable?.googleHealthSummary);
   const cloudEmail = String(state.cloudSync?.email || '').trim();
-  const hasDriveScope = String(ghAuth?.scope || '').includes('drive.appdata');
-  const needsGoogleSignIn = !cloudEmail || (!hasDriveScope && !hasActiveToken);
+  const cloudAuth = state.cloudSync?.auth;
+  const hasActiveCloudToken = Boolean(
+    cloudAuth?.refreshToken || (cloudAuth?.accessToken && Number(cloudAuth.expiresAt) > Date.now())
+  );
+  const hasDriveScope = String(cloudAuth?.scope || '').includes('drive.appdata');
+  const needsGoogleSignIn = !cloudEmail;
   const needsQuickTokenRefresh =
     Boolean(cloudEmail) &&
-    !hasActiveToken &&
+    (!hasDriveScope || !hasActiveCloudToken) &&
     Date.now() - (Number(state.cloudSync?.lastSyncedAt) || 0) > 6 * 3600 * 1000;
 
   const statusText = isGhSynced ? `Google Health Synced · ${rd.label}` : `${rd.label}${rd.summary ? ` · ${rd.summary}` : ''}`;
@@ -1491,13 +1495,19 @@ export function renderWearableModalBody(state, snap) {
             <button type="button" class="seg-btn ${autoWrite ? 'is-active' : ''}" data-action="gh-toggle-autowrite">
               Auto-Push Workouts: ${autoWrite ? 'On' : 'Off'}
             </button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="gh-reconsent" title="Re-check Google Health permission boxes">Permissions</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="gh-disconnect">Disconnect</button>
           </div>
         `
             : `
-          <button type="button" class="btn btn-primary" data-action="google-signin">
-            Sign in with Google · Connect Health &amp; Cloud Sync →
-          </button>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <button type="button" class="btn btn-primary" data-action="gh-quick-connect">
+              ${gh?.syncedAt ? 'Reconnect Google Health →' : 'Connect Google Health →'}
+            </button>
+            <div class="spec-tile-sub">
+              Uses a dedicated Health-only token (Google Health API v4 rejects tokens mixed with Drive/Sign-In scopes).
+            </div>
+          </div>
         `
         }
 
@@ -1786,7 +1796,8 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
 
   const cloud = state.cloudSync || {};
   const isSignedIn = Boolean(cloud.email);
-  const hasDriveScope = String(ghAuth?.scope || '').includes('drive.appdata');
+  const hasDriveScope =
+    String(cloud.auth?.scope || '').includes('drive.appdata') || Boolean(cloud.lastSyncedAt);
   const cloudSyncedText = cloud.lastSyncedAt
     ? `Synced ${formatRelativeDays(cloud.lastSyncedAt)}`
     : 'Not synced yet';

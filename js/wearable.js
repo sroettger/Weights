@@ -90,13 +90,14 @@ export const GOOGLE_HEALTH_SCOPE_LIST = [
   'https://www.googleapis.com/auth/googlehealth.sleep.readonly',
 ];
 export const GOOGLE_HEALTH_SCOPES = GOOGLE_HEALTH_SCOPE_LIST.join(' ');
-export const GOOGLE_UNIFIED_SCOPES = [
+
+export const GOOGLE_CLOUD_SCOPE_LIST = [
   'openid',
   'email',
   'profile',
   'https://www.googleapis.com/auth/drive.appdata',
-  ...GOOGLE_HEALTH_SCOPE_LIST,
-].join(' ');
+];
+export const WEARABLE_CLOUD_SCOPES = GOOGLE_CLOUD_SCOPE_LIST.join(' ');
 
 /**
  * Parse standard Bluetooth SIG Heart Rate Measurement (0x2A37) payload.
@@ -721,18 +722,27 @@ export class WearableManager {
     return { codeVerifier, codeChallenge, oauthState };
   }
 
+  static isPureHealthScope(scopeStr = '') {
+    const parts = String(scopeStr || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!parts.length) return false;
+    return parts.every((s) => s.startsWith('https://www.googleapis.com/auth/googlehealth.'));
+  }
+
   /**
-   * Build and initiate unified Google Sign-In + Cloud Drive Backup + Google Health API v4 OAuth 2.0 flow.
-   * - Uses `BUILTIN_GOOGLE_CLIENT_ID` out of the box on every phone/device (zero phone-to-phone key sharing).
-   * - When `clientSecret` is provided, uses Authorization Code + PKCE (`S256`) + `access_type=offline`.
-   * - When `clientSecret` is omitted, uses browser token grant (`response_type=token`) with `login_hint`
-   *   and omits redundant `prompt=consent` on repeat syncs for instant 1-tap token renewal.
+   * Build and initiate isolated Google OAuth 2.0 flow:
+   * - `purpose: 'health'` requests ONLY `GOOGLE_HEALTH_SCOPES` and omits `include_granted_scopes`
+   *   so `health.googleapis.com/v4` NEVER rejects the token with 403 `DISALLOWED_OAUTH_SCOPES`.
+   * - `purpose: 'cloud'` requests ONLY `openid email profile drive.appdata` for Google Sign-In & Drive backup.
    */
   static async startGoogleHealthOAuth({
     clientId = '',
     clientSecret = '',
     redirectUri,
-    includeCloudSync = true,
+    purpose = '', // 'health' | 'cloud'
+    includeCloudSync = false,
     loginHint = '',
     promptMode = 'auto', // 'auto' | 'consent' | 'select_account'
     hasExistingRefreshToken = false,
@@ -741,9 +751,11 @@ export class WearableManager {
     const csec = String(clientSecret || '').trim();
     if (!cid) throw new Error('Missing Google OAuth Client ID');
 
-    const { codeVerifier, codeChallenge, oauthState } = await WearableManager.generatePkcePair();
+    const resolvedPurpose = purpose === 'cloud' || (!purpose && includeCloudSync) ? 'cloud' : 'health';
+    const { codeVerifier, codeChallenge, oauthState: rawState } = await WearableManager.generatePkcePair();
+    const oauthState = `${resolvedPurpose === 'cloud' ? 'gc_' : 'gh_'}${rawState}`;
     const usePkceCode = Boolean(csec);
-    const scopeStr = includeCloudSync ? GOOGLE_UNIFIED_SCOPES : GOOGLE_HEALTH_SCOPES;
+    const scopeStr = resolvedPurpose === 'cloud' ? WEARABLE_CLOUD_SCOPES : GOOGLE_HEALTH_SCOPES;
 
     try {
       sessionStorage.setItem(
@@ -751,10 +763,10 @@ export class WearableManager {
         JSON.stringify({
           codeVerifier,
           oauthState,
+          purpose: resolvedPurpose,
           clientId: cid,
           clientSecret: csec,
           redirectUri,
-          includeCloudSync,
           createdAt: Date.now(),
         })
       );
@@ -771,7 +783,6 @@ export class WearableManager {
         code_challenge: codeChallenge,
         code_challenge_method: 'S256',
         access_type: 'offline',
-        include_granted_scopes: 'true',
         state: oauthState,
       });
       if (loginHint && promptMode !== 'select_account') {
@@ -790,7 +801,6 @@ export class WearableManager {
       redirect_uri: redirectUri,
       response_type: 'token',
       scope: scopeStr,
-      include_granted_scopes: 'true',
       state: oauthState,
     });
     if (loginHint && promptMode !== 'select_account') {
@@ -809,17 +819,27 @@ export class WearableManager {
       client_id: clientId || BUILTIN_GOOGLE_CLIENT_ID,
       redirect_uri: redirectUri,
       response_type: 'token',
-      scope: GOOGLE_UNIFIED_SCOPES,
-      include_granted_scopes: 'true',
+      scope: GOOGLE_HEALTH_SCOPES,
     });
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
 
+  static _resolveCallbackPurpose(returnedState = '', pkceSession = null, scopeStr = '') {
+    const st = String(returnedState || '');
+    if (st.startsWith('gh_')) return 'health';
+    if (st.startsWith('gc_')) return 'cloud';
+    if (pkceSession?.purpose === 'health' || pkceSession?.purpose === 'cloud') {
+      return pkceSession.purpose;
+    }
+    if (WearableManager.isPureHealthScope(scopeStr)) return 'health';
+    return 'cloud';
+  }
+
   /**
    * Handle OAuth 2.0 callback on page boot: supports both PKCE `?code=...` exchange
-   * AND implicit `#access_token=...`, scrubbing credentials from the URL bar immediately.
+   * AND implicit `#access_token=...`, tagging the returned auth with `purpose: 'health' | 'cloud'`.
    */
-  static async consumeOAuthRedirect(wearableState = {}, redirectUri = '') {
+  static async consumeOAuthRedirect(wearableState = {}, redirectUri = '', cloudSyncState = null) {
     if (typeof window === 'undefined') return null;
 
     let pkceSession = null;
@@ -835,7 +855,7 @@ export class WearableManager {
       const q = new URLSearchParams(window.location.search);
       const code = q.get('code');
       const oauthErr = q.get('error');
-      const returnedState = q.get('state');
+      const returnedState = q.get('state') || '';
       if (code || oauthErr) {
         try {
           window.history.replaceState(null, '', window.location.pathname);
@@ -844,7 +864,7 @@ export class WearableManager {
           // Ignore
         }
         if (oauthErr) {
-          throw new Error(`Google Sign-In declined: ${oauthErr}`);
+          throw new Error(`Google authorization declined: ${oauthErr}`);
         }
         if (pkceSession?.oauthState && returnedState && pkceSession.oauthState !== returnedState) {
           throw new Error('Google OAuth state mismatch — please try again.');
@@ -874,13 +894,22 @@ export class WearableManager {
         if (!res.ok || !tok.access_token) {
           throw new Error(tok.error_description || tok.error || `Token exchange HTTP ${res.status}`);
         }
-        const existingRefresh = wearableState.googleHealthAuth?.refreshToken || null;
+        const purpose = WearableManager._resolveCallbackPurpose(
+          returnedState,
+          pkceSession,
+          tok.scope || ''
+        );
+        const existingRefresh =
+          purpose === 'cloud'
+            ? cloudSyncState?.auth?.refreshToken || null
+            : wearableState.googleHealthAuth?.refreshToken || null;
         return {
+          purpose,
           mode: 'pkce',
           accessToken: tok.access_token,
           refreshToken: tok.refresh_token || existingRefresh,
           expiresAt: Date.now() + (Number(tok.expires_in) || 3590) * 1000,
-          scope: tok.scope || GOOGLE_UNIFIED_SCOPES,
+          scope: tok.scope || (purpose === 'cloud' ? WEARABLE_CLOUD_SCOPES : GOOGLE_HEALTH_SCOPES),
           connectedAt: Date.now(),
         };
       }
@@ -894,12 +923,22 @@ export class WearableManager {
       } catch {
         // Ignore
       }
+      const purpose = WearableManager._resolveCallbackPurpose(
+        hashToken.state,
+        pkceSession,
+        hashToken.scope || ''
+      );
+      const existingRefresh =
+        purpose === 'cloud'
+          ? cloudSyncState?.auth?.refreshToken || null
+          : wearableState.googleHealthAuth?.refreshToken || null;
       return {
+        purpose,
         mode: 'implicit',
         accessToken: hashToken.accessToken,
-        refreshToken: wearableState.googleHealthAuth?.refreshToken || null,
+        refreshToken: existingRefresh,
         expiresAt: hashToken.expiresAt,
-        scope: hashToken.scope || GOOGLE_UNIFIED_SCOPES,
+        scope: hashToken.scope || (purpose === 'cloud' ? GOOGLE_CLOUD_SCOPES : GOOGLE_HEALTH_SCOPES),
         connectedAt: Date.now(),
       };
     }
@@ -921,30 +960,37 @@ export class WearableManager {
         accessToken: token,
         expiresAt: Date.now() + (Number(params.get('expires_in')) || 3600) * 1000,
         scope: params.get('scope') || '',
+        state: params.get('state') || '',
       };
     }
     return null;
   }
 
   /**
-   * Ensure a valid Google Health access token, silently refreshing via `refresh_token` when expired.
+   * Ensure a valid pure-Health access token (`googlehealth.*` scopes ONLY), silently refreshing via `refresh_token` when expired.
    */
   static async ensureValidGoogleHealthToken(wearableState) {
     const auth = wearableState?.googleHealthAuth;
     if (!auth) return null;
 
+    if (auth.scope && !WearableManager.isPureHealthScope(auth.scope)) {
+      return null;
+    }
+
     if (auth.accessToken && Number(auth.expiresAt) > Date.now() + 60_000) {
       return auth.accessToken;
     }
 
-    if (!auth.refreshToken || !wearableState.googleHealthClientId) {
+    const clientId = wearableState?.googleHealthClientId || BUILTIN_GOOGLE_CLIENT_ID;
+    if (!auth.refreshToken || !clientId) {
       return null;
     }
 
     const body = new URLSearchParams({
-      client_id: wearableState.googleHealthClientId,
+      client_id: clientId,
       grant_type: 'refresh_token',
       refresh_token: auth.refreshToken,
+      scope: GOOGLE_HEALTH_SCOPES,
     });
     if (wearableState.googleHealthClientSecret) {
       body.set('client_secret', wearableState.googleHealthClientSecret);
@@ -960,6 +1006,53 @@ export class WearableManager {
       const err = new Error(tok.error_description || tok.error || `Token refresh HTTP ${res.status}`);
       err.code = tok.error || 'refresh_failed';
       throw err;
+    }
+
+    const nextScope = tok.scope || auth.scope || GOOGLE_HEALTH_SCOPES;
+    if (!WearableManager.isPureHealthScope(nextScope)) {
+      return null;
+    }
+
+    auth.accessToken = tok.access_token;
+    auth.expiresAt = Date.now() + (Number(tok.expires_in) || 3590) * 1000;
+    if (tok.refresh_token) auth.refreshToken = tok.refresh_token;
+    auth.scope = nextScope;
+    return auth.accessToken;
+  }
+
+  /**
+   * Ensure a valid Google Cloud Sync (`openid email profile drive.appdata`) access token.
+   */
+  static async ensureValidCloudToken(cloudSyncState, wearableState = {}) {
+    const auth = cloudSyncState?.auth;
+    if (!auth) return null;
+
+    if (auth.accessToken && Number(auth.expiresAt) > Date.now() + 60_000) {
+      return auth.accessToken;
+    }
+
+    const clientId = wearableState?.googleHealthClientId || BUILTIN_GOOGLE_CLIENT_ID;
+    if (!auth.refreshToken || !clientId) {
+      return null;
+    }
+
+    const body = new URLSearchParams({
+      client_id: clientId,
+      grant_type: 'refresh_token',
+      refresh_token: auth.refreshToken,
+    });
+    if (wearableState?.googleHealthClientSecret) {
+      body.set('client_secret', wearableState.googleHealthClientSecret);
+    }
+
+    const res = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+    const tok = await res.json().catch(() => ({}));
+    if (!res.ok || !tok.access_token) {
+      return null;
     }
 
     auth.accessToken = tok.access_token;
@@ -1198,6 +1291,49 @@ export class WearableManager {
     };
   }
 
+  static _parseGoogleHealthError(status, errJson, fallbackLabel = 'Google Health API') {
+    const errObj = errJson?.error || {};
+    const rawMsg = String(errObj.message || '').trim();
+    const details = Array.isArray(errObj.details) ? errObj.details : [];
+    const errors = Array.isArray(errObj.errors) ? errObj.errors : [];
+    const reasons = [
+      ...details.map((d) => d?.reason || ''),
+      ...errors.map((e) => e?.reason || ''),
+      String(errObj.status || ''),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const combined = `${reasons} ${rawMsg}`;
+
+    let reasonCode = '';
+    let friendly = '';
+
+    if (/DISALLOWED_OAUTH_SCOPES|disallowed oauth scope|non-google health scope/i.test(combined)) {
+      reasonCode = 'DISALLOWED_OAUTH_SCOPES';
+      friendly = 'Health token had mixed scopes — reconnecting clean Health token…';
+    } else if (/MISSING_OAUTH_SCOPE|insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(combined)) {
+      reasonCode = 'MISSING_OAUTH_SCOPE';
+      friendly = 'Missing Health permission — tap Permissions to check all Google Health boxes';
+    } else if (/ACCOUNT_NOT_LINKED|ubermint|gaiamint|not linked to google health/i.test(combined)) {
+      reasonCode = 'ACCOUNT_NOT_LINKED';
+      friendly = 'Open the Fitbit / Google Health app on your phone & sign in with this Google account first';
+    } else if (/API_PRIVATE_PREVIEW_ACCESS_DENIED|accessNotConfigured|has not been used in project/i.test(combined)) {
+      reasonCode = 'API_NOT_ENABLED_OR_TESTER';
+      friendly = rawMsg || 'Enable Google Health API & add this email to OAuth Test Users';
+    } else if (status === 401) {
+      reasonCode = 'UNAUTHENTICATED';
+      friendly = 'Google Health token expired — tap Sync Now to refresh';
+    } else {
+      friendly = rawMsg ? `${fallbackLabel} ${status}: ${rawMsg.slice(0, 120)}` : `${fallbackLabel} ${status}`;
+    }
+
+    const err = new Error(friendly);
+    err.status = status;
+    err.reason = reasonCode;
+    err.rawMessage = rawMsg;
+    return err;
+  }
+
   /**
    * Pull comprehensive biometrics & activity from Google Health API v4 (`health.googleapis.com/v4`):
    * - Today + 28-day rolling RHR & HRV (RMSSD) baselines
@@ -1216,9 +1352,8 @@ export class WearableManager {
     const getJson = async (pathWithQuery) => {
       const res = await fetch(`${GOOGLE_HEALTH_BASE}${pathWithQuery}`, { headers });
       if (!res.ok) {
-        const err = new Error(`Google Health API ${res.status}`);
-        err.status = res.status;
-        throw err;
+        const errJson = await res.json().catch(() => null);
+        throw WearableManager._parseGoogleHealthError(res.status, errJson, 'Google Health API');
       }
       return res.json();
     };
@@ -1236,9 +1371,8 @@ export class WearableManager {
         }),
       });
       if (!res.ok) {
-        const err = new Error(`Google Health rollUp ${res.status}`);
-        err.status = res.status;
-        throw err;
+        const errJson = await res.json().catch(() => null);
+        throw WearableManager._parseGoogleHealthError(res.status, errJson, 'Google Health rollUp');
       }
       return res.json();
     };
@@ -1527,10 +1661,7 @@ export class WearableManager {
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = data?.error?.message || `Google Health write HTTP ${res.status}`;
-      const err = new Error(msg);
-      err.status = res.status;
-      throw err;
+      throw WearableManager._parseGoogleHealthError(res.status, data, 'Google Health write');
     }
 
     return {

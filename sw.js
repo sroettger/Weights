@@ -1,4 +1,4 @@
-const CACHE_NAME = 'weights-ai-coach-v29';
+const CACHE_NAME = 'weights-ai-coach-v30';
 const ASSETS = [
   './',
   './index.html',

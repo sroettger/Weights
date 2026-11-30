@@ -27,6 +27,45 @@ export function hasGoogleHealthScope(scopeStr = '') {
   return String(scopeStr || '').includes('googlehealth');
 }
 
+/**
+ * Google Health API v4 (`health.googleapis.com/v4`) rejects tokens with HTTP 403 `DISALLOWED_OAUTH_SCOPES`
+ * if ANY non-`googlehealth.*` scope (like `drive.appdata`, `openid`, `email`, `profile`, or `fitness.*`)
+ * is present on the access token.
+ */
+export function isPureGoogleHealthScope(scopeStr = '') {
+  const parts = String(scopeStr || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return false;
+  return parts.every((s) => s.startsWith('https://www.googleapis.com/auth/googlehealth.'));
+}
+
+/**
+ * Migrate legacy v27–v29 unified tokens stored in `wearable.googleHealthAuth` so:
+ * 1) `cloudSync.auth` retains the `drive.appdata` / `openid` token seamlessly, and
+ * 2) tainted mixed-scope tokens are cleared from `wearable.googleHealthAuth` so Health API never gets 403.
+ */
+export function migrateMixedGoogleAuth(state) {
+  if (!state || typeof state !== 'object') return false;
+  const ghAuth = state.wearable?.googleHealthAuth;
+  if (!ghAuth) return false;
+  if (isPureGoogleHealthScope(ghAuth.scope)) return false;
+
+  if (!state.cloudSync) state.cloudSync = {};
+  const hasCloudScopes =
+    hasDriveAppDataScope(ghAuth.scope) ||
+    /\b(openid|email|profile)\b/.test(String(ghAuth.scope || ''));
+  if (hasCloudScopes && !state.cloudSync.auth?.accessToken && !state.cloudSync.auth?.refreshToken) {
+    state.cloudSync.auth = {
+      ...ghAuth,
+      purpose: 'cloud',
+    };
+  }
+  state.wearable.googleHealthAuth = null;
+  return true;
+}
+
 export async function fetchGoogleUserProfile(accessToken) {
   if (!accessToken) return null;
   const res = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
@@ -377,7 +416,8 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
           googleHealthClientId:
             localState?.wearable?.googleHealthClientId || DEFAULT_GOOGLE_CLIENT_ID,
           googleHealthClientSecret: localState?.wearable?.googleHealthClientSecret || '',
-          googleHealthAuth: localState?.wearable?.googleHealthAuth || null,
+          googleHealthAuth: null,
+          googleHealthSummary: null,
         },
       }
     : localState;
@@ -385,6 +425,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
   const nextCloudMeta = {
     ...defaults.cloudSync,
     ...(switchedAccount ? {} : baseLocal.cloudSync || {}),
+    auth: localState?.cloudSync?.auth || null,
     sub: nextSub,
     email: userProfile?.email || cloudPayload?.accountEmail || baseLocal.cloudSync?.email || '',
     name: userProfile?.name || baseLocal.cloudSync?.name || '',

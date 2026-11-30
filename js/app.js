@@ -56,6 +56,8 @@ import { WearableManager, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
 import {
   hasDriveAppDataScope,
   hasGoogleHealthScope,
+  isPureGoogleHealthScope,
+  migrateMixedGoogleAuth,
   fetchGoogleUserProfile,
   pullCloudStateFromDrive,
   pushCloudStateToDrive,
@@ -88,6 +90,9 @@ import {
 } from './ui.js';
 
 const state = loadState();
+if (migrateMixedGoogleAuth(state)) {
+  saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
+}
 
 let activeModal = null; // 'settings' | 'tweak' | 'partner' | 'options' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
 let modalFromSettings = false;
@@ -711,12 +716,13 @@ function startGoogleSignIn({ promptMode = 'auto' } = {}) {
   const clientSecret = String(state.wearable?.googleHealthClientSecret || '').trim();
   const redirectUri = window.location.origin + window.location.pathname;
   const loginHint = String(state.cloudSync?.email || '').trim();
-  const hasExistingRefreshToken = Boolean(state.wearable?.googleHealthAuth?.refreshToken);
+  const hasExistingRefreshToken = Boolean(state.cloudSync?.auth?.refreshToken);
 
   WearableManager.startGoogleHealthOAuth({
     clientId,
     clientSecret,
     redirectUri,
+    purpose: 'cloud',
     includeCloudSync: true,
     loginHint,
     promptMode,
@@ -730,9 +736,36 @@ function startGoogleSignIn({ promptMode = 'auto' } = {}) {
     });
 }
 
+function startGoogleHealthConnect({ promptMode = 'auto' } = {}) {
+  const clientId =
+    String(state.wearable?.googleHealthClientId || DEFAULT_GOOGLE_CLIENT_ID).trim() ||
+    DEFAULT_GOOGLE_CLIENT_ID;
+  const clientSecret = String(state.wearable?.googleHealthClientSecret || '').trim();
+  const redirectUri = window.location.origin + window.location.pathname;
+  const loginHint = String(state.cloudSync?.email || '').trim();
+  const hasExistingRefreshToken = Boolean(state.wearable?.googleHealthAuth?.refreshToken);
+
+  WearableManager.startGoogleHealthOAuth({
+    clientId,
+    clientSecret,
+    redirectUri,
+    purpose: 'health',
+    includeCloudSync: false,
+    loginHint,
+    promptMode,
+    hasExistingRefreshToken,
+  })
+    .then((authUrl) => {
+      window.location.href = authUrl;
+    })
+    .catch((err) => {
+      showToast(err?.message || 'Could not start Google Health OAuth');
+    });
+}
+
 async function syncGoogleAccountAndCloud({ silent = false, pushOnly = false } = {}) {
   if (cloudSyncInFlight) return false;
-  const token = await WearableManager.ensureValidGoogleHealthToken(state.wearable);
+  const token = await WearableManager.ensureValidCloudToken(state.cloudSync, state.wearable);
   if (!token) {
     if (!silent) {
       startGoogleSignIn({ promptMode: 'auto' });
@@ -740,7 +773,7 @@ async function syncGoogleAccountAndCloud({ silent = false, pushOnly = false } = 
     return false;
   }
 
-  const grantedScope = String(state.wearable?.googleHealthAuth?.scope || '');
+  const grantedScope = String(state.cloudSync?.auth?.scope || '');
   const canUseDrive = hasDriveAppDataScope(grantedScope);
 
   cloudSyncInFlight = true;
@@ -761,9 +794,9 @@ async function syncGoogleAccountAndCloud({ silent = false, pushOnly = false } = 
         if (activeModal === 'settings') refreshOpenModal();
         return true;
       }
-      if (pushed.status === 401 && state.wearable.googleHealthAuth) {
-        state.wearable.googleHealthAuth.accessToken = '';
-        state.wearable.googleHealthAuth.expiresAt = 0;
+      if (pushed.status === 401 && state.cloudSync?.auth) {
+        state.cloudSync.auth.accessToken = '';
+        state.cloudSync.auth.expiresAt = 0;
         saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
       } else {
         state.cloudSync.lastError = pushed.message || 'Cloud sync failed';
@@ -775,9 +808,9 @@ async function syncGoogleAccountAndCloud({ silent = false, pushOnly = false } = 
     }
 
     const userProfile = await fetchGoogleUserProfile(token).catch((err) => {
-      if (err?.status === 401 && state.wearable.googleHealthAuth) {
-        state.wearable.googleHealthAuth.accessToken = '';
-        state.wearable.googleHealthAuth.expiresAt = 0;
+      if (err?.status === 401 && state.cloudSync?.auth) {
+        state.cloudSync.auth.accessToken = '';
+        state.cloudSync.auth.expiresAt = 0;
       }
       return null;
     });
@@ -881,7 +914,7 @@ async function syncGoogleAccountAndCloud({ silent = false, pushOnly = false } = 
 }
 
 function scheduleCloudPush({ immediate = false } = {}) {
-  const auth = state.wearable?.googleHealthAuth;
+  const auth = state.cloudSync?.auth;
   if (!auth || !hasDriveAppDataScope(auth.scope) || state.athlete?.onboarded === false) return;
   const hasValidOrRefresh =
     Boolean(auth.refreshToken) || (auth.accessToken && Number(auth.expiresAt) > Date.now() + 15000);
@@ -910,7 +943,7 @@ setSaveStateListener(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    const auth = state.wearable?.googleHealthAuth;
+    const auth = state.cloudSync?.auth;
     const hasToken =
       Boolean(auth?.refreshToken) ||
       (auth?.accessToken && Number(auth.expiresAt) > Date.now() + 60_000);
@@ -921,11 +954,15 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-async function syncGoogleHealthNow({ silent = false } = {}) {
+async function syncGoogleHealthNow({ silent = false, allowInteractiveConnect = false } = {}) {
   try {
     const token = await WearableManager.ensureValidGoogleHealthToken(state.wearable);
     if (!token) {
-      if (!silent) showToast('Session expired — tap Reconnect below');
+      if (allowInteractiveConnect && !silent) {
+        startGoogleHealthConnect({ promptMode: 'auto' });
+        return null;
+      }
+      if (!silent) showToast('Session expired — tap Connect Google Health');
       return null;
     }
     const summary = await WearableManager.fetchGoogleHealthSummary(token, {
@@ -953,11 +990,13 @@ async function syncGoogleHealthNow({ silent = false } = {}) {
     }
     return summary;
   } catch (err) {
-    if (err?.status === 401) {
-      if (state.wearable.googleHealthAuth) {
-        state.wearable.googleHealthAuth.accessToken = '';
-        state.wearable.googleHealthAuth.expiresAt = 0;
-        saveState(state);
+    if (err?.status === 401 || err?.reason === 'DISALLOWED_OAUTH_SCOPES') {
+      state.wearable.googleHealthAuth = null;
+      saveState(state);
+      renderAll();
+      if (allowInteractiveConnect && !silent) {
+        startGoogleHealthConnect({ promptMode: 'auto' });
+        return null;
       }
     }
     if (!silent) {
@@ -991,12 +1030,12 @@ async function pushSessionToGoogleHealth(historyEntry, { silent = false } = {}) 
     if (!silent) showToast('Workout logged to Google Health');
     return true;
   } catch (err) {
+    if (err?.reason === 'DISALLOWED_OAUTH_SCOPES') {
+      state.wearable.googleHealthAuth = null;
+      saveState(state);
+    }
     if (!silent) {
-      const hint =
-        err?.status === 403
-          ? 'Enable activity_and_fitness.writeonly scope & Reconnect'
-          : err?.message || 'Could not write workout to Google Health';
-      showToast(hint);
+      showToast(err?.message || 'Could not write workout to Google Health');
     }
     return false;
   }
@@ -1277,15 +1316,22 @@ document.addEventListener('click', (event) => {
       break;
     }
     case 'google-signin':
-    case 'google-quick-sync':
-    case 'gh-quick-connect': {
+    case 'google-quick-sync': {
       startGoogleSignIn({ promptMode: 'auto' });
+      break;
+    }
+    case 'gh-quick-connect': {
+      startGoogleHealthConnect({ promptMode: 'auto' });
+      break;
+    }
+    case 'gh-reconsent': {
+      startGoogleHealthConnect({ promptMode: 'consent' });
       break;
     }
     case 'google-sync-now': {
       showToast('Syncing with Google Cloud…');
       void syncGoogleAccountAndCloud({ silent: false }).then((ok) => {
-        if (ok && hasGoogleHealthScope(state.wearable?.googleHealthAuth?.scope)) {
+        if (ok && isPureGoogleHealthScope(state.wearable?.googleHealthAuth?.scope)) {
           void syncGoogleHealthNow({ silent: true });
         }
       });
@@ -1297,6 +1343,7 @@ document.addEventListener('click', (event) => {
     }
     case 'google-signout': {
       state.cloudSync = {
+        auth: null,
         sub: '',
         email: '',
         name: '',
@@ -1919,7 +1966,7 @@ document.addEventListener('click', (event) => {
     // Google Health API v4 actions
     case 'gh-sync-now': {
       showToast('Syncing Google Health…');
-      void syncGoogleHealthNow({ silent: false });
+      void syncGoogleHealthNow({ silent: false, allowInteractiveConnect: true });
       break;
     }
     case 'gh-toggle-autowrite': {
@@ -2166,6 +2213,10 @@ modalBodyEl.addEventListener('submit', (event) => {
       clientId,
       clientSecret,
       redirectUri,
+      purpose: 'health',
+      includeCloudSync: false,
+      loginHint: String(state.cloudSync?.email || '').trim(),
+      promptMode: 'consent',
     })
       .then((authUrl) => {
         window.location.href = authUrl;
@@ -2325,37 +2376,48 @@ if (window.visualViewport) {
 
 WearableManager.consumeOAuthRedirect(
   state.wearable,
-  window.location.origin + window.location.pathname
+  window.location.origin + window.location.pathname,
+  state.cloudSync
 )
   .then(async (auth) => {
     if (auth?.accessToken) {
-      state.wearable.googleHealthAuth = auth;
+      if (auth.purpose === 'health' && isPureGoogleHealthScope(auth.scope)) {
+        state.wearable.googleHealthAuth = auth;
+        saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
+        renderAll();
+        await syncGoogleHealthNow({ silent: false });
+        return;
+      }
+      state.cloudSync.auth = auth;
       saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
-      const cloudOk = await syncGoogleAccountAndCloud({ silent: false });
+      await syncGoogleAccountAndCloud({ silent: false });
       syncFriendEngineIdentity();
-      if (hasGoogleHealthScope(auth.scope)) {
-        void syncGoogleHealthNow({ silent: Boolean(cloudOk) });
+      if (isPureGoogleHealthScope(state.wearable?.googleHealthAuth?.scope)) {
+        void syncGoogleHealthNow({ silent: true });
       }
       return;
     }
-    const hasCreds =
-      state.wearable?.googleHealthAuth?.refreshToken ||
-      (state.wearable?.googleHealthAuth?.accessToken &&
-        Number(state.wearable.googleHealthAuth.expiresAt) > Date.now() + 60_000);
-    if (hasCreds) {
+
+    const hasCloudCreds =
+      state.cloudSync?.auth?.refreshToken ||
+      (state.cloudSync?.auth?.accessToken &&
+        Number(state.cloudSync.auth.expiresAt) > Date.now() + 60_000);
+    if (hasCloudCreds) {
       const lastCloud = Number(state.cloudSync?.lastSyncedAt) || 0;
-      if (
-        hasDriveAppDataScope(state.wearable?.googleHealthAuth?.scope) &&
-        Date.now() - lastCloud > 5 * 60_000
-      ) {
+      if (hasDriveAppDataScope(state.cloudSync?.auth?.scope) && Date.now() - lastCloud > 5 * 60_000) {
         await syncGoogleAccountAndCloud({ silent: true });
         syncFriendEngineIdentity();
       }
+    }
+
+    const hasHealthCreds =
+      isPureGoogleHealthScope(state.wearable?.googleHealthAuth?.scope) &&
+      (state.wearable?.googleHealthAuth?.refreshToken ||
+        (state.wearable?.googleHealthAuth?.accessToken &&
+          Number(state.wearable.googleHealthAuth.expiresAt) > Date.now() + 60_000));
+    if (hasHealthCreds) {
       const lastGh = Number(state.wearable?.googleHealthSummary?.syncedAt) || 0;
-      if (
-        hasGoogleHealthScope(state.wearable?.googleHealthAuth?.scope) &&
-        Date.now() - lastGh > 30 * 60_000
-      ) {
+      if (Date.now() - lastGh > 30 * 60_000) {
         void syncGoogleHealthNow({ silent: true });
       }
     }

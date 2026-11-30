@@ -257,6 +257,7 @@ export function createDefaultState(now = Date.now()) {
       localEmail: '',
     },
     cloudSync: {
+      auth: null,
       sub: '',
       email: '',
       name: '',
