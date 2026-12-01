@@ -7,6 +7,7 @@ import { MATRIX_CATALOG } from './matrix-catalog.js';
 import {
   GYM_MACHINES,
   getMachineById,
+  getGermanMachineName,
   getEffectivePos,
   getEffectiveFloorDims,
   getEffectiveMachineSpec,
@@ -1218,6 +1219,19 @@ export function renderFloorModalBody(state, session, editPins = false, selectedE
         })}
       </div>
 
+      ${
+        !editPins && effSel
+          ? `
+        <div class="list-card" style="padding:8px 11px;gap:8px;">
+          <div>
+            <strong style="font-size:0.86rem;">${esc(effSel.name)}</strong>
+            <div class="spec-tile-sub">🇩🇪 ${esc(getGermanMachineName(effSel))} · (${effPos.x}m, ${effPos.y}m)</div>
+          </div>
+          <span class="chip mono">${esc(effSel.matrixCode || '')}</span>
+        </div>`
+          : ''
+      }
+
       ${editInspectorHtml}
 
       ${
@@ -1291,7 +1305,7 @@ export function renderPlanModalBody(state, session) {
             <button type="button" class="list-card ${isCur ? 'is-current' : ''}" style="width:100%;text-align:left;" data-action="jump-step" data-index="${idx}">
               <div>
                 <strong style="font-size:0.86rem;">${idx + 1}. ${esc(m?.name || '')}</strong>
-                <div class="spec-tile-sub">${esc(m?.gymLabel || '')} · ${esc(spec)}</div>
+                <div class="spec-tile-sub">🇩🇪 ${esc(getGermanMachineName(m))} · ${esc(spec)}</div>
               </div>
               <span class="chip ${st.done ? 'is-prime' : ''}">${st.done ? 'Done' : isCur ? 'Now' : 'Go'}</span>
             </button>
@@ -1697,14 +1711,28 @@ export function renderFormModalBody(state, session, formUi = {}) {
     `;
   }
 
+  const germanName = getGermanMachineName(machine);
   const stationSelectHtml = `
     <select id="form-station-select" class="field-input" style="height:38px;font-size:0.83rem;">
       ${GYM_MACHINES.map(
         (m) =>
-          `<option value="${m.id}" ${m.id === machine.id ? 'selected' : ''}>${esc(m.name)} (${esc(m.gymLabel || '')})</option>`
+          `<option value="${m.id}" ${m.id === machine.id ? 'selected' : ''}>${esc(m.name)} — ${esc(
+            getGermanMachineName(m)
+          )}</option>`
       ).join('')}
     </select>
   `;
+  const germanBadgeHtml = germanName
+    ? `
+      <div class="list-card" style="padding:8px 11px;gap:8px;">
+        <div>
+          <span class="spec-tile-sub">🇩🇪 Auf Deutsch (Gerätename im Gym)</span>
+          <strong style="display:block;font-size:0.9rem;">${esc(germanName)}</strong>
+        </div>
+        <span class="chip mono">${esc(machine.matrixCode || '')}</span>
+      </div>
+    `
+    : '';
 
   if (tab === 'map') {
     const routeIds = session ? session.steps.map((s) => s.stationId) : [];
@@ -1716,6 +1744,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
       <div class="sheet-section" style="gap:12px;">
         ${tabsHtml}
         ${stationSelectHtml}
+        ${germanBadgeHtml}
 
         <div class="floor-card">
           ${renderFloorPlanSvg({
@@ -1731,7 +1760,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
 
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:4px;">
           <strong style="font-size:0.88rem;">${esc(machine.name)} · ${esc(zone?.label || 'Gym Floor')}</strong>
-          <div class="spec-tile-sub">${esc(machine.matrixCode || '')}${machine.gymLabel ? ` · ${esc(machine.gymLabel)}` : ''} · (${pos.x}m, ${pos.y}m)</div>
+          <div class="spec-tile-sub">🇩🇪 ${esc(germanName)} · ${esc(machine.matrixCode || '')} · (${pos.x}m, ${pos.y}m)</div>
           <div class="spec-tile-sub">${esc(machine.setup || '')}</div>
         </div>
 
@@ -1748,6 +1777,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
       <div class="sheet-section" style="gap:12px;">
         ${tabsHtml}
         ${stationSelectHtml}
+        ${germanBadgeHtml}
 
         <div class="form-diagram-box">
           ${renderFormDiagramSvg(machine)}
@@ -1798,6 +1828,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
     <div class="sheet-section" style="gap:12px;">
       ${tabsHtml}
       ${stationSelectHtml}
+      ${germanBadgeHtml}
 
       <div class="sheet-section">
         <span class="sheet-label">What feels off on ${esc(machine.name)}?</span>

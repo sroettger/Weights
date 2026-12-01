@@ -638,6 +638,45 @@ export const GYM_MACHINES = [
   },
 ];
 
+export const GERMAN_MACHINE_NAMES = {
+  m_smith_incline: 'Multipresse · Schrägbankdrücken',
+  m_leg_press: '45°-Beinpresse (Schlitten)',
+  m_calf: 'Wadenheben stehend (oder sitzend)',
+  m_low_row: 'Ruderzug sitzend (Kabelturm)',
+  m_lat_pull: 'Latzug breit (Stange)',
+  m_pullup: 'Latzug eng (V-Griff / Parallelgriff)',
+  m_cable_pull: 'Kabelzug · Seilzug zum Gesicht (Face Pull)',
+  m_seated_leg_press: 'Beinpresse sitzend',
+  m_leg_ext: 'Beinstrecker',
+  m_leg_curl: 'Beinbeuger sitzend',
+  m_lower_back: 'Rückenstrecker',
+  m_chest_press: 'Brustpresse',
+  m_butterfly: 'Butterfly / Reverse Butterfly',
+  m_ab_crunch: 'Bauchpresse (Abdominal Crunch)',
+  m_shoulder_press: 'Schulterpresse',
+  m_hip_thrust: 'Beckenheben / Hip Thrust (Glute Trainer)',
+  m_abs_mat: 'Mattenbereich · Beinheben im Liegen',
+  c_treadmill: 'Laufband',
+  c_climbmill: 'Treppensteiger (ClimbMill)',
+  c_rower: 'Rudergerät (Ergometer)',
+  c_bike: 'Fahrrad-Ergometer',
+};
+
+for (const gm of GYM_MACHINES) {
+  if (!gm.nameDe && GERMAN_MACHINE_NAMES[gm.id]) {
+    gm.nameDe = GERMAN_MACHINE_NAMES[gm.id];
+  }
+}
+
+export function getGermanMachineName(machine) {
+  if (!machine) return '';
+  if (machine.nameDe) return machine.nameDe;
+  if (GERMAN_MACHINE_NAMES[machine.id]) return GERMAN_MACHINE_NAMES[machine.id];
+  const cat = machine.matrixCode ? getMatrixModel(machine.matrixCode) : null;
+  if (cat?.de) return cat.de;
+  return (machine.gymLabel || '').split(' · ')[0] || machine.name || '';
+}
+
 export function getMachineById(id) {
   return GYM_MACHINES.find((m) => m.id === id) || null;
 }
@@ -687,6 +726,7 @@ export function getEffectiveMachineSpec(machine, floorOverrides = {}) {
     matrixCode: effectiveCode,
     loadType: model?.loadType === 'plate_per_side' || model?.loadType === 'stack' ? model.loadType : machine.loadType,
     stackMode: inferStackModeFromCode(effectiveCode, machine.stackMode),
+    nameDe: model ? model.de : machine.nameDe,
     gymLabel: model ? `${model.de} · Matrix ${model.code}` : machine.gymLabel,
     widthM: model?.widthM || machine.widthM,
     depthM: model?.depthM || machine.depthM,
