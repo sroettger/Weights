@@ -425,13 +425,17 @@ function renderBriefingStage(state, session, partnerSnap = null, timerSnap = nul
       } else if (st.type === 'warmup') {
         rxRight =
           isCurStep && timerSnap?.running && timerSnap.mode === 'warmup'
-            ? `⏱ ${formatClock(timerSnap.remainingSec)} left`
+            ? timerSnap.overtime
+              ? '✓ Time up · Tap Resume'
+              : `⏱ ${formatClock(timerSnap.remainingSec)} left`
             : `${Math.round(st.durationSec / 60)}m warm-up`;
       } else if (st.type === 'cardio') {
         const isVo2 = String(st.protocol || '').startsWith('vo2');
         rxRight =
           isCurStep && timerSnap?.running && timerSnap.mode === 'cardio'
-            ? `⏱ ${formatClock(timerSnap.remainingSec)} left`
+            ? timerSnap.overtime
+              ? '✓ Time up · Tap Resume'
+              : `⏱ ${formatClock(timerSnap.remainingSec)} left`
             : `${Math.round(st.durationSec / 60)}m ${isVo2 ? 'VO₂' : 'Zone 2'}`;
       } else {
         const work = st.sets.filter((s) => s.kind === 'work');
@@ -636,7 +640,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
             const isWarm = s.kind === 'warmup';
             if (!isWarm) workCounter += 1;
             const rowTitle = isWarm
-              ? `Warm-up${s.warmupTotal > 1 ? ` ${s.warmupIndex}` : ''}`
+              ? `Warm-up Set${s.warmupTotal > 1 ? ` ${s.warmupIndex}` : ''}`
               : `Set ${workCounter}`;
             const loadTxt =
               machine.loadType === 'bodyweight'
@@ -738,7 +742,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
           step.type === 'cardio'
             ? 'Cardio'
             : info?.isWarmup
-            ? 'Warm-up'
+            ? `Warm-up Set${info.set.warmupTotal > 1 ? ` ${info.set.warmupIndex}` : ''}`
             : `Set ${info?.workNumber || 1}`
         }${hrNote}`;
 
@@ -766,19 +770,39 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
     const isRunningThis = timerSnap.running && timerSnap.mode === step.type;
     const displaySec = isRunningThis ? timerSnap.remainingSec : step.durationSec;
 
-    if (isRunningThis) {
+    if (isRunningThis && timerSnap.overtime) {
+      const nextUndoneStep =
+        session.steps.slice(session.currentStepIndex + 1).find((s) => !s.done) ||
+        session.steps.find((s, idx) => idx !== session.currentStepIndex && !s.done) ||
+        null;
+      const nextMachine = nextUndoneStep ? getMachineById(nextUndoneStep.stationId) : null;
+      const doneCtaLabel = nextMachine
+        ? `Next Station: ${nextMachine.shortName} →`
+        : 'Finish Workout →';
+      dockHtml = `
+        <div class="deck-dock is-resting">
+          <div class="deck-dock-label">
+            <span>✓ ${step.type === 'warmup' ? 'Cardio warm-up complete' : 'Cardio block complete'} (+${formatClock(timerSnap.overtimeSec)})</span>
+            <button type="button" class="deck-foot-link mono" data-action="timer-adjust" data-delta="60">+1m</button>
+          </div>
+          <button type="button" class="btn btn-success cta-giant" data-action="complete-timed-step">
+            ${esc(doneCtaLabel)}
+          </button>
+        </div>
+      `;
+    } else if (isRunningThis) {
       dockHtml = `
         <div class="deck-dock is-resting">
           <div class="deck-rest-row">
             <div>
-              <div class="deck-dock-label">${step.type === 'warmup' ? 'Warm-up running' : 'Cardio running'}</div>
+              <div class="deck-dock-label">${step.type === 'warmup' ? 'Cardio warm-up' : 'Cardio running'}</div>
               <div class="deck-rest-clock">${formatClock(displaySec)}</div>
             </div>
             <div class="deck-rest-btns">
               <button type="button" class="btn btn-secondary btn-sm mono" data-action="timer-adjust" data-delta="-60">-1m</button>
               <button type="button" class="btn btn-secondary btn-sm mono" data-action="timer-adjust" data-delta="60">+1m</button>
               <button type="button" class="btn btn-primary btn-sm" style="min-height:42px;padding:0 12px;" data-action="complete-timed-step">
-                Done →
+                Next →
               </button>
             </div>
           </div>
@@ -791,7 +815,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
       dockHtml = `
         <div class="deck-dock">
           <div class="deck-dock-label">
-            <span>${step.type === 'warmup' ? 'Ready for warm-up' : 'Ready for cardio'}</span>
+            <span>${step.type === 'warmup' ? 'Cardio warm-up' : 'Ready for cardio'}</span>
             <button type="button" class="deck-foot-link" data-action="complete-timed-step">Skip ›</button>
           </div>
           <button type="button" class="btn btn-primary cta-giant" data-action="start-timed-step">
@@ -803,18 +827,30 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
   } else if (info) {
     const curSet = info.set;
     if (info.isWarmup) {
+      const curLoadStr =
+        machine.loadType === 'bodyweight'
+          ? ''
+          : formatLoad(machine, curSet.weightKg, unit).primary;
       const nextSetAfterWarmup = step.sets[info.arrayIndex + 1] || null;
-      const nextLoadAfterWarmup = nextSetAfterWarmup
-        ? formatLoad(machine, nextSetAfterWarmup.weightKg, unit).primary
-        : '';
+      const nextLoadAfterWarmup =
+        nextSetAfterWarmup && machine.loadType !== 'bodyweight'
+          ? formatLoad(machine, nextSetAfterWarmup.weightKg, unit).primary
+          : '';
+      const setLabel =
+        curSet.warmupTotal > 1
+          ? `Warm-up Set ${curSet.warmupIndex}/${curSet.warmupTotal}`
+          : 'Warm-up Set';
+      const btnLabel = curLoadStr
+        ? `Log ${curSet.targetReps} Reps @ ${curLoadStr}`
+        : `Log ${curSet.targetReps} Prep Reps`;
       dockHtml = `
         <div class="deck-dock">
           <div class="deck-dock-label">
-            <span>Warm-up · ${curSet.targetReps} easy reps</span>
-            <span>Light speed</span>
+            <span>${esc(`${machine.shortName} · ${setLabel}`)}</span>
+            <span>${nextLoadAfterWarmup ? `Next: ${esc(nextLoadAfterWarmup)}` : 'Easy speed'}</span>
           </div>
           <button type="button" class="btn btn-primary cta-giant" data-action="log-reps" data-reps="${curSet.targetReps}">
-            Warm-up Done${nextLoadAfterWarmup ? ` · Next ${esc(nextLoadAfterWarmup)}` : ''}
+            ${esc(btnLabel)}
           </button>
         </div>
       `;

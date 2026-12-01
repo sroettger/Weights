@@ -251,15 +251,15 @@ const restTimer = new RestTimer(
       renderAll();
       showToast('Rest done · Ready for next set');
     } else if (sess && (tSnap.mode === 'warmup' || tSnap.mode === 'cardio')) {
-      restTimer.stop();
-      if (getActiveStep(sess)?.type === tSnap.mode) {
-        const wasOverview = sess.phase === 'briefing';
-        completeCurrentStep(sess, state.athlete);
-        if (wasOverview && sess.phase === 'active') sess.phase = 'briefing';
-      }
+      // Keep the user on the Warm-up / Cardio card in completed (+overtime) state
+      // so they explicitly tap "Next Station →" instead of mistaking the next lift's warm-up set for confirming cardio warm-up!
       saveState(state);
       renderAll();
-      showToast('Step complete');
+      showToast(
+        tSnap.mode === 'warmup'
+          ? 'Warm-up time up · Tap Next Station when ready'
+          : 'Cardio time up · Tap Finish when ready'
+      );
     }
   },
   (tSnap) => {
