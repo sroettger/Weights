@@ -1360,7 +1360,7 @@ export function renderWearableModalBody(state, snap) {
           <span class="spec-tile-sub">${esc(sleepSub)}</span>
         </div>
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:2px;">
-          <span class="spec-tile-sub">RHR · HRV</span>
+          <span class="spec-tile-sub">${gh.rhrSource === 'sleep_hr' ? 'RHR (Sleep HR) · HRV' : 'RHR · HRV'}</span>
           <strong class="mono" style="font-size:0.96rem;">${gh.restingHr ?? '--'} bpm · ${gh.hrvMs ?? '--'} ms</strong>
           <span class="spec-tile-sub">28d base: ${gh.baselineRhr28d ?? state.athlete.baselineRhr} bpm · ${gh.baselineHrv28d ?? state.athlete.baselineHrv} ms</span>
         </div>
@@ -1381,6 +1381,14 @@ export function renderWearableModalBody(state, snap) {
           }</span>
         </div>
       </div>
+      ${
+        gh.sleep && !gh.restingHr
+          ? `
+        <div class="spec-tile-sub" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);line-height:1.4;">
+          <strong>Sleep synced, RHR missing?</strong> In <strong>Google Health → Connections → Partner apps → Manage Health Connect → Manage data and access → Health</strong>, enable <strong>Heart rate</strong> &amp; <strong>Resting heart rate</strong> (+ background access), then tap <strong>Sync</strong>.
+        </div>`
+          : ''
+      }
       ${
         Array.isArray(gh.recentWorkouts) && gh.recentWorkouts.length
           ? `

@@ -1097,9 +1097,11 @@ export class WearableManager {
       dp?.dailyHeartRateVariability?.date ||
       dp?.dailyVo2Max?.date ||
       dp?.vo2Max?.sampleTime?.physicalTime ||
+      dp?.heartRate?.sampleTime?.physicalTime ||
       dp?.interval?.endTime ||
       dp?.interval?.startTime ||
       dp?.sampleTime?.physicalTime ||
+      dp?.date ||
       null;
     if (!raw) return 0;
     if (typeof raw === 'object' && raw.year) {
@@ -1107,6 +1109,55 @@ export class WearableManager {
     }
     const ms = Date.parse(String(raw));
     return Number.isFinite(ms) ? ms : 0;
+  }
+
+  static _extractMainSleepWindows(dataPoints = [], now = Date.now(), maxNights = 7) {
+    if (!Array.isArray(dataPoints) || !dataPoints.length) return [];
+    const cutoff14d = now - 14 * 86400000;
+    const windows = dataPoints
+      .map((dp) => {
+        const sl = dp?.sleep || dp?.value || dp || {};
+        const iv = sl.interval || dp?.interval || {};
+        const startMs = iv.startTime ? Date.parse(iv.startTime) : 0;
+        const endMs = iv.endTime ? Date.parse(iv.endTime) : 0;
+        const durMin = startMs && endMs > startMs ? (endMs - startMs) / 60000 : 0;
+        const asleepMin = Number(sl.summary?.minutesAsleep) || durMin;
+        const isNap = Boolean(sl.metadata?.nap || sl.nap || asleepMin < 110);
+        return { startMs, endMs, durMin, isNap };
+      })
+      .filter((w) => w.startMs > 0 && w.endMs > w.startMs + 90 * 60000 && w.endMs >= cutoff14d)
+      .sort((a, b) => b.endMs - a.endMs);
+
+    const mainOnly = windows.filter((w) => !w.isNap);
+    const source = mainOnly.length ? mainOnly : windows;
+    const deduped = [];
+    for (const w of source) {
+      if (deduped.some((prev) => Math.abs(prev.endMs - w.endMs) < 6 * 3600000)) continue;
+      deduped.push(w);
+      if (deduped.length >= maxNights) break;
+    }
+    return deduped;
+  }
+
+  static _extractLowestWindowHr(rollPayload) {
+    const list = rollPayload?.rollupDataPoints || rollPayload?.dataPoints || [];
+    if (!Array.isArray(list) || !list.length) return null;
+    const candidates = [];
+    for (const r of list) {
+      const hr = r?.heartRate || r?.value?.heartRate || r?.value || {};
+      const avg = Number(
+        hr.beatsPerMinuteAvg ??
+          hr.averageBeatsPerMinute ??
+          hr.beatsPerMinute ??
+          hr.beatsPerMinuteMin ??
+          0
+      );
+      if (Number.isFinite(avg) && avg >= 35 && avg <= 110) {
+        candidates.push(avg);
+      }
+    }
+    if (!candidates.length) return null;
+    return Math.round(Math.min(...candidates));
   }
 
   static _parseSleepSummary(dataPoints = [], now = Date.now()) {
@@ -1426,6 +1477,7 @@ export class WearableManager {
       restingHr: null,
       baselineRhr28d: null,
       rhrDaysCount: 0,
+      rhrSource: null,
       hrvMs: null,
       baselineHrv28d: null,
       baselineHrvSd: null,
@@ -1454,6 +1506,7 @@ export class WearableManager {
       if (pts.length) {
         summary.restingHr = Math.round(pts[0].v);
         summary.rhrDaysCount = pts.length;
+        summary.rhrSource = 'daily';
         const med = WearableManager._computeMedian(pts.map((x) => x.v));
         if (med) summary.baselineRhr28d = Math.round(med);
       }
@@ -1487,6 +1540,36 @@ export class WearableManager {
     // 3. Sleep duration, efficiency & Deep/REM/Light stages
     if (sleepRes.status === 'fulfilled' && Array.isArray(sleepRes.value?.dataPoints)) {
       summary.sleep = WearableManager._parseSleepSummary(sleepRes.value.dataPoints, now);
+    }
+
+    // 3b. Garmin / Health Connect RHR fallback:
+    // Google Health's `daily-resting-heart-rate` only computes on 1P Fitbit/Pixel streams and often
+    // ignores 3P Health Connect `RestingHeartRateRecord` entries. When empty, derive Garmin-style RHR
+    // (lowest 30-min average HR during sleep) from `heart-rate` rollups across synced sleep windows.
+    if (!summary.restingHr) {
+      const sleepPts = sleepRes.status === 'fulfilled' ? sleepRes.value?.dataPoints || [] : [];
+      const sleepWindows = WearableManager._extractMainSleepWindows(sleepPts, now, 7);
+      const hrWindows = sleepWindows.length
+        ? sleepWindows
+        : [{ startMs: now - 24 * 3600000, endMs: now }];
+      const rollResults = await Promise.allSettled(
+        hrWindows.map((w) => postRollUp('heart-rate', w.startMs, w.endMs, 1800))
+      );
+      const sleepRhrs = [];
+      for (let i = 0; i < rollResults.length; i++) {
+        const res = rollResults[i];
+        if (res.status !== 'fulfilled') continue;
+        const rhrVal = WearableManager._extractLowestWindowHr(res.value);
+        if (rhrVal) sleepRhrs.push({ ts: hrWindows[i].endMs, v: rhrVal });
+      }
+      if (sleepRhrs.length) {
+        sleepRhrs.sort((a, b) => b.ts - a.ts);
+        summary.restingHr = sleepRhrs[0].v;
+        summary.rhrDaysCount = sleepRhrs.length;
+        summary.rhrSource = sleepWindows.length ? 'sleep_hr' : 'window_hr';
+        const med = WearableManager._computeMedian(sleepRhrs.map((x) => x.v));
+        if (med) summary.baselineRhr28d = Math.round(med);
+      }
     }
 
     // 4. Recent 72h Exercises & Climbing Load
