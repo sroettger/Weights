@@ -268,9 +268,13 @@ export function getAvailableSplitsForAthlete(athlete) {
 
 export function recommendTodaySplit(athlete, readiness, now = Date.now()) {
   if (readiness.tier === 'recover' || readiness.hoursSince < 20) {
+    const hrs = Math.max(1, Math.round(readiness.hoursSince));
     return {
       splitId: 'cardio_core',
-      reason: readiness.hoursSince < 20 ? 'Trained <20h ago · Light recovery day' : 'Low recovery · Zone 2 & Core',
+      reason:
+        readiness.hoursSince < 20
+          ? `Trained ${hrs}h ago · Light recovery day`
+          : 'Low recovery · Zone 2 & Core',
     };
   }
 

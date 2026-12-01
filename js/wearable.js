@@ -1242,8 +1242,9 @@ export class WearableManager {
 
       const isClimbing =
         /CLIMB|BOULDER/i.test(rawType) || /climb|boulder|kletter/i.test(displayName);
+      const isWalk = /\bWALK/i.test(rawType);
       const isCardio =
-        /RUN|WALK|BIK|CYCL|HIKE|HIKING|ROW|STAIR|ELLIPTICAL|SWIM|AEROBIC|HIIT|CARDIO|TREADMILL/i.test(
+        /RUN|BIK|CYCL|HIKE|HIKING|ROW|STAIR|ELLIPTICAL|SWIM|AEROBIC|HIIT|CARDIO|TREADMILL/i.test(
           rawType
         );
 
@@ -1253,6 +1254,7 @@ export class WearableManager {
         ? Math.round(Number(metrics.averageHeartRateBeatsPerMinute))
         : null;
       const azm = metrics.activeZoneMinutes ? Math.round(Number(metrics.activeZoneMinutes)) : null;
+      const isBriskAerobicWalk = isWalk && ((avgHr && avgHr >= 112) || (azm && azm >= 10));
 
       if (!matchesLocal) {
         if (isClimbing) {
@@ -1260,7 +1262,7 @@ export class WearableManager {
           if (!lastClimbingAt || (endMs || startMs) > lastClimbingAt) {
             lastClimbingAt = endMs || startMs;
           }
-        } else if (isCardio) {
+        } else if (isCardio || isBriskAerobicWalk) {
           cardioMin72h += durationMin;
         }
       }

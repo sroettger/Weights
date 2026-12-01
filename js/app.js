@@ -181,12 +181,34 @@ function syncOnboardingInputsFromDom() {
   return d;
 }
 
+function isBriefingSessionStale(sess, athlete, now = Date.now()) {
+  if (!sess || sess.phase !== 'briefing' || sess.tempGroup?.groupSecret) return false;
+  const createdAt = Number(sess.createdAt) || 0;
+  if (!createdAt) return true;
+  if (now - createdAt > 3 * 3600_000) return true;
+  if (new Date(createdAt).toDateString() !== new Date(now).toDateString()) return true;
+  const lastW = Number(athlete?.lastWorkoutAt) || 0;
+  if (
+    sess.splitId === 'cardio_core' &&
+    String(sess.splitReason || '').includes('ago') &&
+    (!lastW || now - lastW >= 20 * 3600_000)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function ensureSession() {
-  if (!state.activeSession || !Array.isArray(state.activeSession.steps) || !state.activeSession.steps.length) {
+  if (
+    !state.activeSession ||
+    !Array.isArray(state.activeSession.steps) ||
+    !state.activeSession.steps.length ||
+    isBriefingSessionStale(state.activeSession, state.athlete)
+  ) {
     state.activeSession = createDynamicSession(state, {
       liveWearable: wearable?.getSnapshot?.() || null,
     });
-    saveState(state);
+    saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
   }
   return state.activeSession;
 }
@@ -950,6 +972,10 @@ setSaveStateListener(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    if (state.athlete?.onboarded !== false && isBriefingSessionStale(state.activeSession, state.athlete)) {
+      ensureSession();
+      renderAll();
+    }
     const auth = state.cloudSync?.auth;
     const hasToken =
       Boolean(auth?.refreshToken) ||
