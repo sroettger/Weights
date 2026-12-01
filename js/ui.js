@@ -36,6 +36,8 @@ import {
   formatRepRange,
   formatDurationShort,
   formatRelativeDays,
+  describeSetEffortTarget,
+  describeWeekEffortSummary,
 } from './science.js';
 import {
   SPLIT_TEMPLATES,
@@ -633,6 +635,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
   let setsListHtml = '';
   if (step.type === 'lift') {
     let workCounter = 0;
+    const totalWorkCount = step.sets.filter((x) => x.kind === 'work').length;
     setsListHtml = `
       <div class="deck-sets-list">
         ${step.sets
@@ -656,16 +659,25 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
               rowCls += ' is-done';
               rightCls += ' is-done';
               rightTxt = `✓ ${s.actualReps || s.targetReps} reps`;
-            } else if (isCurrent) {
-              rowCls += ' is-active';
-              if (!isResting) rightCls += ' is-active';
-              rightTxt = isWarm
-                ? `${s.targetReps} easy reps`
-                : `${formatRepRange(s.repMin, s.repMax, s.targetReps)} reps`;
             } else {
-              rightTxt = isWarm
-                ? `${s.targetReps} easy reps`
-                : `${formatRepRange(s.repMin, s.repMax, s.targetReps)} reps`;
+              const rowEffort = isWarm
+                ? null
+                : describeSetEffortTarget({
+                    athlete: state.athlete,
+                    session,
+                    machine,
+                    set: s,
+                    workNumber: workCounter,
+                    totalWorkSets: totalWorkCount,
+                  });
+              const workLabel = `${formatRepRange(s.repMin, s.repMax, s.targetReps)} reps${
+                rowEffort?.rowBadge || ''
+              }`;
+              if (isCurrent) {
+                rowCls += ' is-active';
+                if (!isResting) rightCls += ' is-active';
+              }
+              rightTxt = isWarm ? `${s.targetReps} easy reps` : workLabel;
             }
 
             return `
@@ -856,11 +868,21 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
       `;
     } else {
       const repChoices = buildRepChoices(curSet.repMin, curSet.repMax);
+      const effort = describeSetEffortTarget({
+        athlete: state.athlete,
+        session,
+        machine,
+        set: curSet,
+        workNumber: info.workNumber,
+        totalWorkSets: info.totalWorkSets,
+      });
       dockHtml = `
         <div class="deck-dock">
           <div class="deck-dock-label">
-            <span>Tap reps completed for Set ${info.workNumber}</span>
-            <span>${session.isDeload ? 'Deload · smooth speed' : 'Stop ~1–2 shy of failure'}</span>
+            <span>Tap reps · Set ${info.workNumber}/${info.totalWorkSets}</span>
+            <span style="${effort.highlight ? 'color:var(--accent);font-weight:800;' : ''}">${esc(
+              effort.dockCue
+            )}</span>
           </div>
           <div class="deck-rep-grid">
             ${repChoices
@@ -1090,6 +1112,9 @@ export function renderGoalModalBody(state) {
               )
               .join('')}
           </div>
+          <div class="spec-tile-sub" style="margin-top:3px;">${esc(
+            describeWeekEffortSummary(a, curWeek)
+          )}</div>
           <div style="margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <button type="button" class="seg-btn ${a.inSeasonNeuralOnly ? 'is-active' : ''}" data-action="toggle-in-season">
               Peak Maintenance (W5–W8 Only): ${a.inSeasonNeuralOnly ? 'On' : 'Off'}
@@ -1111,6 +1136,9 @@ export function renderGoalModalBody(state) {
               )
               .join('')}
           </div>
+          <div class="spec-tile-sub" style="margin-top:3px;">${esc(
+            describeWeekEffortSummary(a, curWeek)
+          )}</div>
         </div>
       `
       }

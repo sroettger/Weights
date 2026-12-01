@@ -284,15 +284,20 @@ export const STANDARD_MESO_WEEKS = {
 };
 
 export function getMesocyclePhase(weekNum = 1, goalOrAthlete = 'max_strength') {
+  if (typeof weekNum === 'object' && weekNum !== null) {
+    goalOrAthlete = weekNum;
+    weekNum = weekNum.mesocycle?.week || 1;
+  }
+  const safeWeek = Math.max(1, Math.round(Number(weekNum) || 1));
   const usesStrengthBlock =
     typeof goalOrAthlete === 'object' && goalOrAthlete !== null
       ? hasAthleteGoal(goalOrAthlete, 'max_strength')
       : !goalOrAthlete || goalOrAthlete === 'max_strength';
   if (!usesStrengthBlock) {
-    const w5 = ((Math.max(1, Math.round(weekNum)) - 1) % 5) + 1;
+    const w5 = ((safeWeek - 1) % 5) + 1;
     return STANDARD_MESO_WEEKS[w5];
   }
-  const w8 = ((Math.max(1, Math.round(weekNum)) - 1) % 8) + 1;
+  const w8 = ((safeWeek - 1) % 8) + 1;
   return MESOCYCLE_WEEKS[w8];
 }
 
@@ -1110,3 +1115,266 @@ export function formatDurationShort(sec) {
   const r = s % 60;
   return r === 0 ? `${m}m` : `${m}m${String(r).padStart(2, '0')}`;
 }
+
+/**
+ * Evidence-based effort / proximity-to-failure coaching per goal, mesocycle week,
+ * exercise biomechanics, readiness, and working set number (Refalo et al., 2023; Robinson et al., 2024):
+ * - Deload / Low readiness / Lumbar spine (`m_lower_back`): 2–4 RIR (never grind)
+ * - Max Strength / Neural Block / Climber Grip-Heavy Pulls: 1–2 RIR (crisp speed, avoid CNS/tendon fatigue)
+ * - Multi-joint compounds & earlier sets (Sets 1–2): 1–2 RIR (protects rep count across remaining sets)
+ * - Final set of safe single-joint / core machines during Hypertrophy / Recomp / Push weeks: 0–1 RIR or controlled failure
+ */
+export function describeSetEffortTarget({
+  athlete = {},
+  session = {},
+  machine = null,
+  set = {},
+  workNumber = 1,
+  totalWorkSets = 3,
+} = {}) {
+  if (session?.isDeload) {
+    return {
+      rirText: '3–4 RIR',
+      dockCue: 'Deload · leave 3–4 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+  if (machine?.id === 'm_lower_back') {
+    return {
+      rirText: '2–3 RIR',
+      dockCue: 'Spine safety · 2–3 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+  if (session?.readiness?.tier === 'recover') {
+    return {
+      rirText: '2–3 RIR',
+      dockCue: 'Low recovery · 2–3 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+  if (session?.readiness?.tier === 'fatigued') {
+    return {
+      rirText: '~2 RIR',
+      dockCue: 'Tired day · ~2 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+
+  const wantsStrength = hasAthleteGoal(athlete, 'max_strength');
+  const wantsMuscle = hasAthleteGoal(athlete, 'hypertrophy');
+  const wantsFatLoss = hasAthleteGoal(athlete, 'fat_loss');
+  const pureEndurance =
+    hasAthleteGoal(athlete, 'endurance') && !wantsMuscle && !wantsStrength && !wantsFatLoss;
+  const isClimber = isClimberAthlete(athlete);
+  const meso = getMesocyclePhase(session?.mesoWeek || athlete?.mesocycle?.week || 1, athlete);
+  const baseRir = Number.isFinite(Number(set?.rir)) ? Number(set.rir) : meso.rir;
+  const isPeakOrPushWeek = baseRir <= 1;
+  const isWeek1 = (Number(session?.mesoWeek || meso.week) || 1) === 1;
+  const isLastSet = totalWorkSets >= 2 && workNumber >= totalWorkSets;
+  const isClimberGripPull = Boolean(isClimber && (machine?.jointStress?.fingers || 0) >= 0.45);
+  const isSafeFailureIsolation = Boolean(
+    machine && !machine.compound && machine.id !== 'm_lower_back' && machine.id !== 'm_cable_pull'
+  );
+  const isGuidedStackCompound = Boolean(
+    machine && machine.compound && machine.loadType === 'stack' && !isClimberGripPull
+  );
+
+  // 1. Climber grip-heavy pulls: protect forearm flexors & pulleys from failure grinding
+  if (isClimberGripPull) {
+    return isPeakOrPushWeek
+      ? {
+          rirText: '1–2 RIR',
+          dockCue: 'Grip-safe · 1–2 in tank',
+          rowBadge: '',
+          allowFailure: false,
+          highlight: false,
+        }
+      : {
+          rirText: '2 RIR',
+          dockCue: 'Grip-safe · ~2 in tank',
+          rowBadge: '',
+          allowFailure: false,
+          highlight: false,
+        };
+  }
+
+  // 2. Pure Endurance focus: smooth submaximal lifting
+  if (pureEndurance) {
+    return {
+      rirText: '2 RIR',
+      dockCue: 'Leave ~2 smooth in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+
+  // 3. Max Strength compounds (or Pure Max Strength without Hypertrophy)
+  if (wantsStrength && (machine?.compound || !wantsMuscle)) {
+    if (isPeakOrPushWeek) {
+      if (!machine?.compound && isLastSet) {
+        return {
+          rirText: '0–1 RIR',
+          dockCue: 'Last set · 0–1 in tank',
+          rowBadge: ' · 0–1 RIR',
+          allowFailure: false,
+          highlight: true,
+        };
+      }
+      return {
+        rirText: '1 RIR',
+        dockCue: 'Peak force · ~1 shy (no fail)',
+        rowBadge: ' · 1 RIR',
+        allowFailure: false,
+        highlight: false,
+      };
+    }
+    return {
+      rirText: '2 RIR',
+      dockCue: machine?.compound ? 'Strength · ~2 fast in tank' : 'Leave ~2 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+
+  // 4. Safe single-joint / core isolations (Hypertrophy, Body Recomp, Fat Loss, Powerbuilding)
+  if (isSafeFailureIsolation) {
+    if (isWeek1) {
+      return isLastSet
+        ? {
+            rirText: '1 RIR',
+            dockCue: 'Last set · ~1 in tank',
+            rowBadge: ' · 1 RIR',
+            allowFailure: false,
+            highlight: false,
+          }
+        : {
+            rirText: '2 RIR',
+            dockCue: 'Week 1 · leave ~2 in tank',
+            rowBadge: '',
+            allowFailure: false,
+            highlight: false,
+          };
+    }
+    if (isPeakOrPushWeek) {
+      return isLastSet
+        ? {
+            rirText: '0 RIR',
+            dockCue: '🔥 Last set · go to failure',
+            rowBadge: ' · to failure',
+            allowFailure: true,
+            highlight: true,
+          }
+        : {
+            rirText: '1 RIR',
+            dockCue: 'Push week · ~1 in tank',
+            rowBadge: ' · 1 RIR',
+            allowFailure: false,
+            highlight: false,
+          };
+    }
+    return isLastSet
+      ? {
+          rirText: '0–1 RIR',
+          dockCue: '🔥 Last set · 0–1 shy / fail',
+          rowBadge: ' · 0–1 RIR',
+          allowFailure: true,
+          highlight: true,
+        }
+      : {
+          rirText: '1–2 RIR',
+          dockCue: 'Leave 1–2 in tank',
+          rowBadge: '',
+          allowFailure: false,
+          highlight: false,
+        };
+  }
+
+  // 5. Face Pull / rotator cuff posture
+  if (machine?.id === 'm_cable_pull') {
+    return {
+      rirText: isPeakOrPushWeek ? '1 RIR' : '1–2 RIR',
+      dockCue: isPeakOrPushWeek ? 'Strict form · ~1 in tank' : 'Strict form · 1–2 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+
+  // 6. Multi-joint compounds (Hypertrophy / Body Recomp / Fat Loss)
+  if (isWeek1) {
+    return {
+      rirText: '2 RIR',
+      dockCue: 'Week 1 · leave ~2 in tank',
+      rowBadge: '',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+  if (isPeakOrPushWeek) {
+    if (isLastSet && isGuidedStackCompound && wantsMuscle) {
+      return {
+        rirText: '0–1 RIR',
+        dockCue: '🔥 Last set · 0–1 in tank',
+        rowBadge: ' · 0–1 RIR',
+        allowFailure: false,
+        highlight: true,
+      };
+    }
+    return {
+      rirText: '1 RIR',
+      dockCue: 'Push week · stop ~1 shy',
+      rowBadge: ' · 1 RIR',
+      allowFailure: false,
+      highlight: false,
+    };
+  }
+
+  return isLastSet
+    ? {
+        rirText: '1–2 RIR',
+        dockCue: 'Last set · 1–2 in tank',
+        rowBadge: '',
+        allowFailure: false,
+        highlight: false,
+      }
+    : {
+        rirText: '2 RIR',
+        dockCue: 'Leave ~2 in tank',
+        rowBadge: '',
+        allowFailure: false,
+        highlight: false,
+      };
+}
+
+export function describeWeekEffortSummary(athlete = {}, weekNum = null) {
+  const meso = getMesocyclePhase(weekNum || athlete?.mesocycle?.week || 1, athlete);
+  if (meso.deload) {
+    return `${meso.name}: 3–4 RIR easy speed (−45% sets, −10% load) to shed fatigue.`;
+  }
+  const wantsStrength = hasAthleteGoal(athlete, 'max_strength');
+  const wantsMuscle = hasAthleteGoal(athlete, 'hypertrophy');
+  if (wantsStrength && !wantsMuscle) {
+    return meso.rir <= 1
+      ? `${meso.name}: ~1 RIR peak force on compounds (never grind to failure; keep reps crisp).`
+      : `${meso.name}: ~2 RIR fast bar speed on compounds to build strength without CNS burnout.`;
+  }
+  if (meso.week === 1 && meso.block === 1) {
+    return `${meso.name}: ~2 RIR baseline effort (1 RIR on final isolation sets) while tissues adapt.`;
+  }
+  if (meso.rir <= 1) {
+    return `${meso.name}: ~1 RIR on compounds · go to failure (0 RIR) on final set of safe isolations before next week’s deload.`;
+  }
+  return `${meso.name}: 1–2 RIR on compounds · push final set of safe isolations to 0–1 RIR / failure.`;
+}
+

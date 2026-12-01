@@ -1946,7 +1946,7 @@ export function buildSessionExtensionOptions(state, session, now = Date.now()) {
   const lastStep = steps.length ? steps[steps.length - 1] : null;
   const lastMachine = getMachineById(lastStep?.stationId) || GYM_MACHINES[0];
   const readiness = session?.readiness || evaluateReadiness(athlete, null, now);
-  const meso = getMesocyclePhase(athlete);
+  const meso = getMesocyclePhase(session?.mesoWeek || athlete.mesocycle?.week || 1, athlete);
   const split = SPLIT_TEMPLATES[session?.splitId] || SPLIT_TEMPLATES.finger_safe_lower;
   const splitCandidates = buildSplitCandidateIds(split, athlete, 8);
   const isAlreadyWarm = Boolean(session?.startedAt || session?.phase === 'summary');
