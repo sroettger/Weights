@@ -42,6 +42,7 @@ import {
   getAvailableSplitsForAthlete,
   getActiveStep,
   getCurrentSetInfo,
+  buildSessionExtensionOptions,
 } from './planner.js';
 import { renderQrCodeSvg } from './qr.js';
 import { encodeSharePayload } from './state.js';
@@ -884,8 +885,13 @@ function renderSummaryStage(state, session, wearableSnap) {
   const liftSteps = session.steps.filter(
     (st) => st.type === 'lift' && st.sets.some((s) => s.kind === 'work' && s.done)
   );
+  const cardioSteps = session.steps.filter((st) => st.type === 'cardio' && st.done);
   const totalSets = liftSteps.reduce(
     (sum, st) => sum + st.sets.filter((s) => s.kind === 'work' && s.done).length,
+    0
+  );
+  const totalCardioMin = cardioSteps.reduce(
+    (sum, st) => sum + Math.max(1, Math.round((st.durationSec || 0) / 60)),
     0
   );
 
@@ -901,7 +907,9 @@ function renderSummaryStage(state, session, wearableSnap) {
 
         <div>
           <h2 class="deck-station-title">${esc(session.splitName)}</h2>
-          <div class="deck-station-sub">${totalSets} working sets completed${
+          <div class="deck-station-sub">${totalSets} working sets${
+            totalCardioMin > 0 ? ` · ${totalCardioMin}m cardio` : ''
+          } completed${
             wearableSnap.avgBpm
               ? ` · Avg ${wearableSnap.avgBpm} bpm · Peak ${wearableSnap.peakBpm} bpm`
               : ''
@@ -929,12 +937,36 @@ function renderSummaryStage(state, session, wearableSnap) {
               `;
             })
             .join('')}
+          ${cardioSteps
+            .map((st) => {
+              const m = getMachineById(st.stationId);
+              const cMin = Math.max(1, Math.round((st.durationSec || 0) / 60));
+              const pLabel = String(st.protocol || '').startsWith('vo2')
+                ? 'VO₂ Intervals'
+                : 'Zone 2';
+              return `
+                <div class="deck-set-row">
+                  <span class="deck-set-left">
+                    <span class="deck-set-title">${esc(compactStationName(m))}</span>
+                  </span>
+                  <span class="deck-set-right is-done">
+                    ${esc(`${cMin}m · ${pLabel}`)}
+                  </span>
+                </div>
+              `;
+            })
+            .join('')}
         </div>
       </div>
 
-      <button type="button" class="btn btn-primary cta-giant" data-action="finish-and-save-session">
-        Save Workout &amp; Advance Plan
-      </button>
+      <div class="deck-arrive-actions">
+        <button type="button" class="deck-tweak-btn" data-action="open-extend-modal">
+          + Extend
+        </button>
+        <button type="button" class="btn btn-primary cta-giant" style="flex:1;" data-action="finish-and-save-session">
+          Save &amp; Finish
+        </button>
+      </div>
     </section>
   `;
 }
@@ -2199,6 +2231,9 @@ export function renderTweakModalBody(state, session, partnerSnap = null) {
             `;
           })
           .join('')}
+        <button type="button" class="btn btn-secondary btn-sm" style="align-self:flex-start;" data-action="open-extend-modal">
+          + Add Station or Cardio…
+        </button>
       </div>
 
       <button type="button" class="btn btn-primary" style="width:100%;" data-action="close-modal">Done</button>
@@ -2489,6 +2524,14 @@ export function renderOptionsModalBody(state, session) {
           <span class="settings-menu-chev">›</span>
         </button>
 
+        <button type="button" class="settings-menu-row" data-action="open-extend-modal">
+          <span class="settings-menu-left">
+            <span class="settings-menu-title">+ Extend workout</span>
+            <span class="settings-menu-sub">Add a bonus exercise, core finisher, or cardio block</span>
+          </span>
+          <span class="settings-menu-chev">›</span>
+        </button>
+
         <button type="button" class="settings-menu-row" data-action="compress-time">
           <span class="settings-menu-left">
             <span class="settings-menu-title">Short on time</span>
@@ -2508,4 +2551,116 @@ export function renderOptionsModalBody(state, session) {
     </div>
   `;
 }
+
+/**
+ * Extend Workout Sheet — curated bonus exercises, cardio finishers & manual station picker
+ */
+export function renderExtendModalBody(state, session) {
+  const opts = buildSessionExtensionOptions(state, session);
+  const isSummary = session?.phase === 'summary';
+  const introText = isSummary
+    ? 'Still have energy? Pick a bonus exercise or cardio finisher — your completed sets stay saved.'
+    : 'Add a bonus station or cardio block to the end of today’s workout.';
+
+  return `
+    <div class="sheet-section" style="gap:14px;">
+      <span class="spec-tile-sub">${esc(introText)}</span>
+
+      <div class="sheet-section" style="gap:7px;">
+        <span class="sheet-label">Recommended Bonus Stations</span>
+        ${opts.featuredLifts
+          .map((opt) => {
+            const m = getMachineById(opt.stationId);
+            if (!m) return '';
+            const deName = getGermanMachineName(m);
+            const badgeCls = opt.badge === 'Coach Pick' ? 'chip is-prime' : 'chip';
+            return `
+              <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;" data-action="extend-session" data-kind="lift" data-machine-id="${esc(m.id)}">
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong style="font-size:0.88rem;">${esc(m.name)}</strong>
+                    ${opt.badge ? `<span class="${badgeCls}">${esc(opt.badge)}</span>` : ''}
+                  </div>
+                  <div class="spec-tile-sub">${deName ? `🇩🇪 ${esc(deName)} · ` : ''}${esc(opt.reason)}</div>
+                  <div class="mono" style="font-size:0.78rem;font-weight:700;color:var(--text);margin-top:2px;">
+                    ${esc(opt.prescription)} · ~${opt.estMin}m
+                  </div>
+                </div>
+                <span class="settings-menu-chev">+</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="sheet-section" style="gap:7px;">
+        <span class="sheet-label">Cardio Finishers</span>
+        ${opts.featuredCardio
+          .map((opt) => {
+            const m = getMachineById(opt.stationId);
+            if (!m) return '';
+            const deName = getGermanMachineName(m);
+            return `
+              <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;" data-action="extend-session" data-kind="cardio" data-machine-id="${esc(m.id)}" data-minutes="${opt.minutes}" data-protocol="${esc(opt.protocol)}">
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong style="font-size:0.88rem;">${esc(opt.title)}</strong>
+                    <span class="chip">${esc(opt.badge)}</span>
+                  </div>
+                  <div class="spec-tile-sub">${esc(m.name)}${deName ? ` (🇩🇪 ${esc(deName)})` : ''} · ${esc(opt.reason)}</div>
+                  <div class="mono" style="font-size:0.78rem;font-weight:700;color:var(--text);margin-top:2px;">
+                    ${esc(opt.prescription)}
+                  </div>
+                </div>
+                <span class="settings-menu-chev">+</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <details class="list-card" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <summary style="cursor:pointer;font-size:0.85rem;font-weight:700;list-style:none;display:flex;align-items:center;justify-content:space-between;">
+          <span>Pick Any Gym Machine (${opts.moreLifts.length + opts.allCardio.length})</span>
+          <span class="settings-menu-chev">▾</span>
+        </summary>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+          ${opts.moreLifts
+            .map((opt) => {
+              const m = getMachineById(opt.stationId);
+              if (!m) return '';
+              const deName = getGermanMachineName(m);
+              return `
+                <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;padding:8px 10px;" data-action="extend-session" data-kind="lift" data-machine-id="${esc(m.id)}">
+                  <div style="min-width:0;">
+                    <strong style="font-size:0.83rem;">${esc(m.name)}${opt.alreadyDoneToday ? ' (Done)' : ''}</strong>
+                    <div class="spec-tile-sub">${deName ? `🇩🇪 ${esc(deName)} · ` : ''}${esc(opt.prescription)}</div>
+                  </div>
+                  <span class="settings-menu-chev">+</span>
+                </button>
+              `;
+            })
+            .join('')}
+          ${opts.allCardio
+            .map((opt) => {
+              const m = getMachineById(opt.stationId);
+              if (!m) return '';
+              const deName = getGermanMachineName(m);
+              return `
+                <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;padding:8px 10px;" data-action="extend-session" data-kind="cardio" data-machine-id="${esc(m.id)}" data-minutes="${opt.minutes}" data-protocol="${esc(opt.protocol)}">
+                  <div style="min-width:0;">
+                    <strong style="font-size:0.83rem;">${esc(m.name)} · 10m Zone 2</strong>
+                    <div class="spec-tile-sub">${deName ? `🇩🇪 ${esc(deName)} · ` : ''}${esc(opt.prescription)}</div>
+                  </div>
+                  <span class="settings-menu-chev">+</span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      </details>
+    </div>
+  `;
+}
+
 

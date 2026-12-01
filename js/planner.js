@@ -1934,6 +1934,343 @@ export function removeBriefingStep(state, session, stepIndex) {
   return session.feedbackNote;
 }
 
+export function buildSessionExtensionOptions(state, session, now = Date.now()) {
+  const athlete = state.athlete;
+  const unit = state.settings?.unit || 'kg';
+  const floorOverrides = state.floorOverrides || {};
+  const steps = Array.isArray(session?.steps) ? session.steps : [];
+  const usedIds = new Set(steps.map((s) => s.stationId));
+  const usedMovements = new Set(
+    steps.map((s) => getMachineById(s.stationId)?.movement).filter(Boolean)
+  );
+  const lastStep = steps.length ? steps[steps.length - 1] : null;
+  const lastMachine = getMachineById(lastStep?.stationId) || GYM_MACHINES[0];
+  const readiness = session?.readiness || evaluateReadiness(athlete, null, now);
+  const meso = getMesocyclePhase(athlete);
+  const split = SPLIT_TEMPLATES[session?.splitId] || SPLIT_TEMPLATES.finger_safe_lower;
+  const splitCandidates = buildSplitCandidateIds(split, athlete, 8);
+  const isAlreadyWarm = Boolean(session?.startedAt || session?.phase === 'summary');
+
+  const hitsFocusArea = (m) =>
+    (athlete.focusAreas || []).some((areaId) => {
+      const area = FOCUS_AREAS.find((f) => f.id === areaId);
+      if (!area) return false;
+      return area.id === 'glutes'
+        ? (m.muscles?.glutes || 0) >= 0.85
+        : area.muscles.some((mus) => (m.muscles?.[mus] || 0) >= 0.65);
+    });
+
+  const describeLiftOption = (m, badge = '', reason = '') => {
+    const rx = prescribeStation(m, athlete, readiness, { now });
+    const warmupCount = isAlreadyWarm
+      ? !m.compound || usedMovements.has(m.movement)
+        ? 0
+        : Math.min(1, rx.warmupCount)
+      : rx.warmupCount;
+    const repStr = formatRepRange(rx.repMin, rx.repMax, rx.reps);
+    const loadStr =
+      m.loadType === 'bodyweight' ? 'Bodyweight' : formatLoad(m, rx.weightKg, unit).primary;
+    const walkM = lastMachine ? distanceMeters(lastMachine, m, floorOverrides) : 0;
+    const estMin = Math.max(
+      4,
+      Math.round((warmupCount * 85 + rx.sets * (35 + (rx.restSec || 90))) / 60)
+    );
+    return {
+      kind: 'lift',
+      stationId: m.id,
+      badge,
+      reason,
+      sets: rx.sets,
+      repStr,
+      loadStr,
+      prescription: `${rx.sets} × ${repStr} @ ${loadStr}`,
+      estMin,
+      walkM,
+      alreadyDoneToday: usedIds.has(m.id),
+    };
+  };
+
+  const safeLifts = GYM_MACHINES.filter(
+    (m) => m.loadType !== 'cardio' && !isJointFlagActive(athlete, m, now)
+  );
+  const unusedLifts = safeLifts.filter((m) => !usedIds.has(m.id));
+  const liftPool = unusedLifts.length ? unusedLifts : safeLifts;
+  const pickedIds = new Set();
+  const featuredLifts = [];
+
+  // 1. Coach Pick: next unused station from today's split & priority goals
+  const rankedSplitPool = [...liftPool].sort((a, b) => {
+    const score = (m) => {
+      let s = 0;
+      const cIdx = splitCandidates.indexOf(m.id);
+      if (cIdx >= 0) s += Math.max(12, 52 - cIdx * 5);
+      if (hitsFocusArea(m)) s += 24;
+      if (!usedMovements.has(m.movement)) s += 26;
+      else s -= 38;
+      if (m.id === 'm_lower_back') s -= 20;
+      if (lastMachine) s -= distanceMeters(lastMachine, m, floorOverrides) * 0.45;
+      return s;
+    };
+    return score(b) - score(a);
+  });
+
+  if (rankedSplitPool[0]) {
+    const p1 = rankedSplitPool[0];
+    pickedIds.add(p1.id);
+    const reason1 = splitCandidates.includes(p1.id)
+      ? 'Next station in today’s split'
+      : hitsFocusArea(p1)
+      ? 'Targets your priority focus'
+      : 'Unworked movement pattern today';
+    featuredLifts.push(describeLiftOption(p1, 'Coach Pick', reason1));
+  }
+
+  // 2. Core / Abs Finisher (or quick isolation finisher if core was already trained)
+  const corePool = ['m_ab_crunch', 'm_abs_mat']
+    .map((id) => liftPool.find((m) => m.id === id && !pickedIds.has(m.id)))
+    .filter(Boolean)
+    .sort((a, b) => {
+      const aUnused = !usedIds.has(a.id) ? 1 : 0;
+      const bUnused = !usedIds.has(b.id) ? 1 : 0;
+      if (bUnused !== aUnused) return bUnused - aUnused;
+      return (
+        distanceMeters(lastMachine, a, floorOverrides) -
+        distanceMeters(lastMachine, b, floorOverrides)
+      );
+    });
+
+  const coreCandidate = corePool.find((m) => !usedIds.has(m.id)) || null;
+  if (coreCandidate) {
+    pickedIds.add(coreCandidate.id);
+    featuredLifts.push(describeLiftOption(coreCandidate, 'Core', 'Quick core & trunk finisher'));
+  } else {
+    const isoFallback = [...liftPool]
+      .filter((m) => !pickedIds.has(m.id))
+      .sort((a, b) => {
+        const s = (m) =>
+          (!m.compound ? 25 : 0) +
+          (!usedMovements.has(m.movement) ? 24 : -30) +
+          (hitsFocusArea(m) ? 16 : 0) -
+          (m.id === 'm_lower_back' ? 18 : 0) -
+          distanceMeters(lastMachine, m, floorOverrides) * 0.4;
+        return s(b) - s(a);
+      })[0];
+    if (isoFallback) {
+      pickedIds.add(isoFallback.id);
+      featuredLifts.push(describeLiftOption(isoFallback, 'Finisher', 'Low-fatigue isolation volume'));
+    }
+  }
+
+  // 3. Complementary / Posture / Glute / Calf Bonus
+  const bonusPool = [...liftPool]
+    .filter((m) => !pickedIds.has(m.id))
+    .sort((a, b) => {
+      const s = (m) => {
+        let val = 0;
+        if (!usedMovements.has(m.movement)) val += 30;
+        else val -= 35;
+        if (
+          [
+            'm_cable_pull',
+            'm_hip_thrust',
+            'm_calf',
+            'm_butterfly',
+            'm_rev_fly',
+            'm_leg_curl',
+            'm_leg_ext',
+            'm_lateral_raise',
+          ].includes(m.id)
+        ) {
+          val += 18;
+        }
+        if (hitsFocusArea(m)) val += 20;
+        if (!m.compound) val += 10;
+        if (m.id === 'm_lower_back') val -= 18;
+        val -= distanceMeters(lastMachine, m, floorOverrides) * 0.4;
+        return val;
+      };
+      return s(b) - s(a);
+    });
+
+  if (bonusPool[0]) {
+    const p3 = bonusPool[0];
+    pickedIds.add(p3.id);
+    const reason3 =
+      p3.movement === 'scapular' || p3.movement === 'rear_delt'
+        ? 'Shoulder health & posture'
+        : (p3.muscles?.glutes || 0) >= 0.85
+        ? 'Glute & hip finisher'
+        : p3.movement === 'calf'
+        ? 'Lower-leg & ankle resilience'
+        : 'Extra hypertrophy volume';
+    featuredLifts.push(describeLiftOption(p3, 'Bonus', reason3));
+  }
+
+  // 4. Curated Cardio Extensions
+  const z2Machine = pickCardioMachine(athlete, 'zone2', meso, floorOverrides, now);
+  const z2Band = getHrBand(athlete, 0.6, 0.7);
+  const vo2Machine = pickCardioMachine(athlete, 'vo2_3x3', meso, floorOverrides, now);
+  const vo2Band = getHrBand(athlete, 0.82, 0.93);
+
+  const featuredCardio = [
+    {
+      kind: 'cardio',
+      stationId: z2Machine.id,
+      protocol: 'zone2',
+      minutes: 10,
+      badge: 'Zone 2',
+      title: '+10 min Zone 2 Cardio',
+      reason: 'Aerobic base & recovery flush',
+      prescription: `10 min · ${z2Band.min}–${z2Band.max} bpm`,
+    },
+    {
+      kind: 'cardio',
+      stationId: vo2Machine.id,
+      protocol: 'vo2_3x3',
+      minutes: 12,
+      badge: 'VO₂max',
+      title: '+12 min VO₂ Intervals',
+      reason: '3 × 2.5m hard + 1.5m easy',
+      prescription: `12 min · ${vo2Band.min}–${vo2Band.max} bpm`,
+    },
+  ];
+
+  // 5. Full manual picker lists (all pain-safe lift & cardio stations)
+  const moreLifts = safeLifts
+    .filter((m) => !pickedIds.has(m.id))
+    .sort((a, b) => {
+      const aDone = usedIds.has(a.id) ? 1 : 0;
+      const bDone = usedIds.has(b.id) ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      return a.name.localeCompare(b.name);
+    })
+    .map((m) => describeLiftOption(m, usedIds.has(m.id) ? 'Done' : '', ''));
+
+  const allCardio = GYM_MACHINES.filter(
+    (m) => m.loadType === 'cardio' && !isJointFlagActive(athlete, m, now)
+  ).map((m) => ({
+    kind: 'cardio',
+    stationId: m.id,
+    protocol: 'zone2',
+    minutes: 10,
+    prescription: `10 min · ${z2Band.min}–${z2Band.max} bpm`,
+  }));
+
+  return {
+    featuredLifts,
+    featuredCardio,
+    moreLifts,
+    allCardio,
+  };
+}
+
+export function appendExtensionStepToSession(
+  state,
+  session,
+  { kind = 'lift', stationId, minutes = 10, protocol = 'zone2' } = {},
+  now = Date.now()
+) {
+  if (!session || !Array.isArray(session.steps)) return null;
+  const machine = getMachineById(stationId);
+  if (!machine) return null;
+
+  const athlete = state.athlete;
+  const floorOverrides = state.floorOverrides || {};
+  const readiness = session.readiness || evaluateReadiness(athlete, null, now);
+  const lastStep = session.steps[session.steps.length - 1] || null;
+  const prevMachine = getMachineById(lastStep?.stationId) || machine;
+  const walkM = distanceMeters(prevMachine, machine, floorOverrides);
+  const usedMovements = new Set(
+    session.steps.map((s) => getMachineById(s.stationId)?.movement).filter(Boolean)
+  );
+  const wasSummary = session.phase === 'summary';
+  const isBriefingUnstarted = session.phase === 'briefing' && !session.startedAt;
+
+  let addedLabel = machine.shortName || machine.name;
+
+  if (kind === 'cardio' || machine.loadType === 'cardio') {
+    const durMin = Math.max(5, Math.min(45, Number(minutes) || 10));
+    const isVo2 = String(protocol || '').startsWith('vo2');
+    const hrBand = isVo2
+      ? getHrBand(athlete, 0.82, 0.93)
+      : getHrBand(athlete, 0.6, 0.7);
+    const heroLabel = isVo2
+      ? `3 × 2.5m VO₂ · ${hrBand.min}–${hrBand.max} bpm`
+      : `Steady Zone 2 · ${hrBand.min}–${hrBand.max} bpm`;
+    const cue = isVo2
+      ? `3 rounds: 2.5 min hard (${hrBand.min}–${hrBand.max} bpm) + 1.5 min easy`
+      : `Conversational Zone 2 pace (${hrBand.min}–${hrBand.max} bpm)`;
+
+    session.steps.push({
+      id: `step_ext_cardio_${now}_${session.steps.length}_${machine.id}`,
+      type: 'cardio',
+      protocol: isVo2 ? 'vo2_3x3' : 'zone2',
+      heroLabel,
+      stationId: machine.id,
+      zoneCode: getZoneInfo(machine.zone).code,
+      walkMeters: walkM,
+      prevStationId: prevMachine.id,
+      durationSec: durMin * 60,
+      hrBand,
+      setup: machine.setup,
+      cue,
+      isExtension: true,
+      done: false,
+    });
+    addedLabel = `${durMin}m ${isVo2 ? 'VO₂' : 'Zone 2'} (${machine.shortName})`;
+  } else {
+    const rx = prescribeStation(machine, athlete, readiness, { now });
+    if (!isBriefingUnstarted) {
+      if (!machine.compound || usedMovements.has(machine.movement)) {
+        rx.warmupCount = 0;
+      } else {
+        rx.warmupCount = Math.min(1, rx.warmupCount);
+      }
+    }
+    const sets = buildLiftSets(machine, rx);
+    const pinnedCue = athlete.formNotes?.[machine.id]?.pinnedCue || '';
+    session.steps.push({
+      id: `step_ext_lift_${now}_${session.steps.length}_${machine.id}`,
+      type: 'lift',
+      stationId: machine.id,
+      zoneCode: getZoneInfo(machine.zone).code,
+      walkMeters: walkM,
+      prevStationId: prevMachine.id,
+      setup: machine.setup,
+      cue: pinnedCue || machine.cue,
+      pct1RM: rx.pct1RM,
+      seedE1rm: rx.e1rm,
+      isDiscounted: Boolean(rx.isDiscounted),
+      sets,
+      liveNote: pinnedCue ? `Pinned cue: ${pinnedCue}` : 'Bonus extension block',
+      isExtension: true,
+      done: false,
+    });
+    addedLabel = machine.shortName || machine.name;
+  }
+
+  recomputeSessionMeta(state, session);
+  if (!Array.isArray(session.adaptations)) session.adaptations = [];
+  session.adaptations.push(`Extended workout: +${addedLabel}`);
+
+  if (isBriefingUnstarted) {
+    session.personalBaseSteps = cloneStepsClean(session.steps);
+    session.alignedToSig = '';
+    session.feedbackNote = `Added ${addedLabel} · ${session.estimatedMin} min`;
+    return `Added ${addedLabel}`;
+  }
+
+  const curStep = getActiveStep(session);
+  if (wasSummary || !curStep || curStep.done) {
+    if (!session.startedAt) session.startedAt = now;
+    session.currentStepIndex = session.steps.length - 1;
+    session.phase = 'active';
+    return `Bonus block ready: ${addedLabel}`;
+  }
+
+  return `Queued +${addedLabel} at end of workout`;
+}
+
 export function applyPreWorkoutFeedback(state, session, rawInput, liveWearable = null) {
   const text = String(rawInput || '').trim();
   if (!text) return null;

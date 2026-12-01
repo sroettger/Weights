@@ -41,6 +41,7 @@ import {
   applyFormAdjustment,
   swapBriefingStep,
   removeBriefingStep,
+  appendExtensionStepToSession,
   applyPreWorkoutFeedback,
   completeCurrentStep,
   finalizeSessionToPlan,
@@ -88,6 +89,7 @@ import {
   renderTweakModalBody,
   renderPartnerModalBody,
   renderOptionsModalBody,
+  renderExtendModalBody,
 } from './ui.js';
 
 const state = loadState();
@@ -95,7 +97,7 @@ if (migrateMixedGoogleAuth(state)) {
   saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
 }
 
-let activeModal = null; // 'settings' | 'tweak' | 'partner' | 'options' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
+let activeModal = null; // 'settings' | 'tweak' | 'partner' | 'options' | 'extend' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
 let modalFromSettings = false;
 let editFloorPins = false;
 let selectedFloorEditId = null;
@@ -563,6 +565,8 @@ function refreshOpenModal() {
     modalBodyEl.innerHTML = renderPartnerModalBody(state, sess, pSnap, partnerUi);
   } else if (activeModal === 'options') {
     modalBodyEl.innerHTML = renderOptionsModalBody(state, sess);
+  } else if (activeModal === 'extend') {
+    modalBodyEl.innerHTML = renderExtendModalBody(state, sess);
   } else if (activeModal === 'goal') {
     modalBodyEl.innerHTML = renderGoalModalBody(state);
   } else if (activeModal === 'floor') {
@@ -1119,6 +1123,31 @@ document.addEventListener('click', (event) => {
     case 'open-options-modal':
       openModal('options', 'Station Options');
       break;
+    case 'open-extend-modal':
+      openModal('extend', 'Extend Workout');
+      break;
+    case 'extend-session': {
+      const kind = btn.dataset.kind || 'lift';
+      const stationId = btn.dataset.machineId || '';
+      const minutes = parseInt(btn.dataset.minutes, 10) || 10;
+      const protocol = btn.dataset.protocol || 'zone2';
+      const wasSummary = sess.phase === 'summary';
+      if (wasSummary) {
+        restTimer.stop();
+        if (state.settings.wakeLock) feedback.setWakeLock(true);
+      }
+      const msg = appendExtensionStepToSession(state, sess, {
+        kind,
+        stationId,
+        minutes,
+        protocol,
+      });
+      closeModal();
+      saveState(state);
+      renderAll({ immediateSync: true });
+      if (msg) showToast(msg);
+      break;
+    }
     case 'open-goal-modal':
       openModal('goal', 'Program & Profile', { fromSettings: activeModal === 'settings' });
       break;
