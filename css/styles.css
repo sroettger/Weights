@@ -240,9 +240,28 @@ button {
   background: var(--surface-1);
   border: 1px solid var(--border);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--success);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.deck-hr-pill.is-idle {
+  color: var(--text-secondary);
+  border-color: var(--border-strong, var(--border));
+}
+
+.deck-hr-pill.is-idle:hover,
+.deck-hr-pill.is-idle:active {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.deck-hr-pill.is-connecting {
+  color: var(--accent-amber, #f59e0b);
+  border-color: rgba(245, 158, 11, 0.45);
 }
 
 .brand-title-line {

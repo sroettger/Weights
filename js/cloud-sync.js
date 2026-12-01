@@ -533,8 +533,9 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
   const cWear = cloudPayload.wearablePrefs || {};
   const hasLiveMidWorkout =
     baseLocal.activeSession &&
-    (baseLocal.activeSession.phase === 'active' || baseLocal.activeSession.phase === 'resting') &&
-    Date.now() - (Number(baseLocal.activeSession.startedAt) || 0) < 3 * 3600 * 1000;
+    baseLocal.activeSession.phase !== 'summary' &&
+    Boolean(baseLocal.activeSession.startedAt) &&
+    Date.now() - (Number(baseLocal.activeSession.startedAt) || 0) < 6 * 3600 * 1000;
 
   const shouldRebuildBriefing =
     !hasLiveMidWorkout &&

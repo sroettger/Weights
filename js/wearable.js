@@ -35,14 +35,14 @@ export const WEARABLE_PRESETS = {
   fitbit_air: {
     id: 'fitbit_air',
     label: 'Fitbit Air',
-    shortLabel: 'Air',
-    connectLabel: 'Connect Air',
-    disconnectHint: 'Fitbit Air disconnected · Toggle "Share heart rate" Off → On in Google Health.',
-    stepsTitle: 'Google Health Setup',
+    shortLabel: 'Fitbit',
+    connectLabel: 'Connect Fitbit',
+    disconnectHint: 'Fitbit disconnected · Check Share heart rate → Always visible in Google Health.',
+    stepsTitle: 'Fitbit Live Heart Rate Setup',
     steps: [
-      '<strong>Google Health</strong> → top-left device icon → <strong>Fitbit Air → Share heart rate</strong>',
-      'Turn on <strong>Always visible</strong> (if reconnect stalls, toggle Off → On once)',
-      'Tap <strong>Connect Air</strong> &amp; approve Google Health prompt if shown',
+      '<strong>Google Health</strong> → top-left battery/device icon → <strong>Fitbit Air → Share heart rate</strong>',
+      'Turn on <strong>Always visible</strong> (or tap <strong>Get started</strong>; on Charge 6 swipe down → <strong>HR on equipment</strong>)',
+      'Tap <strong>Connect Fitbit</strong> &amp; approve the <strong>Share / Pair</strong> prompt if shown',
     ],
     zonesHint: 'Karvonen HR reserve zones (Z1–Z5)',
   },
@@ -71,7 +71,16 @@ export function detectWearableType(deviceName) {
   if (n.includes('venu') || n.includes('garmin') || n.includes('forerunner') || n.includes('fenix')) {
     return 'garmin_venu_4s';
   }
-  if (n.includes('fitbit') || n.includes('pixel') || /\bair\b/.test(n) || n.includes('charge')) {
+  if (
+    n.includes('fitbit') ||
+    n.includes('pixel') ||
+    /\bair\b/.test(n) ||
+    n.includes('charge') ||
+    n.includes('edge') ||
+    n.includes('sense') ||
+    n.includes('versa') ||
+    n.includes('inspire')
+  ) {
     return 'fitbit_air';
   }
   return null;
@@ -368,7 +377,11 @@ export class WearableManager {
     }
   }
 
-  async _establishHrStream(device, attemptToken, { maxTries = 3, silentStage = false } = {}) {
+  async _establishHrStream(
+    device,
+    attemptToken,
+    { maxTries = 3, silentStage = false, connectTimeoutMs = 15000 } = {}
+  ) {
     let lastErr = null;
 
     for (let tries = 1; tries <= maxTries; tries += 1) {
@@ -385,23 +398,23 @@ export class WearableManager {
       try {
         const server = device.gatt.connected
           ? device.gatt
-          : await withTimeout(device.gatt.connect(), 8000, 'Bluetooth GATT connect');
+          : await withTimeout(device.gatt.connect(), connectTimeoutMs, 'Bluetooth GATT connect');
 
         if (this.userDisconnected || attemptToken !== this.connectAttemptId) return false;
 
         if (!silentStage) {
-          this.live.connectingStage = 'Opening Heart Rate service (0x180D)…';
+          this.live.connectingStage = 'Opening Heart Rate service (approve Share if prompted)…';
           this.emit();
         }
         const hrService = await withTimeout(
           server.getPrimaryService(HEART_RATE_SERVICE),
-          6000,
+          Math.min(connectTimeoutMs, 12000),
           'Heart Rate service lookup'
         );
 
         const hrChar = await withTimeout(
           hrService.getCharacteristic(HEART_RATE_MEASUREMENT),
-          5000,
+          6000,
           'Heart Rate characteristic lookup'
         );
 
@@ -434,18 +447,17 @@ export class WearableManager {
         hrChar.addEventListener('characteristicvaluechanged', this._boundHrChanged);
 
         if (!silentStage) {
-          this.live.connectingStage = 'Starting live HR stream…';
+          this.live.connectingStage = 'Starting live HR stream (tap Share on phone/watch if asked)…';
           this.emit();
         }
 
-        // Race startNotifications() against the first incoming 0x2A37 packet AND a 6s timeout.
-        // On Android + Fitbit Air, Google Health's "sharing heart rate" notification can stall
-        // Chromium's startNotifications() promise even when BLE notifications are already arriving,
-        // or briefly reset GATT right as sharing turns on (handled by the retry loop below).
+        // Race startNotifications() against the first incoming 0x2A37 packet AND a 15s window
+        // so Android / Google Health's "Share heart rate" confirmation prompt is never cut off mid-tap!
+        const notifyWaitMs = Math.max(6000, connectTimeoutMs);
         await Promise.race([
           hrChar.startNotifications(),
           firstPacketPromise,
-          sleep(6000).then(() => {
+          sleep(notifyWaitMs).then(() => {
             if (this.live.status === 'connected') return true;
             const tErr = new Error('Waiting for HR stream timed out');
             tErr.name = 'TimeoutError';
@@ -486,6 +498,15 @@ export class WearableManager {
           return true;
         }
         if (this.userDisconnected || attemptToken !== this.connectAttemptId) return false;
+
+        const isMissingHrService =
+          err?.name === 'NotFoundError' ||
+          /no services matching|0x180d|0000180d/i.test(String(err?.message || ''));
+        if (isMissingHrService) {
+          err.isMissingHrService = true;
+          // At most 1 quick GATT reconnect retry in case Android cached an old GATT table before Share HR was toggled on
+          if (tries >= 2) break;
+        }
 
         if (tries < maxTries) {
           try {
@@ -542,6 +563,40 @@ export class WearableManager {
     }
   }
 
+  async tryAutoConnectGrantedDevice() {
+    if (
+      !WearableManager.isBleSupported() ||
+      this.live.status === 'connected' ||
+      this.live.status === 'connecting' ||
+      this.live.status === 'simulating'
+    ) {
+      return false;
+    }
+    try {
+      let cand = this.device || null;
+      if (!cand && typeof navigator.bluetooth.getDevices === 'function') {
+        const granted = await navigator.bluetooth.getDevices();
+        if (Array.isArray(granted) && granted.length) {
+          cand = granted[granted.length - 1];
+        }
+      }
+      if (!cand) return false;
+      const attemptToken = ++this.connectAttemptId;
+      this.userDisconnected = false;
+      this.device = cand;
+      this.live.deviceName = cand.name || this.getPreset().label;
+      this.live.detectedType = detectWearableType(this.live.deviceName);
+      this._attachDisconnectHandler(cand);
+      return await this._establishHrStream(cand, attemptToken, {
+        maxTries: 1,
+        silentStage: true,
+        connectTimeoutMs: 4000,
+      });
+    } catch {
+      return false;
+    }
+  }
+
   async connectBle({ reuseDevice = false } = {}) {
     const preset = this.getPreset();
     if (!WearableManager.isBleSupported()) {
@@ -570,19 +625,57 @@ export class WearableManager {
     this.live.errorMessage = '';
     this.emit();
 
+    let pickerCancelled = false;
     try {
       let device = reuseDevice && this.device ? this.device : null;
+
+      // Fast 1.8s reconnect probe if reusing a previous handle; if the tracker rotated its BLE MAC
+      // (Fitbit Air rotates MAC when Share HR restarts!) and user gesture is still live, fall through to picker!
+      if (device) {
+        try {
+          const fastOk = await this._establishHrStream(device, attemptToken, {
+            maxTries: 1,
+            connectTimeoutMs: 1800,
+          });
+          if (fastOk) return true;
+        } catch (fastErr) {
+          if (fastErr?.isMissingHrService || !navigator.userActivation?.isActive) {
+            throw fastErr;
+          }
+          device = null;
+        }
+      }
+
       if (!device) {
-        device = await navigator.bluetooth.requestDevice({
-          filters: [
-            { services: [HEART_RATE_SERVICE] },
-            { namePrefix: 'Fitbit' },
-            { namePrefix: 'Pixel' },
-            { namePrefix: 'Garmin' },
-            { namePrefix: 'Venu' },
-          ],
-          optionalServices: [HEART_RATE_SERVICE, BATTERY_SERVICE, DEVICE_INFO_SERVICE],
-        });
+        try {
+          device = await navigator.bluetooth.requestDevice({
+            filters: [
+              { services: [HEART_RATE_SERVICE] },
+              { namePrefix: 'Google' },
+              { namePrefix: 'Fitbit' },
+              { namePrefix: 'Air' },
+              { namePrefix: 'Charge' },
+              { namePrefix: 'Edge' },
+              { namePrefix: 'Sense' },
+              { namePrefix: 'Versa' },
+              { namePrefix: 'Inspire' },
+              { namePrefix: 'Pixel' },
+              { namePrefix: 'Garmin' },
+              { namePrefix: 'Venu' },
+              { namePrefix: 'Forerunner' },
+              { namePrefix: 'Fenix' },
+              { namePrefix: 'Polar' },
+              { namePrefix: 'Wahoo' },
+              { namePrefix: 'WHOOP' },
+            ],
+            optionalServices: [HEART_RATE_SERVICE, BATTERY_SERVICE, DEVICE_INFO_SERVICE],
+          });
+        } catch (pickErr) {
+          if (pickErr?.name === 'NotFoundError') {
+            pickerCancelled = true;
+          }
+          throw pickErr;
+        }
       }
 
       if (this.userDisconnected || attemptToken !== this.connectAttemptId) return false;
@@ -608,7 +701,7 @@ export class WearableManager {
       if (this.userDisconnected || attemptToken !== this.connectAttemptId) {
         return false;
       }
-      if (err?.name === 'NotFoundError') {
+      if (pickerCancelled) {
         this.live.status = 'disconnected';
         this.live.connectingStage = '';
         this.live.errorMessage = '';
@@ -617,9 +710,15 @@ export class WearableManager {
         this.live.connectingStage = '';
         const isFitbit =
           this.live.detectedType === 'fitbit_air' || this.getProfile()?.deviceType === 'fitbit_air';
-        this.live.errorMessage = isFitbit
-          ? 'Google Health started sharing, but BLE link timed out. Tap Retry Pair below (or toggle Share heart rate Off → On).'
-          : err?.message || `Could not connect to ${preset.label} over Bluetooth.`;
+        if (err?.isMissingHrService) {
+          this.live.errorMessage = isFitbit
+            ? 'Fitbit paired, but "Share heart rate" is off — open Google Health → top-left device icon → Share heart rate → turn on Always visible.'
+            : 'Watch paired, but Heart Rate broadcast is off — enable Broadcast Heart Rate on your watch first.';
+        } else {
+          this.live.errorMessage = isFitbit
+            ? 'BLE handshake timed out — check Google Health for a "Share heart rate" prompt (or toggle Share heart rate Off → On), then tap Retry.'
+            : err?.message || `Could not connect to ${preset.label} over Bluetooth.`;
+        }
       }
       this.emit();
       return false;

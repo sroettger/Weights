@@ -1215,6 +1215,12 @@ function recomputeWalkDistances(session, floorOverrides = {}) {
   }
 }
 
+function findNextUndoneStepIndex(steps = [], fromIdx = 0, { includeCurrent = false } = {}) {
+  const forward = steps.findIndex((st, i) => (includeCurrent ? i >= fromIdx : i > fromIdx) && !st.done);
+  if (forward !== -1) return forward;
+  return steps.findIndex((st, i) => i < fromIdx && !st.done);
+}
+
 /**
  * 1-Tap Rep-Count Set Logger & Live Weight Autoregulator:
  * - Disables intra-session weight increases during Deload weeks (`session.isDeload`).
@@ -1306,7 +1312,7 @@ export function recordLiftSetAndAdapt(session, athlete, { actualReps }, unit = '
   if (info.isLastSetOfStep) {
     step.done = true;
     updateAthleteLiftFromStep(athlete, step, session);
-    const nextIdx = session.steps.findIndex((st, i) => i > session.currentStepIndex && !st.done);
+    const nextIdx = findNextUndoneStepIndex(session.steps, session.currentStepIndex);
     if (nextIdx !== -1) {
       session.currentStepIndex = nextIdx;
       const nextStep = session.steps[nextIdx];
@@ -1476,12 +1482,21 @@ function updateAthleteLiftFromStep(athlete, step, session = null) {
 
   let newE1rm = prevE1rm;
   let progressionState = prev.progressionState || 'hold';
-  let lastWorkingKg = Number(prev.lastWorkingKg ?? prev.lastWeight) || topWorkKg;
+  const prevWorkKg = Number(prev.lastWorkingKg ?? prev.lastWeight) || 0;
+  let lastWorkingKg = prevWorkKg || topWorkKg;
   let lastRepMax = Number(prev.lastRepMax) || repMax;
+  let beatPreviousLoad = false;
 
   if (isDiscounted) {
-    // Protect chronic strength & progression state on deload / fatigued / light days
+    // Protect chronic strength & progression state on deload / fatigued / light days,
+    // while ALWAYS saving upward weight increases when the athlete lifts heavier!
     newE1rm = Math.max(prevE1rm, sessionE1rm);
+    if (topWorkKg > prevWorkKg + 0.05 && hitMinOnAll) {
+      lastWorkingKg = topWorkKg;
+      lastRepMax = repMax;
+      beatPreviousLoad = true;
+      if (hitTopOnAll) progressionState = 'step_up';
+    }
   } else {
     if (sessionE1rm >= prevE1rm || !(prevE1rm > 0)) {
       newE1rm = sessionE1rm;
@@ -1513,7 +1528,7 @@ function updateAthleteLiftFromStep(athlete, step, session = null) {
     lastWorkingKg,
     lastRepMax,
     progressionState,
-    calibrated: Boolean(prev.calibrated || !isDiscounted),
+    calibrated: Boolean(prev.calibrated || !isDiscounted || beatPreviousLoad),
     lastReps: workDone.map((x) => x.actualReps || x.targetReps),
     lastAt: nowTs,
     history: [
@@ -1521,6 +1536,7 @@ function updateAthleteLiftFromStep(athlete, step, session = null) {
       { date: nowTs, e1rm: newE1rm, weightKg: lastSet.weightKg, discounted: isDiscounted },
     ],
   };
+  step._liftRecorded = true;
 
   if (prevE1rm > 0 && newE1rm > prevE1rm + 0.4) {
     step.e1rmGain = Math.round((newE1rm - prevE1rm) * 10) / 10;
@@ -1630,7 +1646,7 @@ export function applyPainProtection(session, athlete, jointId, floorOverrides = 
 
   const cur = getActiveStep(session);
   if (cur?.done) {
-    const nextIdx = session.steps.findIndex((s, i) => i >= session.currentStepIndex && !s.done);
+    const nextIdx = findNextUndoneStepIndex(session.steps, session.currentStepIndex, { includeCurrent: true });
     if (nextIdx !== -1) session.currentStepIndex = nextIdx;
     else session.phase = 'summary';
   } else if (session.phase !== 'briefing') {
@@ -1738,7 +1754,7 @@ export function completeCurrentStep(session, athlete) {
   if (step.type === 'lift') {
     updateAthleteLiftFromStep(athlete, step, session);
   }
-  const nextIdx = session.steps.findIndex((st, i) => i > session.currentStepIndex && !st.done);
+  const nextIdx = findNextUndoneStepIndex(session.steps, session.currentStepIndex);
   if (nextIdx !== -1) {
     session.currentStepIndex = nextIdx;
     session.phase = 'active';
@@ -1773,6 +1789,12 @@ export function finalizeSessionToPlan(state, session, wearableSnap = null) {
   const completedLifts = session.steps.filter(
     (st) => st.type === 'lift' && st.sets.some((s) => s.kind === 'work' && s.done)
   );
+  // Ensure partially completed lift stations (e.g. finished workout early or jumped steps) still save logged sets!
+  for (const st of completedLifts) {
+    if (!st._liftRecorded) {
+      updateAthleteLiftFromStep(athlete, st, session);
+    }
+  }
   const totalSets = completedLifts.reduce(
     (sum, st) => sum + st.sets.filter((s) => s.kind === 'work' && s.done).length,
     0

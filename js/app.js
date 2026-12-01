@@ -183,6 +183,8 @@ function syncOnboardingInputsFromDom() {
 
 function isBriefingSessionStale(sess, athlete, now = Date.now()) {
   if (!sess || sess.phase !== 'briefing' || sess.tempGroup?.groupSecret) return false;
+  // Never expire an already-started workout paused on Overview (< 6h old)
+  if (sess.startedAt && now - Number(sess.startedAt) < 6 * 3600_000) return false;
   const createdAt = Number(sess.createdAt) || 0;
   if (!createdAt) return true;
   if (now - createdAt > 3 * 3600_000) return true;
@@ -248,7 +250,11 @@ const restTimer = new RestTimer(
       showToast('Rest done · Ready for next set');
     } else if (sess && (tSnap.mode === 'warmup' || tSnap.mode === 'cardio')) {
       restTimer.stop();
-      completeCurrentStep(sess, state.athlete);
+      if (getActiveStep(sess)?.type === tSnap.mode) {
+        const wasOverview = sess.phase === 'briefing';
+        completeCurrentStep(sess, state.athlete);
+        if (wasOverview && sess.phase === 'active') sess.phase = 'briefing';
+      }
       saveState(state);
       renderAll();
       showToast('Step complete');
@@ -302,14 +308,14 @@ function syncHeader() {
     headerLeftSlotEl.innerHTML = renderHeaderLeft(state, sess, wSnap);
   }
   if (headerHrSlotEl) {
-    headerHrSlotEl.innerHTML = renderHeaderHrPill(wSnap);
+    headerHrSlotEl.innerHTML = renderHeaderHrPill(wSnap, state);
   }
 }
 
 function syncWearableUI(snap) {
   const sess = ensureSession();
   if (headerHrSlotEl) {
-    headerHrSlotEl.innerHTML = renderHeaderHrPill(snap);
+    headerHrSlotEl.innerHTML = renderHeaderHrPill(snap, state);
   }
   if (headerLeftSlotEl) {
     headerLeftSlotEl.innerHTML = renderHeaderLeft(state, sess, snap);
@@ -1007,7 +1013,7 @@ async function syncGoogleHealthNow({ silent = false, allowInteractiveConnect = f
     WearableManager.applySummaryToAthlete(state.athlete, summary);
     if (state.athlete.baselineRhr) state.wearable.restingHr = state.athlete.baselineRhr;
 
-    if (!state.activeSession || state.activeSession.phase === 'briefing') {
+    if (!state.activeSession || (state.activeSession.phase === 'briefing' && !state.activeSession.startedAt)) {
       state.activeSession = createDynamicSession(state, {
         liveWearable: wearable.getSnapshot(),
       });
@@ -1538,6 +1544,7 @@ document.addEventListener('click', (event) => {
     case 'resume-session': {
       feedback.ensureAudio();
       if (state.settings.wakeLock) feedback.setWakeLock(true);
+      void wearable.tryAutoConnectGrantedDevice();
       const tSnap = restTimer.getSnapshot();
       sess.phase = tSnap.running && tSnap.mode === 'rest' ? 'resting' : 'active';
       if (!sess.startedAt) sess.startedAt = Date.now();
@@ -1576,6 +1583,7 @@ document.addEventListener('click', (event) => {
     }
     case 'select-split': {
       const splitId = btn.dataset.split;
+      restTimer.stop();
       state.activeSession = createDynamicSession(state, {
         splitOverride: splitId,
         durationMin: sess.durationTargetMin,
@@ -1588,6 +1596,7 @@ document.addEventListener('click', (event) => {
     case 'select-duration': {
       const mins = parseInt(btn.dataset.min, 10) || 45;
       state.athlete.targetMinutes = mins;
+      restTimer.stop();
       state.activeSession = createDynamicSession(state, {
         splitOverride: sess.splitId,
         durationMin: mins,
@@ -1606,10 +1615,17 @@ document.addEventListener('click', (event) => {
     case 'start-session': {
       feedback.ensureAudio();
       if (state.settings.wakeLock) feedback.setWakeLock(true);
-      wearable.resetSessionMetrics();
-      sess.startedAt = Date.now();
-      sess.phase = 'active';
-      sess.currentStepIndex = 0;
+      void wearable.tryAutoConnectGrantedDevice();
+      if (sess.startedAt) {
+        const tSnap = restTimer.getSnapshot();
+        sess.phase = tSnap.running && tSnap.mode === 'rest' ? 'resting' : 'active';
+      } else {
+        restTimer.stop();
+        wearable.resetSessionMetrics();
+        sess.startedAt = Date.now();
+        sess.phase = 'active';
+        sess.currentStepIndex = 0;
+      }
       saveState(state);
       renderAll();
       break;
@@ -1646,6 +1662,15 @@ document.addEventListener('click', (event) => {
           const s = step.sets[i];
           if (!s.done && s.kind === info.set.kind) {
             s.weightKg = nudgeWeightKg(machine, s.weightKg, dir, state.settings.unit);
+          }
+        }
+        if (info.isWarmup && dir > 0) {
+          const minWorkKg = nudgeWeightKg(machine, info.set.weightKg, +1, state.settings.unit);
+          for (let i = info.arrayIndex + 1; i < step.sets.length; i += 1) {
+            const s = step.sets[i];
+            if (!s.done && s.kind === 'work' && (Number(s.weightKg) || 0) < minWorkKg) {
+              s.weightKg = minWorkKg;
+            }
           }
         }
         saveState(state);
@@ -1802,14 +1827,14 @@ document.addEventListener('click', (event) => {
       if (!hasAthleteGoal(state.athlete, 'max_strength') && state.athlete.mesocycle.week > 5) {
         state.athlete.mesocycle.week = ((state.athlete.mesocycle.week - 1) % 5) + 1;
       }
-      if (sess.phase === 'briefing') rebuildBriefingSession({ useRecommended: true });
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession({ useRecommended: true });
       else saveState(state);
       refreshOpenModal();
       break;
     }
     case 'toggle-climber-mode': {
       state.athlete.climberMode = !isClimberAthlete(state.athlete);
-      if (sess.phase === 'briefing') rebuildBriefingSession({ useRecommended: true });
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession({ useRecommended: true });
       else saveState(state);
       refreshOpenModal();
       break;
@@ -1818,7 +1843,7 @@ document.addEventListener('click', (event) => {
       const blk = parseInt(btn.dataset.block, 10) || 1;
       state.athlete.mesocycle.week = blk === 2 ? 5 : 1;
       state.athlete.mesocycle.sessionInWeek = 1;
-      if (sess.phase === 'briefing') rebuildBriefingSession();
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession();
       else saveState(state);
       refreshOpenModal();
       break;
@@ -1827,7 +1852,7 @@ document.addEventListener('click', (event) => {
       const w = parseInt(btn.dataset.week, 10) || 1;
       state.athlete.mesocycle.week = w;
       state.athlete.mesocycle.sessionInWeek = 1;
-      if (sess.phase === 'briefing') rebuildBriefingSession();
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession();
       else saveState(state);
       refreshOpenModal();
       break;
@@ -1838,7 +1863,7 @@ document.addEventListener('click', (event) => {
         state.athlete.mesocycle.week = 5;
         state.athlete.mesocycle.sessionInWeek = 1;
       }
-      if (sess.phase === 'briefing') rebuildBriefingSession();
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession();
       else saveState(state);
       refreshOpenModal();
       break;
@@ -1856,14 +1881,14 @@ document.addEventListener('click', (event) => {
         }
         state.athlete.focusAreas = [...cur];
       }
-      if (sess.phase === 'briefing') rebuildBriefingSession({ useRecommended: true });
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession({ useRecommended: true });
       else saveState(state);
       refreshOpenModal();
       break;
     }
     case 'set-cardio-goal': {
       state.athlete.cardioGoal = btn.dataset.cardio;
-      if (sess.phase === 'briefing') rebuildBriefingSession();
+      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession();
       else saveState(state);
       refreshOpenModal();
       break;
@@ -1874,7 +1899,7 @@ document.addEventListener('click', (event) => {
       if (myNameIn && myNameIn.value.trim()) state.athlete.name = myNameIn.value.trim();
       if (pNameIn && pNameIn.value.trim()) state.partner.name = pNameIn.value.trim();
       state.partner.enabled = !state.partner.enabled;
-      if (sess.phase === 'briefing') {
+      if (sess.phase === 'briefing' && !sess.startedAt) {
         rebuildBriefingSession();
       } else {
         saveState(state);
@@ -2006,6 +2031,23 @@ document.addEventListener('click', (event) => {
         saveState(state);
         syncWearableUI(wearable.getSnapshot());
       }
+      break;
+    }
+    case 'wearable-quick-connect': {
+      const canReuse = Boolean(wearable.getSnapshot().canReconnect);
+      wearable.connectBle({ reuseDevice: canReuse }).then((ok) => {
+        const snap = wearable.getSnapshot();
+        if (ok) {
+          if (snap.detectedType && snap.detectedType !== state.wearable.deviceType) {
+            state.wearable.deviceType = snap.detectedType;
+            saveState(state);
+            syncWearableUI(wearable.getSnapshot());
+          }
+          showToast(`${snap.deviceName || 'Watch'} connected`);
+        } else if (snap.status === 'error') {
+          openModal('wearable', 'Watch HR & Google Health');
+        }
+      });
       break;
     }
     case 'wearable-connect-ble':
@@ -2534,6 +2576,7 @@ if ('serviceWorker' in navigator && window.location.protocol.startsWith('http'))
       hadController &&
       !reloadingSw &&
       state.activeSession?.phase === 'briefing' &&
+      !state.activeSession?.startedAt &&
       !restTimer.getSnapshot().running
     ) {
       reloadingSw = true;

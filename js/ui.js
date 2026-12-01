@@ -67,9 +67,30 @@ export function formatClock(sec) {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-export function renderLiveHrStrip(wearableSnap, hrBand = null) {
+export function renderLiveHrStrip(wearableSnap, hrBand = null, state = null) {
   const isLive = wearableSnap.status === 'connected' || wearableSnap.status === 'simulating';
-  if (!isLive) return '';
+  const isConnecting = wearableSnap.status === 'connecting';
+  if (!isLive) {
+    const devType = state?.wearable?.deviceType || wearableSnap?.preset?.id || 'fitbit_air';
+    const shortName = devType === 'garmin_venu_4s' ? 'Garmin' : 'Fitbit';
+    return `
+      <button type="button" class="live-hr-strip" data-action="${
+        isConnecting ? 'open-wearable-modal' : 'wearable-quick-connect'
+      }">
+        <span class="live-hr-left">
+          <span class="live-hr-bpm" style="color:var(--text-secondary);">♥</span>
+          <span class="live-hr-zone">${
+            isConnecting
+              ? esc(wearableSnap.connectingStage || `Pairing ${shortName}…`)
+              : `Tap to connect ${shortName} live HR`
+          }</span>
+        </span>
+        <span class="chip ${isConnecting ? 'is-warn' : 'is-prime'}">${
+          isConnecting ? 'Pairing…' : 'Connect'
+        }</span>
+      </button>
+    `;
+  }
 
   const bpm = wearableSnap.bpm;
   let cue = bpm ? `${wearableSnap.zone.label}` : 'Acquiring pulse…';
@@ -123,9 +144,7 @@ export function renderDeckSegments(session, state = null) {
       let cls = 'deck-seg';
       if (isSummary || st.done) cls += ' is-done';
       else if ((!isBriefing || hasProgress) && idx === session.currentStepIndex) cls += ' is-active';
-      return `<button type="button" class="${cls}" data-action="jump-step" data-index="${idx}" aria-label="Step ${idx + 1}: ${esc(
-        m?.shortName || ''
-      )}" title="${idx + 1}. ${esc(m?.name || '')}"></button>`;
+      return `<span class="${cls}" title="${idx + 1}. ${esc(m?.name || '')}"></span>`;
     })
     .join('');
 }
@@ -151,12 +170,31 @@ export function renderHeaderLeft(state, session, wearableSnap) {
   `;
 }
 
-export function renderHeaderHrPill(wearableSnap) {
+export function renderHeaderHrPill(wearableSnap, state = null) {
+  if (state?.athlete?.onboarded === false) return '';
   const isLive = wearableSnap?.status === 'connected' || wearableSnap?.status === 'simulating';
-  if (!isLive) return '';
+  if (isLive) {
+    return `
+      <button type="button" class="deck-hr-pill" data-action="open-wearable-modal" aria-label="Heart Rate Sensor">
+        ♥ ${wearableSnap.bpm ?? '…'} bpm
+      </button>
+    `;
+  }
+  if (wearableSnap?.status === 'connecting') {
+    return `
+      <button type="button" class="deck-hr-pill is-connecting" data-action="open-wearable-modal" aria-label="Pairing Heart Rate Sensor">
+        ♥ Pairing…
+      </button>
+    `;
+  }
+  const devType = state?.wearable?.deviceType || wearableSnap?.preset?.id || 'fitbit_air';
+  const shortName = devType === 'garmin_venu_4s' ? 'Garmin' : 'Fitbit';
+  const label = wearableSnap?.canReconnect ? `♥ Reconnect ${shortName}` : `♥ Connect ${shortName}`;
   return `
-    <button type="button" class="deck-hr-pill" data-action="open-wearable-modal" aria-label="Heart Rate Sensor">
-      ♥ ${wearableSnap.bpm ?? '--'} bpm
+    <button type="button" class="deck-hr-pill is-idle" data-action="wearable-quick-connect" aria-label="Connect ${esc(
+      shortName
+    )} Heart Rate">
+      ${esc(label)}
     </button>
   `;
 }
@@ -175,7 +213,7 @@ export function renderCoachStage(
   if (!session) return '';
 
   if (session.phase === 'briefing') {
-    return renderBriefingStage(state, session, partnerSnap);
+    return renderBriefingStage(state, session, partnerSnap, timerSnap);
   }
   if (session.phase === 'summary') {
     return renderSummaryStage(state, session, wearableSnap);
@@ -334,7 +372,7 @@ export const PREWORKOUT_FEEDBACK_CHIPS = [
   { label: 'Skip cardio', text: 'skip cardio' },
 ];
 
-function renderBriefingStage(state, session, partnerSnap = null) {
+function renderBriefingStage(state, session, partnerSnap = null, timerSnap = null) {
   const athlete = state.athlete;
   const unit = state.settings.unit;
   const meso = getMesocyclePhase(session.mesoWeek || athlete.mesocycle?.week || 1, athlete);
@@ -373,24 +411,29 @@ function renderBriefingStage(state, session, partnerSnap = null) {
     if (isGhSynced) subParts.push(phaseLabel);
   }
 
-  const hasStartedProgress =
-    Boolean(session.startedAt) &&
-    session.steps.some((st) => st.done || (Array.isArray(st.sets) && st.sets.some((s) => s.done)));
+  const hasStartedProgress = Boolean(session.startedAt);
 
   const rowsHtml = session.steps
     .map((st, idx) => {
       const m = getEffectiveMachineSpec(getMachineById(st.stationId), state.floorOverrides);
+      const isCurStep = hasStartedProgress && !st.done && idx === session.currentStepIndex;
       let rxRight = '';
       if (st.done) {
         rxRight = '✓ Done';
       } else if (st.type === 'warmup') {
-        rxRight = `${Math.round(st.durationSec / 60)}m warm-up`;
+        rxRight =
+          isCurStep && timerSnap?.running && timerSnap.mode === 'warmup'
+            ? `⏱ ${formatClock(timerSnap.remainingSec)} left`
+            : `${Math.round(st.durationSec / 60)}m warm-up`;
       } else if (st.type === 'cardio') {
         const isVo2 = String(st.protocol || '').startsWith('vo2');
-        rxRight = `${Math.round(st.durationSec / 60)}m ${isVo2 ? 'VO₂' : 'Zone 2'}`;
+        rxRight =
+          isCurStep && timerSnap?.running && timerSnap.mode === 'cardio'
+            ? `⏱ ${formatClock(timerSnap.remainingSec)} left`
+            : `${Math.round(st.durationSec / 60)}m ${isVo2 ? 'VO₂' : 'Zone 2'}`;
       } else {
         const work = st.sets.filter((s) => s.kind === 'work');
-        const fw = work[0] || {};
+        const fw = work.find((s) => !s.done) || work[0] || {};
         const repStr = formatRepRange(fw.repMin, fw.repMax, fw.targetReps);
         const loadTxt =
           m?.loadType === 'bodyweight' ? 'BW' : formatLoad(m, fw.weightKg || 0, unit).primary;
@@ -399,13 +442,13 @@ function renderBriefingStage(state, session, partnerSnap = null) {
       const shareTag = st.sharedMachine ? ' 🔄' : '';
 
       return `
-        <button type="button" class="deck-set-row ${st.done ? 'is-done' : ''}" data-action="open-form-modal-for" data-machine-id="${esc(
+        <button type="button" class="deck-set-row ${st.done ? 'is-done' : isCurStep ? 'is-active' : ''}" data-action="open-form-modal-for" data-machine-id="${esc(
           st.stationId
         )}" data-step-index="${idx}">
           <span class="deck-set-left">
             <span class="deck-set-title">${idx + 1}. ${esc(compactStationName(m))}${shareTag}</span>
           </span>
-          <span class="deck-set-right ${st.done ? 'is-done' : ''}">${esc(rxRight)}</span>
+          <span class="deck-set-right ${st.done ? 'is-done' : isCurStep ? 'is-active' : ''}">${esc(rxRight)}</span>
         </button>
       `;
     })
@@ -506,6 +549,8 @@ function compactStationName(m) {
   if (!m) return '';
   if (m.id === 'm_abs_mat') return 'Hollow Leg Lowers';
   if (m.id === 'm_low_row') return 'Low Cable Row';
+  if (m.id === 'm_lat_pull') return 'Lat Pulldown (Wide)';
+  if (m.id === 'm_pullup') return 'Lat Pulldown (Close V)';
   if (m.name && m.name.includes(' · ')) return m.name.split(' · ')[0];
   return m.name || m.shortName || '';
 }
@@ -643,7 +688,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
           <span class="deck-set-title">${esc(blockTitle)}</span>
           <span class="deck-set-right is-active">${band.min}–${band.max} bpm</span>
         </div>
-        ${renderLiveHrStrip(wearableSnap, band)}
+        ${renderLiveHrStrip(wearableSnap, band, state)}
       </div>
     `;
   }

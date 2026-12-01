@@ -675,6 +675,34 @@ export function resolveMachineE1rm(machine, liftRec) {
 }
 
 /**
+ * Resolve effective lift record for a station.
+ * `m_lat_pull` (Wide Bar) and `m_pullup` (Close Neutral V-Handle) share the exact same MG-5STACK Latzug
+ * weight stack — if one has been logged/calibrated and the other is still an untouched seed, inherit
+ * the calibrated working load & e1RM so rotating splits never drops the pin back to default!
+ */
+export function resolveEffectiveLiftRecord(machine, athlete) {
+  const ownRec = athlete?.lifts?.[machine?.id] || null;
+  if (machine?.id !== 'm_lat_pull' && machine?.id !== 'm_pullup') {
+    return ownRec;
+  }
+  const sibId = machine.id === 'm_lat_pull' ? 'm_pullup' : 'm_lat_pull';
+  const sibRec = athlete?.lifts?.[sibId] || null;
+  const ownUntouched = !ownRec || (!ownRec.calibrated && (ownRec.history?.length || 0) <= 1);
+  const sibLogged = Boolean(sibRec && (sibRec.calibrated || (sibRec.history?.length || 0) >= 2));
+  if (ownUntouched && sibLogged) {
+    const ownW = Number(ownRec?.lastWorkingKg ?? ownRec?.lastWeight) || 0;
+    const sibW = Number(sibRec.lastWorkingKg ?? sibRec.lastWeight) || 0;
+    if (sibW > ownW + 0.05 || !ownRec) {
+      return {
+        ...sibRec,
+        progressionState: 'hold',
+      };
+    }
+  }
+  return ownRec;
+}
+
+/**
  * Prescribe working weight, rep window [repMin, repMax], sets, warm-ups, and rest
  * using the 4 Movement Tiers + Block Periodization + Step-Aware Double Progression.
  */
@@ -689,7 +717,7 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
   const primaryGoalId = derivePrimaryGoalId(activeGoals);
   const goal = GOAL_PROFILES[primaryGoalId] || GOAL_PROFILES.max_strength;
   const meso = getMesocyclePhase(athlete.mesocycle?.week || 1, athlete);
-  const liftRec = athlete.lifts?.[machine.id] || null;
+  const liftRec = resolveEffectiveLiftRecord(machine, athlete);
   const now = opts.now || Date.now();
 
   if (machine.loadType === 'cardio') {
@@ -809,17 +837,28 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
       const maxDeloadKg = stepMachineLoadKg(machine, snappedLast, -1);
       if (weightKg > maxDeloadKg) weightKg = maxDeloadKg;
-    } else if (!isDiscounted && lastWorkKg > 0 && repMax <= lastRepMax) {
+    } else if (!isDiscounted && lastWorkKg > 0 && repMax <= lastRepMax + 2) {
       const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
-      if (progState === 'step_up') {
+      if (progState === 'step_up' && repMax <= lastRepMax) {
         const minStepped = stepMachineLoadKg(machine, snappedLast, +1);
         if (weightKg < minStepped) weightKg = minStepped;
-      } else if (progState === 'hold' && repMax === lastRepMax) {
-        if (weightKg < snappedLast) weightKg = snappedLast;
-      } else if (progState === 'step_down' && repMax === lastRepMax) {
+      } else if (progState === 'step_down' && repMax <= lastRepMax + 2) {
         const steppedDown = stepMachineLoadKg(machine, snappedLast, -1);
-        if (weightKg > steppedDown) weightKg = steppedDown;
+        weightKg = steppedDown;
+      } else if (progState === 'hold' && repMax <= lastRepMax + 2) {
+        if (weightKg < snappedLast) weightKg = snappedLast;
       }
+    } else if (
+      !meso.deload &&
+      readiness?.tier === 'fatigued' &&
+      rustMult >= 1.0 &&
+      lastWorkKg > 0 &&
+      repMax <= lastRepMax + 2
+    ) {
+      // On Slightly Tired days (0.95x), drop by at most 1 physical pin/plate step below last working load
+      const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
+      const minFatiguedKg = stepMachineLoadKg(machine, snappedLast, -1);
+      if (weightKg < minFatiguedKg) weightKg = minFatiguedKg;
     }
 
     const finalTotalKg = totalMechanicalKg(machine, weightKg);
