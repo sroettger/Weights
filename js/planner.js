@@ -1309,6 +1309,8 @@ export function recordLiftSetAndAdapt(session, athlete, { actualReps }, unit = '
     }
   }
 
+  session.lastStepDoneAt = Date.now();
+
   if (info.isLastSetOfStep) {
     step.done = true;
     updateAthleteLiftFromStep(athlete, step, session);
@@ -1320,6 +1322,7 @@ export function recordLiftSetAndAdapt(session, athlete, { actualReps }, unit = '
       coachBanner = `${machine.shortName} complete → Walk to ${nextM.name}`;
     } else {
       session.phase = 'summary';
+      session.completedAt = Date.now();
       return { finishedSession: true, restSec: 0, coachBanner: 'Workout complete' };
     }
   }
@@ -1751,6 +1754,9 @@ export function completeCurrentStep(session, athlete) {
   const step = getActiveStep(session);
   if (!step) return;
   step.done = true;
+  if (step.type === 'cardio' || (step.type === 'lift' && step.sets?.some((s) => s.done))) {
+    session.lastStepDoneAt = Date.now();
+  }
   if (step.type === 'lift') {
     updateAthleteLiftFromStep(athlete, step, session);
   }
@@ -1760,6 +1766,7 @@ export function completeCurrentStep(session, athlete) {
     session.phase = 'active';
   } else {
     session.phase = 'summary';
+    if (!session.completedAt) session.completedAt = session.lastStepDoneAt || Date.now();
   }
 }
 
@@ -1783,12 +1790,39 @@ function advanceEntityMesocycle(entity, targetDays) {
 }
 
 export function finalizeSessionToPlan(state, session, wearableSnap = null) {
-  const now = Math.max(Date.now(), session?.startedAt || 0, session?.createdAt || 0);
   const athlete = state.athlete;
 
   const completedLifts = session.steps.filter(
     (st) => st.type === 'lift' && st.sets.some((s) => s.kind === 'work' && s.done)
   );
+  const completedCardio = session.steps.filter((st) => st.type === 'cardio' && st.done);
+
+  // Never log an empty 0-set / 0-cardio skipped workout as a completed session!
+  const skippedEveryStation =
+    session.phase === 'summary' &&
+    session.steps.length > 0 &&
+    session.steps.every((st) => st.done) &&
+    completedLifts.length === 0 &&
+    completedCardio.length === 0;
+  if (skippedEveryStation) {
+    state.activeSession = null;
+    return;
+  }
+
+  const wallNow = Date.now();
+  const estDurMs = Math.max(20, Number(session?.estimatedMin) || 45) * 60000;
+  // Anchor workout date & duration to when the workout was actually completed (or started + estDur),
+  // NEVER to the next day if the Summary screen was left open overnight before tapping Save!
+  const rawEndMs =
+    Number(session?.completedAt) ||
+    Number(session?.lastStepDoneAt) ||
+    (session?.startedAt
+      ? wallNow - session.startedAt > 4 * 3600000
+        ? session.startedAt + estDurMs
+        : wallNow
+      : Math.max(wallNow, session?.createdAt || 0));
+  const now = Math.max(rawEndMs, session?.startedAt || 0);
+
   // Ensure partially completed lift stations (e.g. finished workout early or jumped steps) still save logged sets!
   for (const st of completedLifts) {
     if (!st._liftRecorded) {
@@ -1845,9 +1879,10 @@ export function finalizeSessionToPlan(state, session, wearableSnap = null) {
     athlete.lastRecoveryAt = now;
   }
 
-  const durationSec = session.startedAt
+  const rawDurationSec = session.startedAt
     ? Math.max(300, Math.round((now - session.startedAt) / 1000))
     : session.estimatedMin * 60;
+  const durationSec = Math.min(4 * 3600, rawDurationSec);
 
   state.history.unshift({
     id: session.id,
@@ -2261,6 +2296,7 @@ export function appendExtensionStepToSession(
   }
 
   const curStep = getActiveStep(session);
+  session.completedAt = null;
   if (wasSummary || !curStep || curStep.done) {
     if (!session.startedAt) session.startedAt = now;
     session.currentStepIndex = session.steps.length - 1;

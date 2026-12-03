@@ -8,6 +8,7 @@ import {
   setSaveStateListener,
   createDefaultState,
   buildPersonalizedInitialLifts,
+  reconcileWorkoutHistoryAndLastAt,
   encodeSharePayload,
   decodeSharePayload,
   DEFAULT_GOOGLE_CLIENT_ID,
@@ -982,9 +983,19 @@ setSaveStateListener(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    if (state.athlete?.onboarded !== false && isBriefingSessionStale(state.activeSession, state.athlete)) {
-      ensureSession();
-      renderAll();
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => reg?.update().catch(() => {}))
+        .catch(() => {});
+    }
+    if (state.athlete?.onboarded !== false) {
+      if (isBriefingSessionStale(state.activeSession, state.athlete)) {
+        ensureSession();
+        renderAll();
+      } else if (document.activeElement?.tagName !== 'INPUT') {
+        renderStageOnly();
+      }
     }
     const auth = state.cloudSync?.auth;
     const hasToken =
@@ -2129,6 +2140,26 @@ document.addEventListener('click', (event) => {
       const entry = state.history.find((h) => h.id === sid);
       if (entry) {
         void pushSessionToGoogleHealth(entry, { silent: false });
+      }
+      break;
+    }
+    case 'delete-history-session': {
+      const sid = btn.dataset.sessionId;
+      if (sid) {
+        if (!Array.isArray(state.deletedHistoryIds)) state.deletedHistoryIds = [];
+        if (!state.deletedHistoryIds.includes(sid)) state.deletedHistoryIds.push(sid);
+        state.history = (state.history || []).filter((h) => h && h.id !== sid);
+        reconcileWorkoutHistoryAndLastAt(state);
+        if (sess && sess.phase === 'briefing' && !sess.startedAt) {
+          state.activeSession = createDynamicSession(state, {
+            liveWearable: wearable.getSnapshot(),
+          });
+        }
+        saveState(state);
+        scheduleCloudPush({ immediate: true });
+        renderAll();
+        refreshOpenModal();
+        showToast('Removed workout from history');
       }
       break;
     }

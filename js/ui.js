@@ -47,7 +47,7 @@ import {
   buildSessionExtensionOptions,
 } from './planner.js';
 import { renderQrCodeSvg } from './qr.js';
-import { encodeSharePayload } from './state.js';
+import { encodeSharePayload, APP_VERSION } from './state.js';
 import {
   getMachineGuide,
   diagnoseMachineIssue,
@@ -1417,40 +1417,48 @@ export function renderPlanModalBody(state, session) {
         .join('')}
     </div>
 
-    ${
-      state.history.length
-        ? `
+    ${(() => {
+      const visibleHistory = (state.history || []).filter(
+        (h) => h && !(state.athlete?.onboarded && h.id === 'hist_seed_1')
+      );
+      if (!visibleHistory.length) return '';
+      return `
       <div class="sheet-section">
         <span class="sheet-label">Recent Workouts</span>
-        ${state.history
-          .slice(0, 4)
+        ${visibleHistory
+          .slice(0, 6)
           .map((h) => {
             const isUploaded = Boolean(state.wearable?.uploadedSessionIds?.[h.id]);
             const canPush = Boolean(
               state.wearable?.googleHealthAuth?.accessToken || state.wearable?.googleHealthAuth?.refreshToken
             );
+            const dateLabel = h.date
+              ? new Date(h.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+              : '';
             return `
             <div class="list-card">
-              <div>
+              <div style="min-width:0;">
                 <strong style="font-size:0.84rem;">${esc(h.splitName)}</strong>
-                <div class="spec-tile-sub">${formatRelativeDays(h.date)} · ${esc(h.mesoName || `W${h.mesoWeek}`)} · ${h.totalSets} sets · ${h.durationMin}m${
+                <div class="spec-tile-sub">${dateLabel ? `${esc(dateLabel)} (${formatRelativeDays(h.date)})` : formatRelativeDays(h.date)} · ${esc(h.mesoName || `W${h.mesoWeek}`)} · ${h.totalSets} sets · ${h.durationMin}m${
               h.avgBpm ? ` · ♥ ${h.avgBpm}` : ''
             }</div>
               </div>
-              ${
-                isUploaded
-                  ? `<span class="chip is-prime" title="Logged to Google Health">✓ Health</span>`
-                  : canPush
-                  ? `<button type="button" class="btn btn-secondary btn-sm" data-action="gh-push-session" data-session-id="${esc(h.id)}">Push</button>`
-                  : ''
-              }
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                ${
+                  isUploaded
+                    ? `<span class="chip is-prime" title="Logged to Google Health">✓ Health</span>`
+                    : canPush
+                    ? `<button type="button" class="btn btn-secondary btn-sm" data-action="gh-push-session" data-session-id="${esc(h.id)}">Push</button>`
+                    : ''
+                }
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:4px 8px;" data-action="delete-history-session" data-session-id="${esc(h.id)}" title="Delete workout entry">×</button>
+              </div>
             </div>`;
           })
           .join('')}
       </div>
-    `
-        : ''
-    }
+    `;
+    })()}
 
     <div class="sheet-section">
       <span class="sheet-label">Preferences</span>
@@ -2189,9 +2197,12 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
             Smart HR Rest: ${state.settings.hrAutoExtendRest ? 'On' : 'Off'}
           </button>
         </div>
-        <button type="button" class="btn btn-danger btn-sm" style="margin-top:4px;align-self:flex-start;" data-action="reset-all">
-          Reset All Data
-        </button>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
+          <button type="button" class="btn btn-danger btn-sm" data-action="reset-all">
+            Reset All Data
+          </button>
+          <span class="spec-tile-sub mono" style="opacity:0.6;">Weights ${esc(APP_VERSION)}</span>
+        </div>
       </div>
     </div>
   `;

@@ -6,6 +6,8 @@ import { GYM_MACHINES, getMachineById } from './floor.js';
 import { totalMechanicalKg, estimate1RM, resolveMachineE1rm, snapMachineLoadKg } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
+export const APP_VERSION = 'v42';
+
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
 
@@ -279,6 +281,7 @@ export function createDefaultState(now = Date.now()) {
       uploadedSessionIds: {},
     },
     updatedAt: 0,
+    deletedHistoryIds: [],
     floorOverrides: {},
     activeSession: null,
     history: [
@@ -315,6 +318,74 @@ export function createDefaultState(now = Date.now()) {
   };
 }
 
+/**
+ * Self-heal workout history & `athlete.lastWorkoutAt`:
+ * - Strips deleted session IDs and empty 0-set accidentally skipped workouts.
+ * - Heals workouts left open on the Summary screen overnight and saved the next day (`date - startedAt > 4h`)
+ *   so `h.date` and `athlete.lastWorkoutAt` reflect when the workout was actually performed!
+ */
+export function reconcileWorkoutHistoryAndLastAt(state) {
+  if (!state || !state.athlete) return state;
+  const deletedSet = new Set(Array.isArray(state.deletedHistoryIds) ? state.deletedHistoryIds : []);
+  state.deletedHistoryIds = [...deletedSet].slice(-120);
+
+  if (!Array.isArray(state.history)) {
+    state.history = [];
+    return state;
+  }
+
+  const isOnboarded = Boolean(state.athlete.onboarded);
+  const hasNonSeed = state.history.some((h) => h && h.id !== 'hist_seed_1');
+  let didStripOrHeal = false;
+  const cleaned = [];
+
+  for (const rawH of state.history) {
+    if (!rawH) continue;
+    if (rawH.id && deletedSet.has(rawH.id)) {
+      didStripOrHeal = true;
+      continue;
+    }
+    if (rawH.id === 'hist_seed_1' && isOnboarded && (hasNonSeed || deletedSet.size > 0)) {
+      continue;
+    }
+    const isEmptyGhost =
+      rawH.id !== 'hist_seed_1' &&
+      rawH.totalSets === 0 &&
+      Array.isArray(rawH.highlights) &&
+      rawH.highlights.length === 0 &&
+      !/cardio/i.test(String(rawH.splitName || ''));
+    if (isEmptyGhost) {
+      didStripOrHeal = true;
+      continue;
+    }
+
+    const h = { ...rawH };
+    const startedMs = Number(h.startedAt) || 0;
+    const dateMs = Number(h.date) || 0;
+    if (startedMs > 0 && dateMs - startedMs > 4 * 3600000) {
+      const estMin = Math.min(90, Math.max(25, (Number(h.totalSets) || 8) * 4 + 8));
+      h.durationMin = estMin;
+      h.date = startedMs + estMin * 60000;
+      didStripOrHeal = true;
+    }
+    cleaned.push(h);
+  }
+
+  cleaned.sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
+  state.history = cleaned;
+
+  const realStrength = cleaned.filter(
+    (h) => h.id !== 'hist_seed_1' && !/recovery|cardio\s*&\s*core/i.test(String(h.splitName || ''))
+  );
+  if (realStrength.length > 0) {
+    state.athlete.lastWorkoutAt = Math.max(...realStrength.map((h) => Number(h.date) || 0));
+  } else if ((didStripOrHeal || deletedSet.size > 0) && isOnboarded) {
+    state.athlete.lastWorkoutAt = null;
+  }
+
+  return state;
+}
+
 export function loadState() {
   try {
     const defaults = createDefaultState();
@@ -330,9 +401,10 @@ export function loadState() {
           if (!legWearable.googleHealthClientId) {
             legWearable.googleHealthClientId = DEFAULT_GOOGLE_CLIENT_ID;
           }
-          return {
+          return reconcileWorkoutHistoryAndLastAt({
             ...defaults,
             updatedAt: Number(legacy.updatedAt) || Date.now(),
+            deletedHistoryIds: Array.isArray(legacy.deletedHistoryIds) ? legacy.deletedHistoryIds : [],
             settings: { ...defaults.settings, ...(legacy.settings || {}) },
             athlete: {
               ...defaults.athlete,
@@ -365,7 +437,7 @@ export function loadState() {
             history: Array.isArray(legacy.history) ? legacy.history : defaults.history,
             activeSession: keepLiveSession ? upgradeActiveSessionLoads(legacy.activeSession) : null,
             timer: keepLiveSession ? { ...defaults.timer, ...(legacy.timer || {}) } : defaults.timer,
-          };
+          });
         }
       }
       return defaults;
@@ -376,10 +448,11 @@ export function loadState() {
     if (!mergedWearable.googleHealthClientId) {
       mergedWearable.googleHealthClientId = DEFAULT_GOOGLE_CLIENT_ID;
     }
-    return {
+    return reconcileWorkoutHistoryAndLastAt({
       ...defaults,
       ...parsed,
       updatedAt: Number(parsed.updatedAt) || 0,
+      deletedHistoryIds: Array.isArray(parsed.deletedHistoryIds) ? parsed.deletedHistoryIds : [],
       settings: { ...defaults.settings, ...(parsed.settings || {}) },
       athlete: {
         ...defaults.athlete,
@@ -408,7 +481,7 @@ export function loadState() {
       floorOverrides: { ...(parsed.floorOverrides || {}) },
       activeSession: upgradeActiveSessionLoads(parsed.activeSession),
       timer: { ...defaults.timer, ...(parsed.timer || {}) },
-    };
+    });
   } catch {
     return createDefaultState();
   }

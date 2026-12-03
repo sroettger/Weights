@@ -6,7 +6,12 @@
  * (`weights_coach_state_v1.json`) — 100% serverless, zero external database, zero shared secrets in git.
  */
 
-import { createDefaultState, upgradeLiftsMap, DEFAULT_GOOGLE_CLIENT_ID } from './state.js';
+import {
+  createDefaultState,
+  upgradeLiftsMap,
+  reconcileWorkoutHistoryAndLastAt,
+  DEFAULT_GOOGLE_CLIENT_ID,
+} from './state.js';
 
 export const GOOGLE_CLOUD_SCOPES = [
   'openid',
@@ -281,6 +286,9 @@ export function buildCloudPayloadFromState(state) {
     friends: Array.isArray(state.friends)
       ? state.friends.map((f) => ({ ...f }))
       : [],
+    deletedHistoryIds: Array.isArray(state.deletedHistoryIds)
+      ? state.deletedHistoryIds.slice(-120)
+      : [],
     history: historyToSave,
     wearablePrefs: {
       deviceType: state.wearable?.deviceType || 'fitbit_air',
@@ -477,6 +485,9 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
       },
       floorOverrides: { ...(cloudPayload.floorOverrides || {}) },
       friends: mergeFriendsLists([], cloudPayload.friends || []),
+      deletedHistoryIds: Array.isArray(cloudPayload.deletedHistoryIds)
+        ? [...cloudPayload.deletedHistoryIds]
+        : [],
       history: mergeHistories([], cloudPayload.history || []),
       wearable: {
         ...baseLocal.wearable,
@@ -498,6 +509,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
       cloudSync: nextCloudMeta,
       activeSession: null,
     };
+    reconcileWorkoutHistoryAndLastAt(restored);
     return {
       state: restored,
       restoredFromCloud: true,
@@ -532,6 +544,12 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
     cldAth.onboarded === false ? {} : cldAth.lifts,
     cloudNewer
   );
+  const mergedDeletedIds = [
+    ...new Set([
+      ...(Array.isArray(baseLocal.deletedHistoryIds) ? baseLocal.deletedHistoryIds : []),
+      ...(Array.isArray(cloudPayload.deletedHistoryIds) ? cloudPayload.deletedHistoryIds : []),
+    ]),
+  ].slice(-120);
   const mergedHistory = mergeHistories(baseLocal.history, cloudPayload.history);
 
   const cWear = cloudPayload.wearablePrefs || {};
@@ -555,6 +573,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
   const merged = {
     ...baseLocal,
     updatedAt: Math.max(locUpd, cldUpd, Date.now()),
+    deletedHistoryIds: mergedDeletedIds,
     settings: cloudNewer
       ? { ...defaults.settings, ...(baseLocal.settings || {}), ...(cloudPayload.settings || {}) }
       : { ...defaults.settings, ...(cloudPayload.settings || {}), ...(baseLocal.settings || {}) },
@@ -592,6 +611,8 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
     cloudSync: nextCloudMeta,
     activeSession: shouldRebuildBriefing ? null : baseLocal.activeSession,
   };
+
+  reconcileWorkoutHistoryAndLastAt(merged);
 
   return {
     state: merged,
