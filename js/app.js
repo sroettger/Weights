@@ -37,6 +37,7 @@ import {
   recordLiftSetAndAdapt,
   applyLiftCalibration,
   rerouteBusyStation,
+  swapStepToMachine,
   applyPainProtection,
   compressRemainingSession,
   applyFormAdjustment,
@@ -1914,6 +1915,33 @@ document.addEventListener('click', (event) => {
     }
 
     // Live Coach Adaptation Triggers
+    case 'swap-step-to': {
+      const targetMachineId = btn.dataset.machineId || '';
+      const rawStepIdx = parseInt(btn.dataset.stepIndex, 10);
+      const stepIdx = Number.isFinite(rawStepIdx) ? rawStepIdx : sess.currentStepIndex;
+      if (stepIdx === sess.currentStepIndex && sess.phase !== 'briefing') {
+        restTimer.stop();
+      }
+      const msg = swapStepToMachine(state, sess, stepIdx, targetMachineId, {
+        markCurrentBusy: Boolean(sess.startedAt),
+      });
+      if (activeModal === 'options') {
+        closeModal();
+      } else if (activeModal === 'form') {
+        if (sess.phase === 'briefing') {
+          formUi.machineId = targetMachineId;
+          formUi.query = '';
+          formUi.rawText = '';
+          closeModal();
+        } else {
+          closeModal();
+        }
+      }
+      saveState(state);
+      renderAll({ immediateSync: true });
+      if (msg) showToast(msg);
+      break;
+    }
     case 'machine-busy': {
       restTimer.stop();
       const msg = rerouteBusyStation(sess, state.athlete, state.floorOverrides);
@@ -2143,7 +2171,7 @@ document.addEventListener('click', (event) => {
       if (Number.isFinite(idx) && sess.steps[idx]) {
         restTimer.stop();
         sess.currentStepIndex = idx;
-        if (sess.phase === 'briefing') sess.startedAt = Date.now();
+        if (!sess.startedAt) sess.startedAt = Date.now();
         sess.phase = 'active';
         saveState(state);
         closeModal();

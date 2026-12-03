@@ -44,6 +44,7 @@ import {
   getAvailableSplitsForAthlete,
   getActiveStep,
   getCurrentSetInfo,
+  buildStationSwapProposals,
   buildSessionExtensionOptions,
 } from './planner.js';
 import { renderQrCodeSvg } from './qr.js';
@@ -936,7 +937,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
             ${esc(walkLabel)}
           </button>
           <button type="button" class="deck-foot-link" data-action="open-options-modal">
-            Busy / Pain ⋯
+            Busy / Swap ⋯
           </button>
         </div>
       </div>
@@ -1921,10 +1922,47 @@ export function renderFormModalBody(state, session, formUi = {}) {
             : ''
         }
 
+        ${(() => {
+          const canEditStep =
+            canSwapInBriefing && !session.steps[formUi.stepIndex]?.done;
+          if (!canEditStep) return '';
+          const swapProposals = buildStationSwapProposals(
+            state,
+            session,
+            formUi.stepIndex,
+            { forBusy: true, limit: 3 }
+          );
+          if (!swapProposals.length) return '';
+          return `
+            <div class="sheet-section" style="gap:6px;">
+              <span class="sheet-label">Busy? Swap ${esc(machine.shortName)} to Open Machine</span>
+              <div class="settings-menu-group">
+                ${swapProposals
+                  .map(
+                    (p) => `
+                  <button type="button" class="settings-menu-row" data-action="swap-step-to" data-step-index="${formUi.stepIndex}" data-machine-id="${esc(p.stationId)}">
+                    <span class="settings-menu-left">
+                      <span class="settings-menu-title">${esc(p.name)}</span>
+                      <span class="settings-menu-sub">${esc(p.matchLabel)} · ${p.walkMeters}m · <strong>${esc(p.prescription)}</strong></span>
+                    </span>
+                    <span class="settings-menu-chev" style="font-size:0.78rem;font-weight:700;color:var(--accent);">Swap ›</span>
+                  </button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `;
+        })()}
+
         <div class="option-grid-2">
           ${
-            canSwapInBriefing
-              ? `<button type="button" class="btn btn-secondary" data-action="briefing-swap-step" data-index="${formUi.stepIndex}">Swap Exercise ↻</button>`
+            canSwapInBriefing &&
+            session?.startedAt &&
+            !session.steps[formUi.stepIndex]?.done &&
+            formUi.stepIndex !== session.currentStepIndex
+              ? `<button type="button" class="btn btn-secondary" data-action="jump-step" data-index="${formUi.stepIndex}">Jump Here Now →</button>`
+              : canSwapInBriefing && !session.steps[formUi.stepIndex]?.done
+              ? `<button type="button" class="btn btn-secondary" data-action="briefing-swap-step" data-index="${formUi.stepIndex}">Quick Swap ↻</button>`
               : `<button type="button" class="btn btn-secondary" data-action="set-form-tab" data-tab="fix">Feels Awkward?</button>`
           }
           <button type="button" class="btn btn-primary" data-action="confirm-guide-seen" data-machine-id="${machine.id}">Got It</button>
@@ -2567,65 +2605,115 @@ export function renderOptionsModalBody(state, session) {
   const step = getActiveStep(session);
   const machine = getMachineById(step?.stationId) || GYM_MACHINES[0];
   const isLift = step?.type === 'lift';
+  const proposals = session
+    ? buildStationSwapProposals(state, session, session.currentStepIndex, {
+        forBusy: true,
+        limit: 3,
+      })
+    : [];
+
+  const curIdx = Number(session?.currentStepIndex) || 0;
+  const busySet = new Set(session?.busyIds || []);
+  const aheadLifts = (session?.steps || [])
+    .map((st, i) => ({ st, i }))
+    .filter(
+      ({ st, i }) =>
+        i > curIdx && !st.done && st.type === 'lift' && !busySet.has(st.stationId)
+    );
+  const nextPlannedMachine =
+    isLift && aheadLifts.length > 0
+      ? getMachineById(aheadLifts[0].st.stationId)
+      : null;
 
   return `
     <div class="sheet-section" style="gap:12px;">
-      <span class="spec-tile-sub">Current station: <strong>${esc(machine.name)}</strong></span>
+      ${
+        proposals.length > 0
+          ? `
+        <div class="sheet-section" style="gap:6px;">
+          <span class="sheet-label">${esc(machine.shortName)} Busy? Swap to Open Machine</span>
+          <div class="settings-menu-group">
+            ${proposals
+              .map(
+                (p) => `
+              <button type="button" class="settings-menu-row" data-action="swap-step-to" data-machine-id="${esc(p.stationId)}">
+                <span class="settings-menu-left">
+                  <span class="settings-menu-title">${esc(p.name)}</span>
+                  <span class="settings-menu-sub">${esc(p.matchLabel)} · ${p.walkMeters}m walk · <strong>${esc(p.prescription)}</strong></span>
+                </span>
+                <span class="settings-menu-chev" style="font-size:0.78rem;font-weight:700;color:var(--accent);">Swap ›</span>
+              </button>`
+              )
+              .join('')}
+          </div>
+        </div>
+      `
+          : ''
+      }
 
-      <div class="settings-menu-group">
-        ${
-          isLift
-            ? `
-          <button type="button" class="settings-menu-row" data-action="machine-busy">
+      <div class="sheet-section" style="gap:6px;">
+        <span class="sheet-label">Other Options</span>
+        <div class="settings-menu-group">
+          ${
+            nextPlannedMachine
+              ? `
+            <button type="button" class="settings-menu-row" data-action="machine-busy">
+              <span class="settings-menu-left">
+                <span class="settings-menu-title">Save ${esc(machine.shortName)} for later</span>
+                <span class="settings-menu-sub">Do ${esc(nextPlannedMachine.shortName)} first &amp; come back after</span>
+              </span>
+              <span class="settings-menu-chev">›</span>
+            </button>
+          `
+              : ''
+          }
+
+          ${
+            isLift
+              ? `
+            <button type="button" class="settings-menu-row" data-action="open-form-modal" data-tab="fix">
+              <span class="settings-menu-left">
+                <span class="settings-menu-title">Feels awkward / wrong muscle</span>
+                <span class="settings-menu-sub">Troubleshoot seat setup, lower pin, or swap</span>
+              </span>
+              <span class="settings-menu-chev">›</span>
+            </button>
+          `
+              : ''
+          }
+
+          <button type="button" class="settings-menu-row" data-action="open-pain-modal">
             <span class="settings-menu-left">
-              <span class="settings-menu-title">Machine is busy — reroute me</span>
-              <span class="settings-menu-sub">Swaps to nearest open equivalent on the floor</span>
+              <span class="settings-menu-title">Joint or tendon pain</span>
+              <span class="settings-menu-sub">Protect area for 7 days &amp; swap stressful lifts</span>
             </span>
             <span class="settings-menu-chev">›</span>
           </button>
 
-          <button type="button" class="settings-menu-row" data-action="open-form-modal" data-tab="fix">
+          <button type="button" class="settings-menu-row" data-action="open-extend-modal">
             <span class="settings-menu-left">
-              <span class="settings-menu-title">Feels awkward / wrong muscle</span>
-              <span class="settings-menu-sub">Troubleshoot seat setup, lower pin, or swap</span>
+              <span class="settings-menu-title">+ Extend workout</span>
+              <span class="settings-menu-sub">Add a bonus exercise, core finisher, or cardio block</span>
             </span>
             <span class="settings-menu-chev">›</span>
           </button>
-        `
-            : ''
-        }
 
-        <button type="button" class="settings-menu-row" data-action="open-pain-modal">
-          <span class="settings-menu-left">
-            <span class="settings-menu-title">Joint or tendon pain</span>
-            <span class="settings-menu-sub">Protect area for 7 days &amp; swap stressful lifts</span>
-          </span>
-          <span class="settings-menu-chev">›</span>
-        </button>
+          <button type="button" class="settings-menu-row" data-action="compress-time">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Short on time</span>
+              <span class="settings-menu-sub">Trims remaining accessory volume to finish faster</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
 
-        <button type="button" class="settings-menu-row" data-action="open-extend-modal">
-          <span class="settings-menu-left">
-            <span class="settings-menu-title">+ Extend workout</span>
-            <span class="settings-menu-sub">Add a bonus exercise, core finisher, or cardio block</span>
-          </span>
-          <span class="settings-menu-chev">›</span>
-        </button>
-
-        <button type="button" class="settings-menu-row" data-action="compress-time">
-          <span class="settings-menu-left">
-            <span class="settings-menu-title">Short on time</span>
-            <span class="settings-menu-sub">Trims remaining accessory volume to finish faster</span>
-          </span>
-          <span class="settings-menu-chev">›</span>
-        </button>
-
-        <button type="button" class="settings-menu-row" data-action="skip-step">
-          <span class="settings-menu-left">
-            <span class="settings-menu-title">Skip ${esc(machine.shortName)}</span>
-            <span class="settings-menu-sub">Mark station done and move to next step</span>
-          </span>
-          <span class="settings-menu-chev">›</span>
-        </button>
+          <button type="button" class="settings-menu-row" data-action="skip-step">
+            <span class="settings-menu-left">
+              <span class="settings-menu-title">Skip ${esc(machine.shortName)}</span>
+              <span class="settings-menu-sub">Mark station done and move to next step</span>
+            </span>
+            <span class="settings-menu-chev">›</span>
+          </button>
+        </div>
       </div>
     </div>
   `;

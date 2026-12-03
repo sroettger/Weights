@@ -8,6 +8,7 @@ import {
   getMachineById,
   distanceMeters,
   getZoneInfo,
+  sharesPhysicalStation,
   findBestSubstitute,
 } from './floor.js';
 import {
@@ -1594,6 +1595,7 @@ export function rerouteBusyStation(session, athlete, floorOverrides = {}) {
     excludeIds: [...usedIds, ...session.busyIds],
     fromMachine: curMachine,
     floorOverrides,
+    forBusy: true,
   });
 
   if (sub) {
@@ -1612,6 +1614,256 @@ export function rerouteBusyStation(session, athlete, floorOverrides = {}) {
   }
 
   return `${curMachine.shortName} busy · No open alternative`;
+}
+
+/**
+ * Propose up to `limit` concrete open replacement machines for a session step without snoozing.
+ * Ranks direct movement & muscle equivalents first, excludes the occupied physical seat (e.g. Latzug Wide/Close),
+ * excludes stations already in today's session, and respects active 7-day joint pain protection.
+ */
+export function buildStationSwapProposals(state, session, stepIndex = session?.currentStepIndex, opts = {}) {
+  const { forBusy = true, limit = 3, now = Date.now() } = opts;
+  if (!session || !Array.isArray(session.steps)) return [];
+  const step = session.steps[stepIndex];
+  const targetMachine = getMachineById(step?.stationId);
+  if (!step || !targetMachine) return [];
+
+  const athlete = state.athlete;
+  const unit = state.settings?.unit || 'kg';
+  const floorOverrides = state.floorOverrides || {};
+  const readiness = session.readiness || evaluateReadiness(athlete, null, now);
+
+  const usedIds = new Set(
+    session.steps
+      .map((s, idx) => (idx === stepIndex ? null : s.stationId))
+      .filter(Boolean)
+  );
+  const busyIds = Array.isArray(session.busyIds) ? session.busyIds : [];
+  const prevStep = stepIndex > 0 ? session.steps[stepIndex - 1] : null;
+  const anchorMachine =
+    session.phase === 'briefing' && !session.startedAt && prevStep
+      ? getMachineById(prevStep.stationId) || targetMachine
+      : targetMachine;
+
+  const filterPool = (respectBusyList) =>
+    GYM_MACHINES.filter((c) => {
+      if (c.id === targetMachine.id) return false;
+      if (usedIds.has(c.id)) return false;
+      if (forBusy && sharesPhysicalStation(targetMachine, c)) return false;
+      if (
+        respectBusyList &&
+        forBusy &&
+        busyIds.some((bid) => sharesPhysicalStation(getMachineById(bid), c))
+      ) {
+        return false;
+      }
+      if ((targetMachine.loadType === 'cardio') !== (c.loadType === 'cardio')) return false;
+      if (isJointFlagActive(athlete, c, now)) return false;
+      return true;
+    });
+
+  let candidates = filterPool(true);
+  if (!candidates.length) candidates = filterPool(false);
+  if (!candidates.length) return [];
+
+  const targetMuscles = Object.keys(targetMachine.muscles || {});
+  const isUpperTarget = targetMachine.zone === 'push' || targetMachine.zone === 'pull';
+  const doneWorkCount =
+    step.type === 'lift'
+      ? step.sets.filter((s) => s.kind === 'work' && s.done).length
+      : 0;
+
+  const scored = candidates.map((c) => {
+    let bioScore = 0;
+    const sameMovement = c.movement === targetMachine.movement;
+    if (sameMovement) bioScore += 50;
+    for (const mus of targetMuscles) {
+      if (c.muscles?.[mus]) {
+        bioScore += 30 * Math.min(targetMachine.muscles[mus], c.muscles[mus]);
+      }
+    }
+    // Matrix G7-S22 Butterfly has overhead cam positions for Rear-Delt Reverse Fly
+    const reverseFlyMatch =
+      c.id === 'm_butterfly' && (targetMachine.muscles?.rear_delt || 0) >= 0.5;
+    if (reverseFlyMatch) bioScore += 28;
+    // Sled & Seated Leg Press support toe-press calf raises when Standing Calf is busy
+    const sledCalfMatch =
+      targetMachine.id === 'm_calf' && (c.id === 'm_leg_press' || c.id === 'm_seated_leg_press');
+    if (sledCalfMatch) bioScore += 26;
+
+    const walkMeters = Math.round(distanceMeters(anchorMachine, c, floorOverrides));
+    const isDirect = targetMachine.loadType === 'cardio' || bioScore >= 15;
+    const isUpperCand = c.zone === 'push' || c.zone === 'pull';
+    const fallbackAffinity =
+      (c.zone === targetMachine.zone ? 16 : 0) + (isUpperCand === isUpperTarget ? 12 : 0);
+    const totalScore = isDirect
+      ? 1000 + bioScore + (c.zone === targetMachine.zone ? 8 : 0) - walkMeters * 0.8
+      : fallbackAffinity + bioScore - walkMeters * 0.6;
+
+    let matchLabel = c.muscleTag || 'Open station';
+    if (reverseFlyMatch) {
+      matchLabel = 'Reverse Fly (Rear Delt)';
+    } else if (sledCalfMatch) {
+      matchLabel = 'Toe-press calf / legs';
+    } else if (sameMovement && c.loadType !== 'cardio') {
+      matchLabel = `Direct match · ${c.muscleTag}`;
+    } else if (c.loadType === 'cardio') {
+      matchLabel = 'Cardio alternative';
+    }
+
+    let prescription = '';
+    if (step.type === 'warmup' || step.type === 'cardio') {
+      const durMin = Math.max(3, Math.round((step.durationSec || 480) / 60));
+      prescription =
+        step.type === 'warmup'
+          ? `${durMin}m warm-up`
+          : `${durMin}m ${String(step.protocol || '').startsWith('vo2') ? 'VO₂' : 'Zone 2'}`;
+    } else {
+      const rx = prescribeStation(c, athlete, readiness, { now });
+      const remSets = Math.max(1, rx.sets - doneWorkCount);
+      const repStr = formatRepRange(rx.repMin, rx.repMax, rx.reps);
+      const loadStr =
+        c.loadType === 'bodyweight' ? 'Bodyweight' : formatLoad(c, rx.weightKg, unit).primary;
+      prescription = `${remSets} × ${repStr} · ${loadStr}`;
+    }
+
+    return {
+      stationId: c.id,
+      name: c.name,
+      shortName: c.shortName,
+      muscleTag: c.muscleTag,
+      walkMeters,
+      isDirect,
+      matchLabel,
+      prescription,
+      totalScore,
+    };
+  });
+
+  scored.sort((a, b) => b.totalScore - a.totalScore);
+  const distinct = [];
+  const seenSeatGroups = new Set();
+  for (const item of scored) {
+    const m = getMachineById(item.stationId);
+    const grp = m?.sharedSeatGroup || item.stationId;
+    if (seenSeatGroups.has(grp)) continue;
+    seenSeatGroups.add(grp);
+    distinct.push(item);
+    if (distinct.length >= limit) break;
+  }
+  return distinct;
+}
+
+/**
+ * Replace `session.steps[stepIndex]` directly with `newStationId` (no snoozing!).
+ * If 1+ working sets were already logged on the current station, preserves those logged sets
+ * cleanly and inserts the replacement station right after with only the remaining sets.
+ */
+export function swapStepToMachine(state, session, stepIndex, newStationId, opts = {}) {
+  const { markCurrentBusy = true, now = Date.now() } = opts;
+  if (!session || !Array.isArray(session.steps)) return null;
+  const step = session.steps[stepIndex];
+  const newM = getMachineById(newStationId);
+  if (!step || !newM) return null;
+  const oldM = getMachineById(step.stationId) || newM;
+  if (oldM.id === newM.id) return `Already on ${newM.name}`;
+
+  if (!Array.isArray(session.busyIds)) session.busyIds = [];
+  if (markCurrentBusy && !session.busyIds.includes(oldM.id)) {
+    session.busyIds.push(oldM.id);
+  }
+
+  const athlete = state.athlete;
+  const readiness = session.readiness || evaluateReadiness(athlete, null, now);
+  const pinnedCue = athlete.formNotes?.[newM.id]?.pinnedCue || '';
+  const reverseFlySwap =
+    newM.id === 'm_butterfly' && (oldM.muscles?.rear_delt || 0) >= 0.5;
+  const effectiveCue =
+    pinnedCue ||
+    (reverseFlySwap
+      ? 'Set overhead cams to rear holes · Sit facing pad & sweep arms wide for rear delts'
+      : newM.cue);
+
+  const doneWorkCount =
+    step.type === 'lift'
+      ? step.sets.filter((s) => s.kind === 'work' && s.done).length
+      : 0;
+
+  const doneMovements = new Set(
+    session.steps
+      .slice(0, stepIndex)
+      .filter((s) => s.done && s.type === 'lift')
+      .map((s) => getMachineById(s.stationId)?.movement)
+      .filter(Boolean)
+  );
+  if (step.type === 'lift' && step.sets.some((s) => s.done) && oldM.movement) {
+    doneMovements.add(oldM.movement);
+  }
+
+  if (step.type === 'lift' && doneWorkCount > 0) {
+    const origWorkTotal = step.sets.filter((s) => s.kind === 'work').length;
+    step.sets = step.sets.filter((s) => s.done);
+    step.done = true;
+
+    const rx = prescribeStation(newM, athlete, readiness, { now });
+    rx.warmupCount = 0;
+    rx.sets = Math.max(1, origWorkTotal - doneWorkCount);
+    const remSets = buildLiftSets(newM, rx);
+
+    const newStep = {
+      id: `step_swap_${now}_${newM.id}`,
+      type: 'lift',
+      stationId: newM.id,
+      zoneCode: getZoneInfo(newM.zone).code,
+      walkMeters: 0,
+      prevStationId: oldM.id,
+      setup: newM.setup,
+      cue: effectiveCue,
+      pct1RM: rx.pct1RM,
+      seedE1rm: rx.e1rm,
+      isDiscounted: Boolean(rx.isDiscounted),
+      sets: remSets,
+      liveNote: pinnedCue ? `Pinned cue: ${pinnedCue}` : '',
+      done: false,
+    };
+    session.steps.splice(stepIndex + 1, 0, newStep);
+    if (session.currentStepIndex === stepIndex) {
+      session.currentStepIndex = stepIndex + 1;
+    }
+  } else {
+    step.stationId = newM.id;
+    step.zoneCode = getZoneInfo(newM.zone).code;
+    step.setup = newM.setup;
+    step.cue = effectiveCue;
+    step.liveNote = pinnedCue ? `Pinned cue: ${pinnedCue}` : '';
+    if (step.type === 'lift') {
+      const rx = prescribeStation(newM, athlete, readiness, { now });
+      if (session.startedAt && (!newM.compound || doneMovements.has(newM.movement))) {
+        rx.warmupCount = 0;
+      } else if (session.startedAt && stepIndex > 1) {
+        rx.warmupCount = Math.min(1, rx.warmupCount);
+      }
+      step.pct1RM = rx.pct1RM;
+      step.seedE1rm = rx.e1rm;
+      step.isDiscounted = Boolean(rx.isDiscounted);
+      step.sets = buildLiftSets(newM, rx);
+    }
+  }
+
+  recomputeSessionMeta(state, session);
+  if (!session.startedAt) {
+    session.personalBaseSteps = cloneStepsClean(session.steps);
+    session.alignedToSig = '';
+  }
+  if (session.phase === 'resting') {
+    session.phase = 'active';
+  }
+
+  const msg = `Swapped ${oldM.shortName} → ${newM.name}`;
+  if (!Array.isArray(session.adaptations)) session.adaptations = [];
+  session.adaptations.push(msg);
+  session.feedbackNote = msg;
+  return msg;
 }
 
 export function applyPainProtection(session, athlete, jointId, floorOverrides = {}) {

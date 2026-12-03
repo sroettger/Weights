@@ -192,6 +192,7 @@ export const GYM_MACHINES = [
   {
     id: 'm_lat_pull',
     matrixCode: 'MG-5STACK',
+    sharedSeatGroup: 'mg5_latzug',
     name: 'Lat Pulldown · Wide Bar',
     gymLabel: 'Latzug · East Side of MG-5STACK',
     shortName: 'Lat Pull',
@@ -219,6 +220,7 @@ export const GYM_MACHINES = [
   {
     id: 'm_pullup',
     matrixCode: 'MG-5STACK',
+    sharedSeatGroup: 'mg5_latzug',
     name: 'Lat Pulldown · Close Neutral',
     gymLabel: 'Latzug · V-Handle (East Seat)',
     shortName: 'Close Pull',
@@ -808,17 +810,25 @@ export function getZoneInfo(zoneId) {
   return FLOOR_ZONES.find((z) => z.id === zoneId) || FLOOR_ZONES[0];
 }
 
+export function sharesPhysicalStation(a, b) {
+  if (!a || !b) return false;
+  if (a.id === b.id) return true;
+  return Boolean(a.sharedSeatGroup && a.sharedSeatGroup === b.sharedSeatGroup);
+}
+
 export function findBestSubstitute(targetMachine, opts = {}) {
   const {
     excludeIds = [],
     painJoint = null,
     fromMachine = targetMachine,
     floorOverrides = {},
+    forBusy = false,
   } = opts;
   const blocked = new Set([targetMachine.id, ...excludeIds]);
 
   const candidates = GYM_MACHINES.filter((m) => {
     if (blocked.has(m.id)) return false;
+    if (forBusy && sharesPhysicalStation(targetMachine, m)) return false;
     if ((targetMachine.loadType === 'cardio') !== (m.loadType === 'cardio')) return false;
     if (painJoint && (m.jointStress?.[painJoint] || 0) > 0.3) return false;
     return true;
