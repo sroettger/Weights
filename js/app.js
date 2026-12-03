@@ -525,6 +525,7 @@ function renderAll({ immediateSync = false } = {}) {
   syncHeader();
   renderStageOnly();
   if (activeModal) refreshOpenModal();
+  syncHistoryDepth();
   if (
     partnerGroupEngine.mode === 'grouped' &&
     state.athlete?.onboarded !== false &&
@@ -536,22 +537,165 @@ function renderAll({ immediateSync = false } = {}) {
 }
 
 // ============================================================================
-// Modals
+// Modals & Browser Back-Button History Stack
 // ============================================================================
 
-function openModal(type, title, { fromSettings = false } = {}) {
-  if (activeModal === 'partner' && type !== 'partner') {
+const MODAL_PARENT_LABELS = {
+  settings: '‹ Settings',
+  options: '‹ Options',
+  tweak: '‹ Customize',
+  form: '‹ Setup',
+};
+
+let modalStack = []; // [{ type, title, formUiSnap? }]
+let workoutNavActive = false;
+let coldBootedInWorkout = false;
+let appBooted = false;
+let actualBrowserDepth = 0;
+let historySyncInFlight = false;
+let historySyncFallbackTimer = null;
+
+function syncWorkoutNavState() {
+  const inWorkout =
+    state.athlete?.onboarded !== false &&
+    Boolean(state.activeSession) &&
+    state.activeSession.phase !== 'briefing';
+  if (!inWorkout) {
+    coldBootedInWorkout = false;
+    workoutNavActive = false;
+  } else if (appBooted && !coldBootedInWorkout) {
+    workoutNavActive = true;
+  }
+}
+
+function getDesiredHistoryDepth() {
+  return (workoutNavActive ? 1 : 0) + modalStack.length;
+}
+
+function syncHistoryDepth() {
+  syncWorkoutNavState();
+  if (!appBooted || !window.history?.pushState) return;
+  if (historySyncInFlight) return;
+  const desired = getDesiredHistoryDepth();
+
+  if (actualBrowserDepth < desired) {
+    while (actualBrowserDepth < desired) {
+      actualBrowserDepth += 1;
+      try {
+        window.history.pushState({ weightsNav: true, depth: actualBrowserDepth }, '');
+      } catch {
+        break;
+      }
+    }
+  } else if (actualBrowserDepth > desired) {
+    const delta = desired - actualBrowserDepth;
+    historySyncInFlight = true;
+    window.clearTimeout(historySyncFallbackTimer);
+    historySyncFallbackTimer = window.setTimeout(() => {
+      if (historySyncInFlight) {
+        historySyncInFlight = false;
+        actualBrowserDepth = getDesiredHistoryDepth();
+      }
+    }, 400);
+    try {
+      window.history.go(delta);
+    } catch {
+      window.clearTimeout(historySyncFallbackTimer);
+      historySyncInFlight = false;
+      actualBrowserDepth = desired;
+    }
+  }
+}
+
+function initBrowserHistory() {
+  const curState = window.history?.state;
+  const restoredDepth =
+    curState && curState.weightsNav && Number.isInteger(curState.depth) && curState.depth >= 0
+      ? curState.depth
+      : 0;
+  actualBrowserDepth = restoredDepth;
+  if (restoredDepth === 0 && window.history?.replaceState) {
+    try {
+      window.history.replaceState({ weightsNav: true, depth: 0 }, '');
+    } catch {
+      // Ignore history state errors
+    }
+  }
+  appBooted = true;
+  syncHistoryDepth();
+}
+
+function applyActiveModalUi() {
+  const top = modalStack[modalStack.length - 1] || null;
+  if (!top) {
+    stopQrScanner();
+    activeModal = null;
+    modalFromSettings = false;
+    editFloorPins = false;
+    draggingMachineId = null;
+    if (modalBackBtnEl) modalBackBtnEl.hidden = true;
+    modalBackdropEl.classList.remove('is-open');
+    modalBackdropEl.setAttribute('aria-hidden', 'true');
+    return;
+  }
+
+  if (activeModal === 'partner' && top.type !== 'partner') {
     stopQrScanner();
   }
-  activeModal = type;
-  modalFromSettings = Boolean(fromSettings);
-  if (modalBackBtnEl) {
-    modalBackBtnEl.hidden = !modalFromSettings;
+  if (top.type === 'form' && top.formUiSnap) {
+    formUi = { ...top.formUiSnap };
   }
-  modalTitleEl.textContent = title;
+  activeModal = top.type;
+  const parent = modalStack.length >= 2 ? modalStack[modalStack.length - 2] : null;
+  modalFromSettings = Boolean(parent);
+  if (modalBackBtnEl) {
+    modalBackBtnEl.hidden = !parent;
+    if (parent) {
+      modalBackBtnEl.textContent = MODAL_PARENT_LABELS[parent.type] || '‹ Back';
+    }
+  }
+  modalTitleEl.textContent = top.title;
   refreshOpenModal();
   modalBackdropEl.classList.add('is-open');
   modalBackdropEl.setAttribute('aria-hidden', 'false');
+}
+
+function openModal(type, title, { fromSettings = false } = {}) {
+  const curTop = modalStack[modalStack.length - 1] || null;
+  if (curTop && curTop.type === 'form') {
+    curTop.formUiSnap = { ...formUi };
+  }
+
+  if (type === 'settings') {
+    modalStack = [{ type, title }];
+  } else if (curTop && curTop.type === type) {
+    curTop.title = title;
+  } else if (
+    curTop &&
+    (fromSettings || Boolean(MODAL_PARENT_LABELS[curTop.type])) &&
+    modalStack.length === 1
+  ) {
+    modalStack.push({ type, title });
+  } else if (modalStack.length >= 2) {
+    modalStack[modalStack.length - 1] = { type, title };
+  } else {
+    modalStack = [{ type, title }];
+  }
+
+  applyActiveModalUi();
+  syncHistoryDepth();
+}
+
+function popParentModal() {
+  editFloorPins = false;
+  draggingMachineId = null;
+  if (modalStack.length >= 2) {
+    modalStack.pop();
+    applyActiveModalUi();
+    syncHistoryDepth();
+  } else {
+    openModal('settings', 'Settings');
+  }
 }
 
 function refreshOpenModal() {
@@ -584,14 +728,9 @@ function refreshOpenModal() {
 }
 
 function closeModal() {
-  stopQrScanner();
-  activeModal = null;
-  modalFromSettings = false;
-  editFloorPins = false;
-  draggingMachineId = null;
-  if (modalBackBtnEl) modalBackBtnEl.hidden = true;
-  modalBackdropEl.classList.remove('is-open');
-  modalBackdropEl.setAttribute('aria-hidden', 'true');
+  modalStack = [];
+  applyActiveModalUi();
+  syncHistoryDepth();
 }
 
 function rebuildBriefingSession(overrides = {}) {
@@ -689,13 +828,11 @@ function consumeShareHash() {
 
   if (window.history?.replaceState) {
     const cleanUrl = window.location.pathname + window.location.search;
-    setTimeout(() => {
-      try {
-        window.history.replaceState({}, document.title, cleanUrl);
-      } catch {
-        // Ignore history state errors
-      }
-    }, 0);
+    try {
+      window.history.replaceState(window.history.state, document.title, cleanUrl);
+    } catch {
+      // Ignore history state errors
+    }
   }
 
   if (friendEnc) {
@@ -1125,8 +1262,7 @@ document.addEventListener('click', (event) => {
       openModal('settings', 'Settings');
       break;
     case 'back-to-settings':
-      editFloorPins = false;
-      openModal('settings', 'Settings');
+      popParentModal();
       break;
     case 'open-tweak-modal':
       openModal('tweak', 'Customize Today');
@@ -2016,8 +2152,9 @@ document.addEventListener('click', (event) => {
       break;
     }
     case 'regenerate-session': {
+      modalStack = [];
+      applyActiveModalUi();
       rebuildBriefingSession({ useRecommended: true });
-      closeModal();
       showToast('Fresh workout generated');
       break;
     }
@@ -2300,8 +2437,9 @@ modalBodyEl.addEventListener('submit', (event) => {
       state.athlete.baselineHrv = Math.min(180, Math.max(15, parseInt(baseHrvRaw, 10) || 58));
     }
 
+    modalStack = [];
+    applyActiveModalUi();
     rebuildBriefingSession({ useRecommended: true });
-    closeModal();
     showToast('Plan & workout updated');
     return;
   }
@@ -2529,6 +2667,58 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && activeModal) closeModal();
 });
 
+window.addEventListener('popstate', (event) => {
+  const st = event.state;
+  actualBrowserDepth =
+    st && st.weightsNav && Number.isInteger(st.depth) && st.depth >= 0 ? st.depth : 0;
+
+  if (historySyncInFlight) {
+    window.clearTimeout(historySyncFallbackTimer);
+    historySyncInFlight = false;
+    syncHistoryDepth();
+    return;
+  }
+
+  const baseDepth = workoutNavActive ? 1 : 0;
+
+  if (actualBrowserDepth > baseDepth) {
+    const targetModalLen = actualBrowserDepth - baseDepth;
+    if (targetModalLen < modalStack.length) {
+      editFloorPins = false;
+      draggingMachineId = null;
+      modalStack = modalStack.slice(0, targetModalLen);
+      applyActiveModalUi();
+      return;
+    }
+    syncHistoryDepth();
+    return;
+  }
+
+  if (actualBrowserDepth === baseDepth && modalStack.length > 0) {
+    modalStack = [];
+    applyActiveModalUi();
+    return;
+  }
+
+  if (actualBrowserDepth === 0 && workoutNavActive) {
+    if (modalStack.length > 0) {
+      modalStack = [];
+      applyActiveModalUi();
+    }
+    workoutNavActive = false;
+    if (state.activeSession && state.activeSession.phase !== 'briefing') {
+      state.activeSession.phase = 'briefing';
+      saveState(state);
+      renderAll();
+    }
+    return;
+  }
+
+  if (actualBrowserDepth > getDesiredHistoryDepth()) {
+    syncHistoryDepth();
+  }
+});
+
 window.addEventListener('hashchange', () => {
   consumeShareHash();
 });
@@ -2609,6 +2799,10 @@ WearableManager.consumeOAuthRedirect(
 applyTheme();
 syncFriendEngineIdentity();
 const bootSess = ensureSession();
+coldBootedInWorkout =
+  state.athlete?.onboarded !== false &&
+  Boolean(bootSess) &&
+  bootSess.phase !== 'briefing';
 if (bootSess?.tempGroup?.groupSecret) {
   const ageMs = Date.now() - (Number(bootSess.tempGroup.joinedAt) || 0);
   if (ageMs < 2.5 * 3600 * 1000 && bootSess.phase !== 'summary') {
@@ -2627,6 +2821,7 @@ if (bootSess?.tempGroup?.groupSecret) {
 consumeShareHash();
 renderAll();
 restTimer.init();
+initBrowserHistory();
 
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
   const hadController = Boolean(navigator.serviceWorker.controller);
