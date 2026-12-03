@@ -514,10 +514,10 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
   const locAth = baseLocal.athlete || defaults.athlete;
   const cldAth = cloudPayload.athlete || defaults.athlete;
 
-  const locDone = Number(locAth.mesocycle?.totalCompleted) || 0;
-  const cldDone = Number(cldAth.mesocycle?.totalCompleted) || 0;
-  const locLastW = Number(locAth.lastWorkoutAt) || 0;
-  const cldLastW = Number(cldAth.lastWorkoutAt) || 0;
+  const locDone = locAth.onboarded === false ? 0 : Number(locAth.mesocycle?.totalCompleted) || 0;
+  const cldDone = cldAth.onboarded === false ? 0 : Number(cldAth.mesocycle?.totalCompleted) || 0;
+  const locLastW = locAth.onboarded === false ? 0 : Number(locAth.lastWorkoutAt) || 0;
+  const cldLastW = cldAth.onboarded === false ? 0 : Number(cldAth.lastWorkoutAt) || 0;
   const cloudMesoAhead =
     cldDone > locDone || (cldDone === locDone && cldLastW > locLastW);
 
@@ -527,7 +527,11 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
 
   const mergedJoints = { ...(secondaryAth.jointFlags || {}), ...(primaryAth.jointFlags || {}) };
   const mergedFormNotes = { ...(secondaryAth.formNotes || {}), ...(primaryAth.formNotes || {}) };
-  const mergedLifts = mergeLiftMaps(locAth.lifts, cldAth.lifts, cloudNewer);
+  const mergedLifts = mergeLiftMaps(
+    locAth.onboarded === false ? {} : locAth.lifts,
+    cldAth.onboarded === false ? {} : cldAth.lifts,
+    cloudNewer
+  );
   const mergedHistory = mergeHistories(baseLocal.history, cloudPayload.history);
 
   const cWear = cloudPayload.wearablePrefs || {};
@@ -560,7 +564,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
       ...primaryAth,
       onboarded: Boolean(locAth.onboarded || cldAth.onboarded),
       mesocycle: { ...defaults.athlete.mesocycle, ...(mesoSource.mesocycle || {}) },
-      lastWorkoutAt: Math.max(locLastW, cldLastW),
+      lastWorkoutAt: Math.max(locLastW, cldLastW) || null,
       lastSplitId: mesoSource.lastSplitId || primaryAth.lastSplitId,
       lastUpperSplitId: mesoSource.lastUpperSplitId || primaryAth.lastUpperSplitId,
       lifts: mergedLifts,

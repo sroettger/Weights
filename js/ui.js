@@ -411,7 +411,14 @@ function renderBriefingStage(state, session, partnerSnap = null, timerSnap = nul
     subParts.push(`Adjusted: ${session.feedbackNote}`);
   } else {
     if (isGhSynced && rd.summary) subParts.push(rd.summary);
-    subParts.push(session.splitReason || phaseLabel);
+    const rawReason = String(session.splitReason || phaseLabel);
+    const liveReason = athlete.lastWorkoutAt
+      ? rawReason.replace(
+          /^Last workout [^·]+·\s*/,
+          `Last workout ${formatRelativeDays(athlete.lastWorkoutAt)} · `
+        )
+      : rawReason.replace(/^Last workout [^·]+·\s*/, '');
+    subParts.push(liveReason);
     if (isGhSynced) subParts.push(phaseLabel);
   }
 
@@ -1500,8 +1507,9 @@ export function renderWearableModalBody(state, snap) {
       : 'Connected · Acquiring wrist pulse…'
     : 'Live Bluetooth Heart Rate';
 
+  const sleepPartsPrefix = gh?.sleep?.segmentCount > 1 ? `${gh.sleep.segmentCount} parts · ` : '';
   const sleepSub = gh?.sleep
-    ? `${gh.sleep.efficiencyPct ? `${gh.sleep.efficiencyPct}% eff · ` : ''}${
+    ? `${sleepPartsPrefix}${gh.sleep.efficiencyPct ? `${gh.sleep.efficiencyPct}% eff · ` : ''}${
         gh.sleep.deepMin ? `Deep ${gh.sleep.deepMin}m · REM ${gh.sleep.remMin}m` : `7d avg ${gh.sleep.avgHours7d}h`
       }`
     : 'Syncs sleep duration & Deep/REM stages';

@@ -1210,32 +1210,181 @@ export class WearableManager {
     return Number.isFinite(ms) ? ms : 0;
   }
 
-  static _extractMainSleepWindows(dataPoints = [], now = Date.now(), maxNights = 7) {
+  /**
+   * Consolidate multi-segment / interrupted sleep periods from the same night into unified sleep nights:
+   * - Deduplicates overlapping duplicate-source records (>=50% overlap, preferring stage-rich records).
+   * - Merges consecutive sleep segments separated by <=5h of wakefulness (within a <=16h wall-clock span)
+   *   so interrupted nights (e.g. 23:00–03:00 + 04:15–07:30) sum total asleep minutes & Deep/REM/Light stages
+   *   and include the awake gap in whole-night sleep efficiency.
+   * - Keeps standalone daytime catnaps (`<110m` or single explicit nap) separate so naps don't overwrite last night.
+   */
+  static _consolidateSleepNights(dataPoints = [], now = Date.now()) {
     if (!Array.isArray(dataPoints) || !dataPoints.length) return [];
     const cutoff14d = now - 14 * 86400000;
-    const windows = dataPoints
+
+    const rawSegs = dataPoints
       .map((dp) => {
         const sl = dp?.sleep || dp?.value || dp || {};
         const iv = sl.interval || dp?.interval || {};
-        const startMs = iv.startTime ? Date.parse(iv.startTime) : 0;
-        const endMs = iv.endTime ? Date.parse(iv.endTime) : 0;
-        const durMin = startMs && endMs > startMs ? (endMs - startMs) / 60000 : 0;
-        const asleepMin = Number(sl.summary?.minutesAsleep) || durMin;
-        const isNap = Boolean(sl.metadata?.nap || sl.nap || asleepMin < 110);
-        return { startMs, endMs, durMin, isNap };
-      })
-      .filter((w) => w.startMs > 0 && w.endMs > w.startMs + 90 * 60000 && w.endMs >= cutoff14d)
-      .sort((a, b) => b.endMs - a.endMs);
+        let startMs = iv.startTime ? Date.parse(iv.startTime) : 0;
+        let endMs = iv.endTime ? Date.parse(iv.endTime) : 0;
+        const periodMin =
+          Number(sl.summary?.minutesInSleepPeriod) ||
+          (startMs && endMs && endMs > startMs ? Math.round((endMs - startMs) / 60000) : 0);
 
-    const mainOnly = windows.filter((w) => !w.isNap);
-    const source = mainOnly.length ? mainOnly : windows;
-    const deduped = [];
-    for (const w of source) {
-      if (deduped.some((prev) => Math.abs(prev.endMs - w.endMs) < 6 * 3600000)) continue;
-      deduped.push(w);
-      if (deduped.length >= maxNights) break;
+        const stageTotals = { DEEP: 0, REM: 0, LIGHT: 0, AWAKE: 0, ASLEEP: 0 };
+        if (Array.isArray(sl.stages) && sl.stages.length) {
+          for (const stg of sl.stages) {
+            const t1 = stg.startTime ? Date.parse(stg.startTime) : 0;
+            const t2 = stg.endTime ? Date.parse(stg.endTime) : 0;
+            const durMin = t1 && t2 && t2 > t1 ? (t2 - t1) / 60000 : Number(stg.minutes) || 0;
+            const kind = String(stg.type || '').toUpperCase();
+            if (stageTotals[kind] !== undefined) stageTotals[kind] += durMin;
+          }
+        } else if (Array.isArray(sl.summary?.stagesSummary)) {
+          const seen = new Set();
+          for (const row of sl.summary.stagesSummary) {
+            const kind = String(row.type || row.stage || '').toUpperCase();
+            if (!kind || seen.has(kind)) continue;
+            seen.add(kind);
+            if (stageTotals[kind] !== undefined) {
+              stageTotals[kind] += Number(row.minutes || row.durationMinutes) || 0;
+            }
+          }
+        }
+
+        const stagedSleepMin =
+          stageTotals.DEEP + stageTotals.REM + stageTotals.LIGHT + stageTotals.ASLEEP;
+        const minutesAsleep = Math.round(
+          Number(sl.summary?.minutesAsleep) ||
+            stagedSleepMin ||
+            Math.max(0, periodMin - Math.round(stageTotals.AWAKE))
+        );
+        const minutesAwake = Math.round(
+          Number(sl.summary?.minutesAwake) || stageTotals.AWAKE || 0
+        );
+        const totalPeriod = Math.max(minutesAsleep + minutesAwake, periodMin);
+
+        if (!endMs && startMs) endMs = startMs + totalPeriod * 60000;
+        if (!startMs && endMs) startMs = endMs - totalPeriod * 60000;
+        if (!endMs) {
+          endMs = now;
+          startMs = now - totalPeriod * 60000;
+        }
+
+        return {
+          startMs,
+          endMs,
+          minutesAsleep,
+          minutesAwake,
+          totalPeriod,
+          deepMin: stageTotals.DEEP,
+          remMin: stageTotals.REM,
+          lightMin: stageTotals.LIGHT,
+          hasStages: stageTotals.DEEP + stageTotals.REM + stageTotals.LIGHT > 0,
+          explicitNap: Boolean(sl.metadata?.nap || sl.nap),
+        };
+      })
+      .filter((s) => s.minutesAsleep > 0 && s.endMs >= cutoff14d)
+      .sort((a, b) => a.startMs - b.startMs || b.minutesAsleep - a.minutesAsleep);
+
+    if (!rawSegs.length) return [];
+
+    // 1. Deduplicate overlapping duplicate-source segments (>=50% overlap of shorter segment)
+    const uniqueSegs = [];
+    for (const seg of rawSegs) {
+      if (!uniqueSegs.length) {
+        uniqueSegs.push(seg);
+        continue;
+      }
+      const prev = uniqueSegs[uniqueSegs.length - 1];
+      const overlapMs = Math.min(prev.endMs, seg.endMs) - Math.max(prev.startMs, seg.startMs);
+      const minDurMs = Math.max(
+        60000,
+        Math.min(prev.endMs - prev.startMs, seg.endMs - seg.startMs)
+      );
+      if (overlapMs >= 0.5 * minDurMs) {
+        if (
+          (seg.hasStages && !prev.hasStages) ||
+          (seg.hasStages === prev.hasStages && seg.minutesAsleep > prev.minutesAsleep)
+        ) {
+          uniqueSegs[uniqueSegs.length - 1] = seg;
+        }
+      } else {
+        uniqueSegs.push(seg);
+      }
     }
-    return deduped;
+
+    // 2. Group interrupted same-night segments (gap <= 5h, total wall span <= 16h)
+    const clusters = [];
+    for (const seg of uniqueSegs) {
+      if (!clusters.length) {
+        clusters.push([seg]);
+        continue;
+      }
+      const cur = clusters[clusters.length - 1];
+      const firstStart = cur[0].startMs;
+      const lastEnd = cur[cur.length - 1].endMs;
+      const gapMs = Math.max(0, seg.startMs - lastEnd);
+      const combinedSpanMs = seg.endMs - firstStart;
+      if (gapMs <= 5 * 3600000 && combinedSpanMs <= 16 * 3600000) {
+        cur.push(seg);
+      } else {
+        clusters.push([seg]);
+      }
+    }
+
+    // 3. Build consolidated night summaries sorted newest-first
+    return clusters
+      .map((cluster) => {
+        const startMs = cluster[0].startMs;
+        const endMs = cluster[cluster.length - 1].endMs;
+        const minutesAsleep = Math.round(
+          cluster.reduce((acc, s) => acc + s.minutesAsleep, 0)
+        );
+        const internalAwake = cluster.reduce((acc, s) => acc + s.minutesAwake, 0);
+        let gapAwakeMin = 0;
+        for (let i = 1; i < cluster.length; i += 1) {
+          gapAwakeMin += Math.max(0, (cluster[i].startMs - cluster[i - 1].endMs) / 60000);
+        }
+        const minutesAwake = Math.round(internalAwake + gapAwakeMin);
+        const wallPeriodMin = Math.max(0, Math.round((endMs - startMs) / 60000));
+        const totalPeriod = Math.max(minutesAsleep + minutesAwake, wallPeriodMin);
+        const efficiencyPct =
+          totalPeriod > 0 ? Math.min(100, Math.round((minutesAsleep / totalPeriod) * 100)) : null;
+        const allExplicitNap = cluster.every((s) => s.explicitNap);
+        const isNap = minutesAsleep < 110 || (cluster.length === 1 && allExplicitNap);
+
+        return {
+          startMs,
+          endMs,
+          segmentCount: cluster.length,
+          isNap,
+          minutesAsleep,
+          minutesAwake,
+          hours: Math.round((minutesAsleep / 60) * 10) / 10,
+          deepMin: Math.round(cluster.reduce((acc, s) => acc + s.deepMin, 0)),
+          remMin: Math.round(cluster.reduce((acc, s) => acc + s.remMin, 0)),
+          lightMin: Math.round(cluster.reduce((acc, s) => acc + s.lightMin, 0)),
+          efficiencyPct,
+        };
+      })
+      .sort((a, b) => b.endMs - a.endMs);
+  }
+
+  static _extractMainSleepWindows(dataPoints = [], now = Date.now(), maxNights = 7) {
+    const nights = WearableManager._consolidateSleepNights(dataPoints, now).filter(
+      (n) => n.startMs > 0 && n.endMs > n.startMs + 90 * 60000
+    );
+    if (!nights.length) return [];
+    const mainOnly = nights.filter((n) => !n.isNap);
+    const source = mainOnly.length ? mainOnly : nights;
+    return source.slice(0, maxNights).map((n) => ({
+      startMs: n.startMs,
+      endMs: n.endMs,
+      durMin: n.minutesAsleep,
+      isNap: n.isNap,
+    }));
   }
 
   static _extractLowestWindowHr(rollPayload) {
@@ -1260,72 +1409,11 @@ export class WearableManager {
   }
 
   static _parseSleepSummary(dataPoints = [], now = Date.now()) {
-    if (!Array.isArray(dataPoints) || !dataPoints.length) return null;
-    const cutoff14d = now - 14 * 86400000;
-
-    const parsed = dataPoints
-      .map((dp) => {
-        const sl = dp?.sleep || dp?.value || dp || {};
-        const iv = sl.interval || dp?.interval || {};
-        const startMs = iv.startTime ? Date.parse(iv.startTime) : 0;
-        const endMs = iv.endTime ? Date.parse(iv.endTime) : 0;
-        const periodMin =
-          Number(sl.summary?.minutesInSleepPeriod) ||
-          (startMs && endMs && endMs > startMs ? Math.round((endMs - startMs) / 60000) : 0);
-
-        // Sum stage intervals directly first (immune to stagesSummary duplicate entries)
-        const stageTotals = { DEEP: 0, REM: 0, LIGHT: 0, AWAKE: 0, ASLEEP: 0 };
-        if (Array.isArray(sl.stages) && sl.stages.length) {
-          for (const stg of sl.stages) {
-            const t1 = stg.startTime ? Date.parse(stg.startTime) : 0;
-            const t2 = stg.endTime ? Date.parse(stg.endTime) : 0;
-            const durMin = t1 && t2 && t2 > t1 ? (t2 - t1) / 60000 : Number(stg.minutes) || 0;
-            const kind = String(stg.type || '').toUpperCase();
-            if (stageTotals[kind] !== undefined) stageTotals[kind] += durMin;
-          }
-        } else if (Array.isArray(sl.summary?.stagesSummary)) {
-          // Deduplicate by stage type
-          const seen = new Set();
-          for (const row of sl.summary.stagesSummary) {
-            const kind = String(row.type || row.stage || '').toUpperCase();
-            if (!kind || seen.has(kind)) continue;
-            seen.add(kind);
-            if (stageTotals[kind] !== undefined) {
-              stageTotals[kind] += Number(row.minutes || row.durationMinutes) || 0;
-            }
-          }
-        }
-
-        const stagedSleepMin = stageTotals.DEEP + stageTotals.REM + stageTotals.LIGHT + stageTotals.ASLEEP;
-        const minutesAsleep = Math.round(
-          Number(sl.summary?.minutesAsleep) ||
-            stagedSleepMin ||
-            Math.max(0, periodMin - Math.round(stageTotals.AWAKE))
-        );
-        const minutesAwake = Math.round(Number(sl.summary?.minutesAwake) || stageTotals.AWAKE || 0);
-        const totalPeriod = Math.max(minutesAsleep + minutesAwake, periodMin);
-        const efficiencyPct =
-          totalPeriod > 0 ? Math.min(100, Math.round((minutesAsleep / totalPeriod) * 100)) : null;
-
-        return {
-          endMs: endMs || startMs || now,
-          isNap: Boolean(sl.metadata?.nap || sl.nap || minutesAsleep < 110),
-          minutesAsleep,
-          minutesAwake,
-          hours: Math.round((minutesAsleep / 60) * 10) / 10,
-          deepMin: Math.round(stageTotals.DEEP),
-          remMin: Math.round(stageTotals.REM),
-          lightMin: Math.round(stageTotals.LIGHT),
-          efficiencyPct,
-        };
-      })
-      .filter((s) => s.minutesAsleep > 0 && s.endMs >= cutoff14d)
-      .sort((a, b) => b.endMs - a.endMs);
-
-    if (!parsed.length) return null;
-    const mainSleeps = parsed.filter((s) => !s.isNap);
-    const latest = mainSleeps[0] || parsed[0];
-    const recent7d = (mainSleeps.length ? mainSleeps : parsed).filter(
+    const nights = WearableManager._consolidateSleepNights(dataPoints, now);
+    if (!nights.length) return null;
+    const mainSleeps = nights.filter((s) => !s.isNap);
+    const latest = mainSleeps[0] || nights[0];
+    const recent7d = (mainSleeps.length ? mainSleeps : nights).filter(
       (s) => s.endMs >= now - 7.5 * 86400000
     );
     const avgHours7d = recent7d.length
@@ -1340,6 +1428,7 @@ export class WearableManager {
       remMin: latest.remMin,
       lightMin: latest.lightMin,
       efficiencyPct: latest.efficiencyPct,
+      segmentCount: latest.segmentCount,
       avgHours7d,
       recordedAt: latest.endMs,
     };
@@ -1552,7 +1641,7 @@ export class WearableManager {
     ] = await Promise.allSettled([
       getJson('/users/me/dataTypes/daily-resting-heart-rate/dataPoints?pageSize=28'),
       getJson('/users/me/dataTypes/daily-heart-rate-variability/dataPoints?pageSize=28'),
-      getJson('/users/me/dataTypes/sleep/dataPoints?pageSize=14'),
+      getJson('/users/me/dataTypes/sleep/dataPoints?pageSize=35'),
       getJson('/users/me/dataTypes/exercise/dataPoints?pageSize=20'),
       postRollUp('active-zone-minutes', todayStartMs, now, todayWindowSec),
       postRollUp('active-zone-minutes', weekStartMs, now, 7 * 86400),

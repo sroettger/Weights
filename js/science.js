@@ -1019,12 +1019,19 @@ export function evaluateHrRestBrake({ liveBpm, athlete, elapsedSec, extensionsSo
 }
 
 export function formatRelativeDays(timestamp, now = Date.now()) {
-  if (!timestamp) return 'First workout';
-  const hours = Math.max(0, (now - timestamp) / 3600000);
-  if (hours < 6) return 'Earlier today';
-  if (hours < 30) return 'Yesterday';
-  const days = Math.round(hours / 24);
-  return `${days}d ago`;
+  const ts = Number(timestamp);
+  if (!ts || !Number.isFinite(ts)) return 'First workout';
+  if (ts > now) return 'Earlier today';
+
+  const dNow = new Date(now);
+  const dThen = new Date(ts);
+  const startToday = new Date(dNow.getFullYear(), dNow.getMonth(), dNow.getDate()).getTime();
+  const startThen = new Date(dThen.getFullYear(), dThen.getMonth(), dThen.getDate()).getTime();
+  const calDays = Math.round((startToday - startThen) / 86400000);
+
+  if (calDays <= 0) return 'Earlier today';
+  if (calDays === 1) return 'Yesterday';
+  return `${calDays}d ago`;
 }
 
 export function formatLoad(machine, weightKg, unit = 'kg') {
