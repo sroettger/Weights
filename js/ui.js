@@ -627,13 +627,17 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
         </div>
       `;
     } else {
-      subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${step.setup}`;
+      subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${machine.setup || step.setup}`;
     }
   } else {
-    subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${step.setup}`;
+    subHardwareLine = `${machine.gymLabel ? `${machine.gymLabel} · ` : ''}${
+      step.type === 'lift' ? machine.setup || step.setup : step.setup
+    }`;
   }
 
-  const cueText = step.liveNote || step.cue;
+  const pinnedStepCue = state.athlete?.formNotes?.[machine.id]?.pinnedCue || '';
+  const cueText =
+    step.liveNote || (step.type === 'lift' ? pinnedStepCue || machine.cue || step.cue : step.cue);
   const cueHtml = cueText
     ? `<div class="deck-station-cue ${step.liveNote ? 'is-adapted' : ''}">${esc(cueText)}</div>`
     : '';
@@ -1870,6 +1874,12 @@ export function renderFormModalBody(state, session, formUi = {}) {
   }
 
   if (tab === 'guide') {
+    const pivotHeading =
+      machine.id === 'm_cable_pull'
+        ? 'Tower &amp; Pulley:'
+        : ['m_calf', 'm_abs_mat', 'c_treadmill', 'c_climbmill'].includes(machine.id)
+        ? 'Key Setup:'
+        : 'Seat &amp; Pivot:';
     return `
       <div class="sheet-section" style="gap:12px;">
         ${tabsHtml}
@@ -1880,7 +1890,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
         </div>
 
         <div class="cue-line is-adapted">
-          <span><strong>Seat &amp; Pivot:</strong> ${esc(guide.pivot)}</span>
+          <span><strong>${pivotHeading}</strong> ${esc(guide.pivot)}</span>
         </div>
 
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:6px;">
@@ -1927,7 +1937,6 @@ export function renderFormModalBody(state, session, formUi = {}) {
     <div class="sheet-section" style="gap:12px;">
       ${tabsHtml}
       ${stationSelectHtml}
-      ${germanBadgeHtml}
 
       <div class="sheet-section">
         <span class="sheet-label">What feels off on ${esc(machine.name)}?</span>

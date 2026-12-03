@@ -40,7 +40,7 @@ export const MATRIX_CATALOG = [
   { code: 'MG-A96', series: 'Magnum Racks & Benches', name: 'Glute Ham Bench (GHD)', de: 'Glute-Ham-Bank (GHD)', widthM: 0.85, depthM: 1.73, loadType: 'bodyweight', tareKg: 0 },
   { code: 'MG-A94', series: 'Magnum Racks & Benches', name: 'Olympic Weight Tree', de: 'Hantelscheibenständer', widthM: 0.68, depthM: 0.68, loadType: 'fixture', tareKg: 0 },
   { code: 'MG-5STACK', series: 'Magnum Multi-Jungle', name: '4-Stack Jungle Core (Lat / Row / Pushdown / Hi-Lo)', de: '4-Stationen Kabelturm', widthM: 3.40, depthM: 2.10, loadType: 'stack', stackKg: 105 },
-  { code: 'MG-924', series: 'Magnum Multi-Jungle', name: 'Adjustable Crossover Pulley Column (#1–18)', de: 'Kabelzug-Säule (#1–18)', widthM: 1.10, depthM: 0.95, loadType: 'stack', stackKg: 90 },
+  { code: 'MG-924', series: 'Magnum Multi-Jungle', name: 'Adjustable Crossover Pulley Column (#1–19)', de: 'Kabelzug-Säule (#1–19)', widthM: 1.10, depthM: 0.95, loadType: 'stack', stackKg: 90 },
 
   // === ULTRA SELECTORIZED W/ INTELLIGENT TRAINING CONSOLE (G7-S) ===
   { code: 'G7-S13', series: 'Ultra Selectorized (Console)', name: 'Converging Chest Press', de: 'Brustpresse (Konsole)', widthM: 1.41, depthM: 1.40, loadType: 'stack', stackKg: 108 },

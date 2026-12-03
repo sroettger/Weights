@@ -2284,7 +2284,7 @@ export function appendExtensionStepToSession(
       seedE1rm: rx.e1rm,
       isDiscounted: Boolean(rx.isDiscounted),
       sets,
-      liveNote: pinnedCue ? `Pinned cue: ${pinnedCue}` : 'Bonus extension block',
+      liveNote: pinnedCue ? `Pinned cue: ${pinnedCue}` : '',
       isExtension: true,
       done: false,
     });

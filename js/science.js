@@ -1104,7 +1104,7 @@ export function formatLoad(machine, weightKg, unit = 'kg') {
         primary: `${pinStr} kg`,
         sub:
           machine.stackMode === 'crossover_2to1'
-            ? `Pin at ${pinStr} · Pulley #15–16`
+            ? `Pin at ${pinStr} · Rope or 2 straps`
             : isUltraDial
             ? `Pin at ${pinStr} · top dial at 0`
             : `Pin at ${pinStr} · no add-on`,

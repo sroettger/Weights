@@ -217,14 +217,14 @@ export const MACHINE_GUIDES = {
   },
 
   m_pullup: {
-    pivot: 'Thighs locked snug under pad · Narrow parallel (neutral) handle',
+    pivot: 'East Latzug seat (not the standing Triceps side) · Thighs locked snug under pad',
     steps: [
-      'Pin weight stack (higher number = heavier pull); lock thighs tightly under pad',
-      'Grip narrow parallel handle with palms facing each other; lean torso back ~10–15°',
-      'Pull shoulder blades down first, then drive elbows tight past ribs to lower sternum',
+      'Sit at the East Lat Pulldown seat and swap the wide bar for the chrome V-parallel handle on the floor',
+      'Pin weight stack, lock thighs tightly under rollers, and grip neutral handles with palms facing each other',
+      'Pull shoulder blades down first, lean back ~10–15°, and drive elbows tight past ribs to lower sternum',
     ],
     feel: 'Lower/mid lats, lock-off muscles & brachialis',
-    avoid: 'Rocking torso 45° backward or curling wrists inward',
+    avoid: 'Using the standing Triceps Pushdown side or rocking torso 45° backward',
     issues: [
       {
         id: 'elbow_golfer',
@@ -260,7 +260,7 @@ export const MACHINE_GUIDES = {
     steps: [
       'Sit on the long bench, plant heels/mid-foot on the angled black footplate, and push back until knees keep a soft bend',
       'Brace abs to lock your torso vertical (no chest pad on this station — your core is the stabilizer)',
-      'Let shoulder blades glide forward cleanly, then retract blades & drive dual handles to lower ribs for a 1s squeeze',
+      'Let shoulder blades glide forward cleanly, then retract blades & drive the row handle to lower ribs for a 1s squeeze',
     ],
     feel: 'Mid-back (rhomboids, mid-traps) & lats',
     avoid: 'Swinging torso backward >15° or shrugging shoulders toward ears',
@@ -293,25 +293,49 @@ export const MACHINE_GUIDES = {
   },
 
   m_cable_pull: {
-    pivot: 'Set numbered chrome Hi-Lo column to #15–16 (slightly above eye level)',
+    pivot: 'Free-cable station (ignore pushdown/curl sticker on post) · Slide yellow pin to #15–17 (eye height)',
     steps: [
-      'Slide pulley carriage to hole #15 or #16 on the numbered upright; clip rope or dual strap handles',
-      'Hold handles with thumbs pointing backward and step back into a staggered stance',
-      'Pull toward forehead while rotating thumbs & wrists behind ears',
+      'Ignore the pushdown/curl sample sticker on the post — pull the yellow carriage pin and slide the pulley up the numbered chrome column (#1–19) to #15–17 (eye level)',
+      'Clip on the black braided rope with rubber balls (usually on the north bridge column; or clip two single D-straps together)',
+      'Hold rope ends with thumbs pointing back toward your face, step back 1 step, and pull apart toward your forehead so wrists finish behind ears',
     ],
-    feel: 'Rear delts & external rotators',
-    avoid: 'Leaning way back and turning it into a heavy lat row',
+    feel: 'Rear delts, upper back & rotator cuff',
+    avoid: 'Following the curl/pushdown sticker, leaving pulley low, or leaning way back',
     issues: [
+      {
+        id: 'placard_no_rope',
+        chip: 'Sticker shows curls / no rope attached',
+        keywords: ['sticker', 'instruction', 'placard', 'curl', 'tricep', 'pushdown', 'rope', 'strap', 'handle', 'wrong'],
+        cause: 'Matrix prints only generic high-pushdown & low-curl examples on universal Adjustable Pulley columns, and the carriage is often parked near the floor with a single strap.',
+        fixes: [
+          'Use either Adjustable Pulley column on the cable bridge — pull the yellow spring pin and slide the carriage up to #15–17 (eye height)',
+          'Grab the black braided triceps rope from the opposite bridge column, or clip 2 single black nylon D-straps onto the carabiner',
+        ],
+        pinCue: 'Pulley #15–17 · Clip rope or 2 straps · Pull to forehead',
+        suggestDropLoad: false,
+      },
       {
         id: 'low_back_lean',
         chip: 'Pulling with back / leaning',
-        keywords: ['lean', 'back', 'lat', 'heavy', 'trap'],
+        keywords: ['lean', 'back', 'lat', 'heavy', 'momentum'],
         cause: 'Stack is too heavy for small external rotators, recruiting lats.',
         fixes: [
           'Drop 1–2 pins; stand tall in staggered stance',
           'Finish in a "double biceps" pose so wrists beat elbows backward',
         ],
         pinCue: 'Lighter pin · Wrists finish behind elbows',
+        suggestDropLoad: true,
+      },
+      {
+        id: 'facepull_traps',
+        chip: 'Neck / upper traps tensing',
+        keywords: ['neck', 'trap', 'traps', 'shrug'],
+        cause: 'Gripping overhand (thumbs inward) or setting the pulley too low forces shoulders to shrug.',
+        fixes: [
+          'Set pulley slightly higher (#16–17, forehead level) and grip with thumbs pointing backward',
+          'Keep ribs down and spread the rope wide past your ears',
+        ],
+        pinCue: 'Pulley #16–17 · Thumbs back · Spread rope past ears',
         suggestDropLoad: true,
       },
     ],
@@ -951,13 +975,20 @@ export function renderFormDiagramSvg(machine) {
 
     case 'm_cable_pull':
       art = `
-        <line x1="34" y1="14" x2="34" y2="92" stroke="var(--border-strong)" stroke-width="5" stroke-linecap="round"/>
-        <circle cx="38" cy="26" r="4.5" fill="var(--warning)"/>
-        <line x1="42" y1="26" x2="96" y2="30" stroke="var(--text-muted)" stroke-width="2.5" stroke-dasharray="4 3"/>
-        <path d="M114 34 L114 66 L100 90 M114 66 L128 90 M96 30 L122 36" fill="none" stroke="var(--text)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="114" cy="22" r="7.5" fill="var(--text)"/>
-        <circle cx="122" cy="36" r="4.5" fill="var(--accent)"/>
-        <path d="M90 44 L112 44 M106 39 L113 44 L106 49" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="26" y1="10" x2="26" y2="92" stroke="var(--border-strong)" stroke-width="4" stroke-linecap="round"/>
+        <line x1="36" y1="12" x2="36" y2="92" stroke="var(--text-muted)" stroke-width="3.5" stroke-linecap="round"/>
+        <path d="M34 18 H38 M34 26 H38 M34 36 H38 M34 46 H38 M34 56 H38 M34 66 H38 M34 76 H38 M34 86 H38" stroke="var(--surface)" stroke-width="1.2"/>
+        <line x1="20" y1="26" x2="32" y2="26" stroke="var(--warning)" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="39" cy="26" r="4.8" fill="var(--warning)"/>
+        <text x="4" y="29" font-size="8.5" font-weight="800" fill="var(--warning)">#16</text>
+        <line x1="44" y1="26" x2="82" y2="26" stroke="var(--text-muted)" stroke-width="2.4" stroke-dasharray="4 3"/>
+        <path d="M82 26 L106 18 M82 26 L106 34" fill="none" stroke="var(--warning)" stroke-width="2.8" stroke-linecap="round"/>
+        <circle cx="107" cy="18" r="2.8" fill="var(--text)"/>
+        <circle cx="107" cy="34" r="2.8" fill="var(--text)"/>
+        <path d="M122 34 L122 66 L106 90 M122 66 L136 90 M107 18 L132 34 L122 38 L107 34" fill="none" stroke="var(--text)" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="122" cy="22" r="7.2" fill="var(--text)"/>
+        <circle cx="122" cy="38" r="4.5" fill="var(--accent)"/>
+        <path d="M68 44 L96 44 M90 39 L97 44 L90 49" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
       `;
       break;
 
