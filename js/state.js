@@ -3,10 +3,16 @@
  */
 
 import { GYM_MACHINES, getMachineById } from './floor.js';
-import { totalMechanicalKg, estimate1RM, resolveMachineE1rm, snapMachineLoadKg } from './science.js';
+import {
+  totalMechanicalKg,
+  estimate1RM,
+  resolveMachineE1rm,
+  snapMachineLoadKg,
+  canUseZeroPlates,
+} from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
-export const APP_VERSION = 'v45';
+export const APP_VERSION = 'v46';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -82,19 +88,29 @@ export function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
       };
       continue;
     }
-    const rawLastWork = Number(rec.lastWorkingKg ?? rec.lastWeight ?? m.baselineWorkKg) || m.baselineWorkKg;
-    const lastWork = snapMachineLoadKg(m, rawLastWork);
+    const allowZero = canUseZeroPlates(m);
+    const rawWorkVal = rec.lastWorkingKg ?? rec.lastWeight;
+    const hasExplicitZeroWork =
+      allowZero && rawWorkVal !== null && rawWorkVal !== undefined && Number(rawWorkVal) === 0;
+    const rawLastWork = hasExplicitZeroWork
+      ? 0
+      : Number(rawWorkVal ?? m.baselineWorkKg) || m.baselineWorkKg;
+    const lastWork = snapMachineLoadKg(m, rawLastWork, { allowZero });
     const lastRep = Number(rec.lastRepMax ?? rec.lastReps?.[0] ?? m.baselineReps) || m.baselineReps;
     let upgradedE1rm = resolveMachineE1rm(m, rec);
     if (m.loadType === 'plate_per_side' && rec.tareKg !== (m.tareKg || 0)) {
       upgradedE1rm = estimate1RM(totalMechanicalKg(m, lastWork), lastRep, 2);
     }
     const hasRealHistory = Array.isArray(rec.history) && rec.history.length >= 2;
+    const rawLastWVal = rec.lastWeight ?? lastWork;
+    const hasExplicitZeroLast =
+      allowZero && rawLastWVal !== null && rawLastWVal !== undefined && Number(rawLastWVal) === 0;
+    const resolvedLastW = hasExplicitZeroLast ? 0 : Number(rawLastWVal) || lastWork;
     out[id] = {
       ...rec,
       e1rm: upgradedE1rm,
       tareKg: m.tareKg || 0,
-      lastWeight: snapMachineLoadKg(m, Number(rec.lastWeight ?? lastWork) || lastWork),
+      lastWeight: snapMachineLoadKg(m, resolvedLastW, { allowZero }),
       lastWorkingKg: lastWork,
       lastRepMax: lastRep,
       progressionState: rec.progressionState || 'hold',
@@ -114,7 +130,7 @@ function upgradeActiveSessionLoads(session) {
     if (st?.type !== 'lift' || !Array.isArray(st.sets)) continue;
     const m = getMachineById(st.stationId);
     if (!m || m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
-    const allowZero = m.loadType === 'plate_per_side' && (Number(m.tareKg) || 0) >= 15;
+    const allowZero = canUseZeroPlates(m);
     for (const s of st.sets) {
       if (Number(s.weightKg) > 0 || allowZero) {
         s.weightKg = snapMachineLoadKg(m, s.weightKg, {
@@ -139,7 +155,7 @@ export function buildPersonalizedInitialLifts(bodyweightKg = 68, experience = 'm
     if (m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
     const baseTotal = totalMechanicalKg(m, m.baselineWorkKg || 25);
     const targetTotal = baseTotal * mult;
-    const allowZero = m.loadType === 'plate_per_side' && (Number(m.tareKg) || 0) >= 15;
+    const allowZero = canUseZeroPlates(m);
     const rawDisplayed =
       m.loadType === 'plate_per_side'
         ? Math.max(0, (targetTotal - (Number(m.tareKg) || 0)) / 2)

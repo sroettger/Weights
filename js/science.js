@@ -375,16 +375,23 @@ export const MATRIX_STACK_PINS = {
   crossover_2to1: [2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25, 27, 30, 32, 34, 36, 39, 41, 43, 45, 48, 50, 52],
 };
 
+export function canUseZeroPlates(machine) {
+  return Boolean(
+    machine && machine.loadType === 'plate_per_side' && (Number(machine.tareKg) || 0) > 0
+  );
+}
+
 const LADDER_CACHE = new Map();
 
-export function getMachineLoadLadder(machine, { mainPinOnly = false, allowZero = false } = {}) {
+export function getMachineLoadLadder(machine, { mainPinOnly = false, allowZero } = {}) {
   if (!machine || machine.loadType === 'cardio' || machine.loadType === 'bodyweight') return [];
 
   if (machine.loadType === 'plate_per_side') {
-    const key = `plate:${allowZero ? 1 : 0}`;
+    const includeZero = allowZero ?? canUseZeroPlates(machine);
+    const key = `plate:${includeZero ? 1 : 0}`;
     if (!LADDER_CACHE.has(key)) {
       const list = [];
-      if (allowZero) list.push({ kg: 0, pin: 0, addons: 0, addonKg: 0 });
+      if (includeZero) list.push({ kg: 0, pin: 0, addons: 0, addonKg: 0 });
       for (let w = 2.5; w <= 180; w += 2.5) {
         list.push({ kg: w, pin: w, addons: 0, addonKg: 0 });
       }
@@ -439,7 +446,8 @@ export function findNearestLadderEntry(machine, rawKg, opts = {}) {
 export function snapMachineLoadKg(machine, rawKg, opts = {}) {
   const entry = findNearestLadderEntry(machine, rawKg, opts);
   if (entry) return entry.kg;
-  return roundToStep(rawKg, machine?.stepKg || 2.5, Boolean(opts.allowZero));
+  const includeZero = opts.allowZero ?? canUseZeroPlates(machine);
+  return roundToStep(rawKg, machine?.stepKg || 2.5, Boolean(includeZero));
 }
 
 export function stepMachineLoadKg(machine, currentKg, direction = 1, opts = {}) {
@@ -447,7 +455,8 @@ export function stepMachineLoadKg(machine, currentKg, direction = 1, opts = {}) 
   const dir = direction >= 0 ? 1 : -1;
   if (!ladder.length) {
     const step = machine?.stepKg || 2.5;
-    return Math.max(opts.allowZero ? 0 : step, Math.round(((Number(currentKg) || 0) + dir * step) * 100) / 100);
+    const includeZero = opts.allowZero ?? canUseZeroPlates(machine);
+    return Math.max(includeZero ? 0 : step, Math.round(((Number(currentKg) || 0) + dir * step) * 100) / 100);
   }
   const cur = Number(currentKg) || 0;
   if (dir > 0) {
@@ -496,6 +505,7 @@ export function nudgeWeightKg(machine, currentKg, direction = 1, unit = 'kg') {
   const dir = direction >= 0 ? 1 : -1;
   if (unit === 'lb') {
     const stepLb = machine?.loadType === 'plate_per_side' ? 2.5 : 5;
+    const minLb = canUseZeroPlates(machine) ? 0 : stepLb;
     const curLb = Math.round((Number(currentKg) || 0) * 2.20462 * 2) / 2;
     let nextLb;
     if (Math.abs(curLb % stepLb) > 0.05) {
@@ -503,7 +513,7 @@ export function nudgeWeightKg(machine, currentKg, direction = 1, unit = 'kg') {
     } else {
       nextLb = curLb + dir * stepLb;
     }
-    nextLb = Math.max(stepLb, nextLb);
+    nextLb = Math.max(minLb, nextLb);
     return Math.round((nextLb / 2.20462) * 1000) / 1000;
   }
   return stepMachineLoadKg(machine, currentKg, dir);
@@ -671,7 +681,11 @@ export function resolveMachineE1rm(machine, liftRec) {
   const seedE1rm = estimate1RM(seedTotalKg, machine.baselineReps, 2);
   if (!liftRec || !(liftRec.e1rm > 0)) return seedE1rm;
 
-  if (machine.loadType === 'plate_per_side' && liftRec.e1rm <= (Number(machine.tareKg) || 0) + 2) {
+  if (
+    machine.loadType === 'plate_per_side' &&
+    !(liftRec.tareKg > 0) &&
+    liftRec.e1rm <= (Number(machine.tareKg) || 0) + 2
+  ) {
     const migratedTotal = totalMechanicalKg(machine, liftRec.lastWeight ?? machine.baselineWorkKg);
     const migratedReps = liftRec.lastReps?.[0] || machine.baselineReps || 8;
     return estimate1RM(migratedTotal, migratedReps, 2);
@@ -833,7 +847,13 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
     weightKg = snapMachineLoadKg(machine, rawDisplayedKg);
 
     // Step-aware Double Progression along physical Matrix ladder (zero dead zones or yo-yo drops)
-    const lastWorkKg = Number(liftRec?.lastWorkingKg ?? liftRec?.lastWeight) || 0;
+    const rawStoredWork = liftRec?.lastWorkingKg ?? liftRec?.lastWeight;
+    const hasLastWork =
+      rawStoredWork !== null &&
+      rawStoredWork !== undefined &&
+      Number.isFinite(Number(rawStoredWork)) &&
+      (Number(rawStoredWork) > 0 || canUseZeroPlates(machine));
+    const lastWorkKg = hasLastWork ? Number(rawStoredWork) : 0;
     const lastRepMax = Number(liftRec?.lastRepMax) || repMax;
     const progState = liftRec?.progressionState || null;
 
@@ -842,7 +862,7 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
       const maxDeloadKg = stepMachineLoadKg(machine, snappedLast, -1);
       if (weightKg > maxDeloadKg) weightKg = maxDeloadKg;
-    } else if (!isDiscounted && lastWorkKg > 0 && repMax <= lastRepMax + 2) {
+    } else if (!isDiscounted && hasLastWork && repMax <= lastRepMax + 2) {
       const snappedLast = snapMachineLoadKg(machine, lastWorkKg);
       if (progState === 'step_up' && repMax <= lastRepMax) {
         const minStepped = stepMachineLoadKg(machine, snappedLast, +1);
@@ -857,7 +877,7 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       !meso.deload &&
       readiness?.tier === 'fatigued' &&
       rustMult >= 1.0 &&
-      lastWorkKg > 0 &&
+      hasLastWork &&
       repMax <= lastRepMax + 2
     ) {
       // On Slightly Tired days (0.95x), drop by at most 1 physical pin/plate step below last working load
@@ -1044,7 +1064,11 @@ export function formatLoad(machine, weightKg, unit = 'kg') {
   if ((Number(weightKg) || 0) <= 0 && machine.loadType === 'plate_per_side') {
     const tare = Number(machine.tareKg) || 15;
     const tareDisp = unit === 'lb' ? `${Math.round(tare * 2.20462)} lb` : `${tare} kg`;
-    return { primary: unit === 'lb' ? '0 lb' : '0 kg/side', sub: `Empty bar/sled (${tareDisp})` };
+    const tareLabel = machine.id === 'm_smith_incline' ? 'Empty bar' : 'Empty sled';
+    return {
+      primary: unit === 'lb' ? '+0 lb' : '+0 kg',
+      sub: `${tareLabel} (${tareDisp} · no plates)`,
+    };
   }
   if (unit === 'lb') {
     const rawVal = (Number(weightKg) || 0) * 2.20462;

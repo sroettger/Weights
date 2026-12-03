@@ -26,6 +26,7 @@ import {
   roundToStep,
   snapMachineLoadKg,
   stepMachineLoadKg,
+  canUseZeroPlates,
   getStepLabel,
   nudgeWeightKg,
   resolveMachineE1rm,
@@ -474,7 +475,7 @@ function calcWarmupDisplayedKg(machine, workDisplayedKg, fraction) {
   if (!machine || machine.loadType === 'bodyweight' || workDisplayedKg <= 0) return 0;
   const totalWork = totalMechanicalKg(machine, workDisplayedKg);
   const rawDisp = displayedFromTotalKg(machine, totalWork * fraction);
-  const allowZero = machine.loadType === 'plate_per_side' && (Number(machine.tareKg) || 0) >= 15;
+  const allowZero = canUseZeroPlates(machine);
   const rounded = snapMachineLoadKg(machine, rawDisp, { mainPinOnly: true, allowZero });
   if (rounded >= workDisplayedKg) {
     return stepMachineLoadKg(machine, workDisplayedKg, -1, { mainPinOnly: true, allowZero });
@@ -1485,8 +1486,14 @@ function updateAthleteLiftFromStep(athlete, step, session = null) {
 
   let newE1rm = prevE1rm;
   let progressionState = prev.progressionState || 'hold';
-  const prevWorkKg = Number(prev.lastWorkingKg ?? prev.lastWeight) || 0;
-  let lastWorkingKg = prevWorkKg || topWorkKg;
+  const rawPrevWork = prev.lastWorkingKg ?? prev.lastWeight;
+  const hasPrevWork =
+    rawPrevWork !== null &&
+    rawPrevWork !== undefined &&
+    Number.isFinite(Number(rawPrevWork)) &&
+    (Number(rawPrevWork) > 0 || canUseZeroPlates(machine));
+  const prevWorkKg = hasPrevWork ? Number(rawPrevWork) : 0;
+  let lastWorkingKg = hasPrevWork ? prevWorkKg : topWorkKg;
   let lastRepMax = Number(prev.lastRepMax) || repMax;
   let beatPreviousLoad = false;
 
