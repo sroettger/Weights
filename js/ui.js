@@ -1328,7 +1328,7 @@ export function renderFloorModalBody(state, session, editPins = false, selectedE
         <div class="list-card" style="padding:8px 11px;gap:8px;">
           <div>
             <strong style="font-size:0.86rem;">${esc(effSel.name)}</strong>
-            <div class="spec-tile-sub">🇩🇪 ${esc(getGermanMachineName(effSel))} · (${effPos.x}m, ${effPos.y}m)</div>
+            <div class="spec-tile-sub">${effSel.gymLabel ? `${esc(effSel.gymLabel)} · ` : ''}(${effPos.x}m, ${effPos.y}m)</div>
           </div>
           <span class="chip mono">${esc(effSel.matrixCode || '')}</span>
         </div>`
@@ -1408,7 +1408,7 @@ export function renderPlanModalBody(state, session) {
             <button type="button" class="list-card ${isCur ? 'is-current' : ''}" style="width:100%;text-align:left;" data-action="jump-step" data-index="${idx}">
               <div>
                 <strong style="font-size:0.86rem;">${idx + 1}. ${esc(m?.name || '')}</strong>
-                <div class="spec-tile-sub">🇩🇪 ${esc(getGermanMachineName(m))} · ${esc(spec)}</div>
+                <div class="spec-tile-sub">${esc(spec)}</div>
               </div>
               <span class="chip ${st.done ? 'is-prime' : ''}">${st.done ? 'Done' : isCur ? 'Now' : 'Go'}</span>
             </button>
@@ -1827,24 +1827,10 @@ export function renderFormModalBody(state, session, formUi = {}) {
   const stationSelectHtml = `
     <select id="form-station-select" class="field-input" style="height:38px;font-size:0.83rem;">
       ${GYM_MACHINES.map(
-        (m) =>
-          `<option value="${m.id}" ${m.id === machine.id ? 'selected' : ''}>${esc(m.name)} — ${esc(
-            getGermanMachineName(m)
-          )}</option>`
+        (m) => `<option value="${m.id}" ${m.id === machine.id ? 'selected' : ''}>${esc(m.name)}</option>`
       ).join('')}
     </select>
   `;
-  const germanBadgeHtml = germanName
-    ? `
-      <div class="list-card" style="padding:8px 11px;gap:8px;">
-        <div>
-          <span class="spec-tile-sub">🇩🇪 Auf Deutsch (Gerätename im Gym)</span>
-          <strong style="display:block;font-size:0.9rem;">${esc(germanName)}</strong>
-        </div>
-        <span class="chip mono">${esc(machine.matrixCode || '')}</span>
-      </div>
-    `
-    : '';
 
   if (tab === 'map') {
     const routeIds = session ? session.steps.map((s) => s.stationId) : [];
@@ -1856,7 +1842,6 @@ export function renderFormModalBody(state, session, formUi = {}) {
       <div class="sheet-section" style="gap:12px;">
         ${tabsHtml}
         ${stationSelectHtml}
-        ${germanBadgeHtml}
 
         <div class="floor-card">
           ${renderFloorPlanSvg({
@@ -1872,7 +1857,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
 
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:4px;">
           <strong style="font-size:0.88rem;">${esc(machine.name)} · ${esc(zone?.label || 'Gym Floor')}</strong>
-          <div class="spec-tile-sub">🇩🇪 ${esc(germanName)} · ${esc(machine.matrixCode || '')} · (${pos.x}m, ${pos.y}m)</div>
+          <div class="spec-tile-sub">${germanName ? `${esc(germanName)} · ` : ''}${esc(machine.matrixCode || '')} · (${pos.x}m, ${pos.y}m)</div>
           <div class="spec-tile-sub">${esc(machine.setup || '')}</div>
         </div>
 
@@ -1889,7 +1874,6 @@ export function renderFormModalBody(state, session, formUi = {}) {
       <div class="sheet-section" style="gap:12px;">
         ${tabsHtml}
         ${stationSelectHtml}
-        ${germanBadgeHtml}
 
         <div class="form-diagram-box">
           ${renderFormDiagramSvg(machine)}
@@ -1900,7 +1884,10 @@ export function renderFormModalBody(state, session, formUi = {}) {
         </div>
 
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:6px;">
-          <span class="sheet-label">Step-by-Step Setup</span>
+          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;">
+            <span class="sheet-label">Step-by-Step Setup</span>
+            ${germanName ? `<span class="spec-tile-sub">${esc(germanName)}</span>` : ''}
+          </div>
           <ol class="setup-steps">
             ${guide.steps.map((s) => `<li>${esc(s)}</li>`).join('')}
           </ol>
@@ -2655,7 +2642,6 @@ export function renderExtendModalBody(state, session) {
           .map((opt) => {
             const m = getMachineById(opt.stationId);
             if (!m) return '';
-            const deName = getGermanMachineName(m);
             const badgeCls = opt.badge === 'Coach Pick' ? 'chip is-prime' : 'chip';
             return `
               <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;" data-action="extend-session" data-kind="lift" data-machine-id="${esc(m.id)}">
@@ -2664,7 +2650,7 @@ export function renderExtendModalBody(state, session) {
                     <strong style="font-size:0.88rem;">${esc(m.name)}</strong>
                     ${opt.badge ? `<span class="${badgeCls}">${esc(opt.badge)}</span>` : ''}
                   </div>
-                  <div class="spec-tile-sub">${deName ? `🇩🇪 ${esc(deName)} · ` : ''}${esc(opt.reason)}</div>
+                  <div class="spec-tile-sub">${esc(opt.reason)}</div>
                   <div class="mono" style="font-size:0.78rem;font-weight:700;color:var(--text);margin-top:2px;">
                     ${esc(opt.prescription)} · ~${opt.estMin}m
                   </div>
@@ -2682,7 +2668,6 @@ export function renderExtendModalBody(state, session) {
           .map((opt) => {
             const m = getMachineById(opt.stationId);
             if (!m) return '';
-            const deName = getGermanMachineName(m);
             return `
               <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;" data-action="extend-session" data-kind="cardio" data-machine-id="${esc(m.id)}" data-minutes="${opt.minutes}" data-protocol="${esc(opt.protocol)}">
                 <div style="min-width:0;">
@@ -2690,7 +2675,7 @@ export function renderExtendModalBody(state, session) {
                     <strong style="font-size:0.88rem;">${esc(opt.title)}</strong>
                     <span class="chip">${esc(opt.badge)}</span>
                   </div>
-                  <div class="spec-tile-sub">${esc(m.name)}${deName ? ` (🇩🇪 ${esc(deName)})` : ''} · ${esc(opt.reason)}</div>
+                  <div class="spec-tile-sub">${esc(m.name)} · ${esc(opt.reason)}</div>
                   <div class="mono" style="font-size:0.78rem;font-weight:700;color:var(--text);margin-top:2px;">
                     ${esc(opt.prescription)}
                   </div>
@@ -2712,12 +2697,11 @@ export function renderExtendModalBody(state, session) {
             .map((opt) => {
               const m = getMachineById(opt.stationId);
               if (!m) return '';
-              const deName = getGermanMachineName(m);
               return `
                 <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;padding:8px 10px;" data-action="extend-session" data-kind="lift" data-machine-id="${esc(m.id)}">
                   <div style="min-width:0;">
                     <strong style="font-size:0.83rem;">${esc(m.name)}${opt.alreadyDoneToday ? ' (Done)' : ''}</strong>
-                    <div class="spec-tile-sub">${deName ? `🇩🇪 ${esc(deName)} · ` : ''}${esc(opt.prescription)}</div>
+                    <div class="spec-tile-sub">${esc(opt.prescription)}</div>
                   </div>
                   <span class="settings-menu-chev">+</span>
                 </button>
@@ -2728,12 +2712,11 @@ export function renderExtendModalBody(state, session) {
             .map((opt) => {
               const m = getMachineById(opt.stationId);
               if (!m) return '';
-              const deName = getGermanMachineName(m);
               return `
                 <button type="button" class="list-card" style="width:100%;text-align:left;cursor:pointer;padding:8px 10px;" data-action="extend-session" data-kind="cardio" data-machine-id="${esc(m.id)}" data-minutes="${opt.minutes}" data-protocol="${esc(opt.protocol)}">
                   <div style="min-width:0;">
                     <strong style="font-size:0.83rem;">${esc(m.name)} · 10m Zone 2</strong>
-                    <div class="spec-tile-sub">${deName ? `🇩🇪 ${esc(deName)} · ` : ''}${esc(opt.prescription)}</div>
+                    <div class="spec-tile-sub">${esc(opt.prescription)}</div>
                   </div>
                   <span class="settings-menu-chev">+</span>
                 </button>
