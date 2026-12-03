@@ -41,7 +41,7 @@ export const WEARABLE_PRESETS = {
     stepsTitle: 'Fitbit Live Heart Rate Setup',
     steps: [
       '<strong>Google Health</strong> → top-left battery/device icon → <strong>Fitbit Air → Share heart rate</strong>',
-      'Turn on <strong>Always visible</strong> (or tap <strong>Get started</strong>; on Charge 6 swipe down → <strong>HR on equipment</strong>)',
+      'Turn on <strong>Always visible</strong> — if already on from an earlier workout, toggle <strong>Off → On</strong> once to refresh broadcast',
       'Tap <strong>Connect Fitbit</strong> &amp; approve the <strong>Share / Pair</strong> prompt if shown',
     ],
     zonesHint: 'Karvonen HR reserve zones (Z1–Z5)',
@@ -195,6 +195,9 @@ export class WearableManager {
     this.connectAttemptId = 0;
     this.userDisconnected = false;
     this.reconnectingInBg = false;
+    this.hasConnectedOnce = false;
+    this._receivedPacketOnStream = false;
+    this._silentStreamTimer = null;
     this._boundDisconnected = null;
     this._boundHrChanged = null;
     this._firstPacketResolver = null;
@@ -241,6 +244,7 @@ export class WearableManager {
       bleSupported: WearableManager.isBleSupported(),
       canReconnect:
         Boolean(this.device) &&
+        this.hasConnectedOnce &&
         this.live.status !== 'connected' &&
         this.live.status !== 'connecting' &&
         this.live.status !== 'simulating',
@@ -331,6 +335,45 @@ export class WearableManager {
     this._boundHrChanged = null;
   }
 
+  _forceDisconnectGatt(device) {
+    if (this._silentStreamTimer) {
+      clearTimeout(this._silentStreamTimer);
+      this._silentStreamTimer = null;
+    }
+    this._cleanupCharacteristicListener();
+    if (device?.gatt) {
+      try {
+        // Always call disconnect() even when device.gatt.connected is false:
+        // on Android Chromium, this cancels any pending native connectGatt() socket!
+        device.gatt.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  _armSilentStreamWatchdog(device, hrChar, attemptToken) {
+    if (this._silentStreamTimer) {
+      clearTimeout(this._silentStreamTimer);
+    }
+    this._silentStreamTimer = setTimeout(() => {
+      this._silentStreamTimer = null;
+      if (
+        this.userDisconnected ||
+        attemptToken !== this.connectAttemptId ||
+        this.device !== device ||
+        this.live.status !== 'connected' ||
+        this._receivedPacketOnStream ||
+        !device?.gatt?.connected
+      ) {
+        return;
+      }
+      // If CCCD write resolved before Fitbit finished activating its HR share stream,
+      // silently re-trigger startNotifications() once to kick 1 Hz packets into motion.
+      hrChar.startNotifications().catch(() => {});
+    }, 6000);
+  }
+
   _attachDisconnectHandler(device) {
     if (!device) return;
     if (this._boundDisconnected) {
@@ -358,7 +401,11 @@ export class WearableManager {
     try {
       await sleep(900);
       if (this.userDisconnected || token !== this.connectAttemptId || this.device !== device) return;
-      const ok = await this._establishHrStream(device, token, { maxTries: 2, silentStage: true });
+      const ok = await this._establishHrStream(device, token, {
+        maxTries: 2,
+        silentStage: true,
+        connectTimeoutMs: 6500,
+      });
       if (ok) return;
     } catch {
       // Fall through to disconnected state
@@ -367,6 +414,7 @@ export class WearableManager {
     }
 
     if (!this.userDisconnected && this.device === device) {
+      this._forceDisconnectGatt(device);
       const activePreset = WEARABLE_PRESETS[this.live.detectedType] || this.getPreset();
       this.live.status = 'disconnected';
       this.live.connectingStage = '';
@@ -380,7 +428,7 @@ export class WearableManager {
   async _establishHrStream(
     device,
     attemptToken,
-    { maxTries = 3, silentStage = false, connectTimeoutMs = 15000 } = {}
+    { maxTries = 3, silentStage = false, connectTimeoutMs = 7500 } = {}
   ) {
     let lastErr = null;
 
@@ -395,31 +443,39 @@ export class WearableManager {
         this.emit();
       }
 
+      const gattMs = tries === 1 ? connectTimeoutMs : Math.max(connectTimeoutMs, 8500);
+      const serviceMs = Math.min(gattMs, 6000);
+      const notifyMs = tries === 1 ? Math.min(connectTimeoutMs, 5500) : Math.min(gattMs, 7000);
+      let stageLabel = 'GATT connect';
+
       try {
         const server = device.gatt.connected
           ? device.gatt
-          : await withTimeout(device.gatt.connect(), connectTimeoutMs, 'Bluetooth GATT connect');
+          : await withTimeout(device.gatt.connect(), gattMs, 'Bluetooth GATT connect');
 
         if (this.userDisconnected || attemptToken !== this.connectAttemptId) return false;
 
+        stageLabel = '0x180D service';
         if (!silentStage) {
           this.live.connectingStage = 'Opening Heart Rate service (approve Share if prompted)…';
           this.emit();
         }
         const hrService = await withTimeout(
           server.getPrimaryService(HEART_RATE_SERVICE),
-          Math.min(connectTimeoutMs, 12000),
+          serviceMs,
           'Heart Rate service lookup'
         );
 
+        stageLabel = '0x2A37 characteristic';
         const hrChar = await withTimeout(
           hrService.getCharacteristic(HEART_RATE_MEASUREMENT),
-          6000,
+          5000,
           'Heart Rate characteristic lookup'
         );
 
         this._cleanupCharacteristicListener();
         this.characteristic = hrChar;
+        this._receivedPacketOnStream = false;
 
         const firstPacketPromise = new Promise((resolve) => {
           this._firstPacketResolver = resolve;
@@ -427,6 +483,7 @@ export class WearableManager {
 
         this._boundHrChanged = (event) => {
           if (this.userDisconnected) return;
+          this._receivedPacketOnStream = true;
           if (this._firstPacketResolver) {
             const resolve = this._firstPacketResolver;
             this._firstPacketResolver = null;
@@ -446,19 +503,20 @@ export class WearableManager {
 
         hrChar.addEventListener('characteristicvaluechanged', this._boundHrChanged);
 
+        stageLabel = 'HR notifications';
         if (!silentStage) {
           this.live.connectingStage = 'Starting live HR stream (tap Share on phone/watch if asked)…';
           this.emit();
         }
 
-        // Race startNotifications() against the first incoming 0x2A37 packet AND a 15s window
-        // so Android / Google Health's "Share heart rate" confirmation prompt is never cut off mid-tap!
-        const notifyWaitMs = Math.max(6000, connectTimeoutMs);
+        // Race startNotifications() against the first incoming 0x2A37 packet AND a crisp 5.5s/7s window.
+        // On Android + Fitbit Air, Google Health's initial "sharing heart rate" handshake often stalls
+        // Attempt 1's startNotifications(), and Attempt 2 locks onto 1 Hz BPM immediately!
         await Promise.race([
           hrChar.startNotifications(),
           firstPacketPromise,
-          sleep(notifyWaitMs).then(() => {
-            if (this.live.status === 'connected') return true;
+          sleep(notifyMs).then(() => {
+            if (this.live.status === 'connected' || this._receivedPacketOnStream) return true;
             const tErr = new Error('Waiting for HR stream timed out');
             tErr.name = 'TimeoutError';
             throw tErr;
@@ -472,6 +530,7 @@ export class WearableManager {
         this.live.connectingStage = '';
         this.live.errorMessage = '';
         this.emit();
+        this._armSilentStreamWatchdog(device, hrChar, attemptToken);
 
         // Non-blocking initial read ONLY if characteristic explicitly supports Read
         if (hrChar.properties?.read) {
@@ -489,14 +548,20 @@ export class WearableManager {
         return true;
       } catch (err) {
         this._firstPacketResolver = null;
+        if (err && typeof err === 'object' && !err.failedStage) {
+          err.failedStage = stageLabel;
+        }
         lastErr = err;
         // If notifications already started delivering packets during the race, treat as connected!
-        if (this.live.status === 'connected') {
+        if (this.live.status === 'connected' || this._receivedPacketOnStream) {
+          this.live.status = 'connected';
           this.live.connectingStage = '';
           this.live.errorMessage = '';
           this.emit();
           return true;
         }
+        // Always cancel any pending native Android connectGatt() socket before retrying or bailing!
+        this._forceDisconnectGatt(device);
         if (this.userDisconnected || attemptToken !== this.connectAttemptId) return false;
 
         const isMissingHrService =
@@ -504,17 +569,11 @@ export class WearableManager {
           /no services matching|0x180d|0000180d/i.test(String(err?.message || ''));
         if (isMissingHrService) {
           err.isMissingHrService = true;
-          // At most 1 quick GATT reconnect retry in case Android cached an old GATT table before Share HR was toggled on
           if (tries >= 2) break;
         }
 
         if (tries < maxTries) {
-          try {
-            if (device.gatt?.connected) device.gatt.disconnect();
-          } catch {
-            // Ignore
-          }
-          await sleep(850 * tries);
+          await sleep(tries === 1 ? 750 : 1100);
         }
       }
     }
@@ -564,35 +623,32 @@ export class WearableManager {
   }
 
   async tryAutoConnectGrantedDevice() {
+    // Only auto-reconnect if a watch was already verified & connected during this app session.
+    // Never probe navigator.bluetooth.getDevices() blindly: Fitbit Air rotates its BLE address
+    // between sessions, and an uncancelled connectGatt() to a stale MAC stalls Android's BLE stack!
     if (
       !WearableManager.isBleSupported() ||
+      !this.device ||
+      !this.hasConnectedOnce ||
       this.live.status === 'connected' ||
       this.live.status === 'connecting' ||
       this.live.status === 'simulating'
     ) {
       return false;
     }
+    const cand = this.device;
+    const attemptToken = ++this.connectAttemptId;
+    this.userDisconnected = false;
     try {
-      let cand = this.device || null;
-      if (!cand && typeof navigator.bluetooth.getDevices === 'function') {
-        const granted = await navigator.bluetooth.getDevices();
-        if (Array.isArray(granted) && granted.length) {
-          cand = granted[granted.length - 1];
-        }
-      }
-      if (!cand) return false;
-      const attemptToken = ++this.connectAttemptId;
-      this.userDisconnected = false;
-      this.device = cand;
-      this.live.deviceName = cand.name || this.getPreset().label;
-      this.live.detectedType = detectWearableType(this.live.deviceName);
-      this._attachDisconnectHandler(cand);
-      return await this._establishHrStream(cand, attemptToken, {
+      const ok = await this._establishHrStream(cand, attemptToken, {
         maxTries: 1,
         silentStage: true,
         connectTimeoutMs: 4000,
       });
+      if (!ok) this._forceDisconnectGatt(cand);
+      return ok;
     } catch {
+      this._forceDisconnectGatt(cand);
       return false;
     }
   }
@@ -612,62 +668,52 @@ export class WearableManager {
     const attemptToken = ++this.connectAttemptId;
     this.userDisconnected = false;
 
-    if (!reuseDevice && this.device?.gatt?.connected) {
-      try {
-        this.device.gatt.disconnect();
-      } catch {
-        // Ignore
-      }
+    const canReuseHandle = Boolean(reuseDevice && this.device && this.hasConnectedOnce);
+    if (!canReuseHandle && this.device) {
+      this._forceDisconnectGatt(this.device);
     }
 
     this.live.status = 'connecting';
-    this.live.connectingStage = reuseDevice && this.device ? 'Reconnecting…' : 'Select watch in Bluetooth prompt…';
+    this.live.connectingStage = canReuseHandle
+      ? 'Reconnecting…'
+      : 'Select watch in Bluetooth prompt…';
     this.live.errorMessage = '';
     this.emit();
 
     let pickerCancelled = false;
+    let rotatedAddressFallback = false;
     try {
-      let device = reuseDevice && this.device ? this.device : null;
+      let device = canReuseHandle ? this.device : null;
 
-      // Fast 1.8s reconnect probe if reusing a previous handle; if the tracker rotated its BLE MAC
-      // (Fitbit Air rotates MAC when Share HR restarts!) and user gesture is still live, fall through to picker!
       if (device) {
         try {
-          const fastOk = await this._establishHrStream(device, attemptToken, {
-            maxTries: 1,
-            connectTimeoutMs: 1800,
+          const reconnected = await this._establishHrStream(device, attemptToken, {
+            maxTries: 2,
+            connectTimeoutMs: 5500,
           });
-          if (fastOk) return true;
-        } catch (fastErr) {
-          if (fastErr?.isMissingHrService || !navigator.userActivation?.isActive) {
-            throw fastErr;
-          }
+          if (reconnected) return true;
+        } catch (reuseErr) {
+          // Fitbit Air rotates its BLE random address whenever Share HR restarts:
+          // clear the stale handle so the next tap scans fresh instead of looping on a dead MAC!
+          this._forceDisconnectGatt(device);
+          this.device = null;
+          this.hasConnectedOnce = false;
           device = null;
+          if (!navigator.userActivation?.isActive) {
+            rotatedAddressFallback = true;
+            throw reuseErr;
+          }
         }
       }
 
       if (!device) {
         try {
+          // Filter strictly by standard Bluetooth SIG Heart Rate Service (0x180D)!
+          // Bare namePrefix filters ('Google' / 'Fitbit') make Chrome Android inject the OS-paired
+          // Golden Gate companion connection even when 0x180D HR sharing is inactive or on a separate
+          // random BLE address — selecting that companion bond causes GATT to hang on "Pairing…".
           device = await navigator.bluetooth.requestDevice({
-            filters: [
-              { services: [HEART_RATE_SERVICE] },
-              { namePrefix: 'Google' },
-              { namePrefix: 'Fitbit' },
-              { namePrefix: 'Air' },
-              { namePrefix: 'Charge' },
-              { namePrefix: 'Edge' },
-              { namePrefix: 'Sense' },
-              { namePrefix: 'Versa' },
-              { namePrefix: 'Inspire' },
-              { namePrefix: 'Pixel' },
-              { namePrefix: 'Garmin' },
-              { namePrefix: 'Venu' },
-              { namePrefix: 'Forerunner' },
-              { namePrefix: 'Fenix' },
-              { namePrefix: 'Polar' },
-              { namePrefix: 'Wahoo' },
-              { namePrefix: 'WHOOP' },
-            ],
+            filters: [{ services: [HEART_RATE_SERVICE] }],
             optionalServices: [HEART_RATE_SERVICE, BATTERY_SERVICE, DEVICE_INFO_SERVICE],
           });
         } catch (pickErr) {
@@ -680,13 +726,24 @@ export class WearableManager {
 
       if (this.userDisconnected || attemptToken !== this.connectAttemptId) return false;
 
-      this.device = device;
-      this.live.deviceName = device.name || preset.label;
-      this.live.detectedType = detectWearableType(this.live.deviceName);
-      this._attachDisconnectHandler(device);
+      const candidateName = device.name || preset.label;
+      const candidateType = detectWearableType(candidateName);
+      this.live.deviceName = candidateName;
+      this.live.detectedType = candidateType;
 
-      const connected = await this._establishHrStream(device, attemptToken, { maxTries: 3 });
-      if (!connected) return false;
+      const connected = await this._establishHrStream(device, attemptToken, {
+        maxTries: 3,
+        connectTimeoutMs: 7500,
+      });
+      if (!connected) {
+        this._forceDisconnectGatt(device);
+        return false;
+      }
+
+      // Only commit device handle & reconnect eligibility AFTER verified 0x180D connection!
+      this.device = device;
+      this.hasConnectedOnce = true;
+      this._attachDisconnectHandler(device);
 
       // Fitbit Air only exposes 0x180D to third-party BLE clients; probing 0x180F/0x180A
       // over its Google Health multiplexed link can stall Android's GATT queue.
@@ -710,13 +767,18 @@ export class WearableManager {
         this.live.connectingStage = '';
         const isFitbit =
           this.live.detectedType === 'fitbit_air' || this.getProfile()?.deviceType === 'fitbit_air';
-        if (err?.isMissingHrService) {
+        const stageSuffix = err?.failedStage ? ` (${err.failedStage})` : '';
+        if (rotatedAddressFallback) {
           this.live.errorMessage = isFitbit
-            ? 'Fitbit paired, but "Share heart rate" is off — open Google Health → top-left device icon → Share heart rate → turn on Always visible.'
+            ? 'Fitbit refreshed its Bluetooth address — tap Connect Fitbit to scan & pair.'
+            : 'Watch refreshed its Bluetooth connection — tap Connect to scan again.';
+        } else if (err?.isMissingHrService) {
+          this.live.errorMessage = isFitbit
+            ? 'Fitbit paired, but "Share heart rate" is off — open Google Health → top-left device icon → Share heart rate → toggle Always visible Off → On.'
             : 'Watch paired, but Heart Rate broadcast is off — enable Broadcast Heart Rate on your watch first.';
         } else {
           this.live.errorMessage = isFitbit
-            ? 'BLE handshake timed out — check Google Health for a "Share heart rate" prompt (or toggle Share heart rate Off → On), then tap Retry.'
+            ? `BLE handshake timed out${stageSuffix} — in Google Health → Fitbit Air → Share heart rate, toggle "Always visible" Off → On to refresh broadcast, then tap Connect Fitbit.`
             : err?.message || `Could not connect to ${preset.label} over Bluetooth.`;
         }
       }
@@ -730,14 +792,7 @@ export class WearableManager {
     this.connectAttemptId += 1;
     this._firstPacketResolver = null;
     this.stopSimulation();
-    this._cleanupCharacteristicListener();
-    if (this.device?.gatt?.connected) {
-      try {
-        this.device.gatt.disconnect();
-      } catch {
-        // Ignore
-      }
-    }
+    this._forceDisconnectGatt(this.device);
     this.live.status = 'disconnected';
     this.live.connectingStage = '';
     this.live.bpm = null;
