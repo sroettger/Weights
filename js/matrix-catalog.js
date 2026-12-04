@@ -62,6 +62,7 @@ export const MATRIX_CATALOG = [
   { code: 'G7-S75', series: 'Ultra Selectorized (Console)', name: 'Hip Abductor', de: 'Abduktoren (Konsole)', widthM: 1.73, depthM: 1.82, loadType: 'stack', stackKg: 90 },
   { code: 'G7-S77', series: 'Ultra Selectorized (Console)', name: 'Seated Calf Extension', de: 'Wadenpresse (Konsole)', widthM: 1.07, depthM: 1.56, loadType: 'stack', stackKg: 135 },
   { code: 'G7-S78', series: 'Ultra Selectorized (Console)', name: 'Standing Glute Kickback', de: 'Gesässmaschine / Glute (Konsole)', widthM: 0.90, depthM: 1.32, loadType: 'stack', stackKg: 63 },
+  { code: 'G7-S79', series: 'Ultra Selectorized (Console)', name: 'Ultra Hip Thrust', de: 'Beckenheben / Hip Thrust (Konsole)', widthM: 1.50, depthM: 1.75, loadType: 'stack', stackKg: 189 },
 
   // === CARDIO & TURF ===
   { code: 'T-ONYX', series: 'Cardio & Turf', name: 'Treadmill', de: 'Laufband · Matrix', widthM: 0.91, depthM: 2.15, loadType: 'cardio' },

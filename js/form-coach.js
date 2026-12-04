@@ -480,11 +480,11 @@ export const MACHINE_GUIDES = {
   },
 
   m_hip_thrust: {
-    pivot: 'Shoulder blades on pad · Shins vertical (90°) at top lockout',
+    pivot: 'Shoulder blades on contoured pad · 12-pos floating hip pad across hip crease · Shins vertical at top',
     steps: [
-      'Buckle hip belt/pad across crease of hips (not stomach)',
-      'Set feet hip-width so knees hit 90° at full hip extension',
-      'Keep chin tucked & ribs down; lock hips horizontally and pause 1s',
+      'Pin the weight stack (+ optional 2.3/4.5/6.8 kg top dial), rest shoulder blades on the back pad, and swing the floating hip pad snugly across your hips',
+      'Plant feet hip-width on the oversized angled platform so knees hit ~90° at full bridge lockout',
+      'Keep chin tucked & ribs down; drive through heels until hips lock horizontally and squeeze glutes 1s',
     ],
     feel: 'Glutes (& hamstrings)',
     avoid: 'Feeling it in quads, hamstrings only, or lower back',
@@ -493,12 +493,12 @@ export const MACHINE_GUIDES = {
         id: 'quads_or_hams_ht',
         chip: 'Feeling quads or hamstrings instead',
         keywords: ['quad', 'quads', 'thigh', 'hamstring', 'hamstrings'],
-        cause: 'Foot distance shifts leverage: too close = quads; too far = hamstrings.',
+        cause: 'Foot placement on the angled platform shifts leverage: too low/close = quads; too high/far = hamstrings.',
         fixes: [
-          'If quads burn: walk feet 5 cm FURTHER forward',
-          'If hamstrings cramp: bring feet 5 cm CLOSER to hips',
+          'If quads burn: move feet 5 cm HIGHER / further forward on the angled footplate',
+          'If hamstrings cramp: move feet 5 cm LOWER / closer to hips on the footplate',
         ],
-        pinCue: 'Adjust foot distance until shins are vertical at top',
+        pinCue: 'Adjust foot height on plate until shins are vertical at top',
         suggestDropLoad: false,
       },
       {
@@ -507,8 +507,8 @@ export const MACHINE_GUIDES = {
         keywords: ['back', 'lumbar', 'spine', 'arch'],
         cause: 'Hyperextending lumbar spine at top instead of posterior pelvic tilt.',
         fixes: [
-          'Keep chin tucked & eyes forward (look at wall in front, not ceiling!)',
-          'Squeeze glutes to tilt belt buckle toward chin at top',
+          'Keep chin tucked & eyes forward toward the Butterfly machine across the aisle (not the ceiling!)',
+          'Squeeze glutes to tilt pelvis slightly upward into the hip pad at top',
         ],
         pinCue: 'Eyes forward · Chin tucked · Ribs down at lockout',
         suggestDropLoad: true,
@@ -914,12 +914,15 @@ export function renderFormDiagramSvg(machine) {
 
     case 'm_hip_thrust':
       art = `
-        <rect x="28" y="56" width="28" height="32" rx="5" fill="none" stroke="var(--border-strong)" stroke-width="4"/>
-        <line x1="20" y1="88" x2="156" y2="88" stroke="var(--border-strong)" stroke-width="3"/>
-        <path d="M48 56 L92 56 L124 56 L124 88" fill="none" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="38" cy="48" r="7.5" fill="var(--text)"/>
-        <rect x="85" y="48" width="14" height="10" rx="3" fill="var(--accent)"/>
-        <path d="M92 42 L92 22 M86 28 L92 21 L98 28" fill="none" stroke="var(--success)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="24" y="56" width="28" height="32" rx="5" fill="none" stroke="var(--border-strong)" stroke-width="4"/>
+        <rect x="142" y="22" width="14" height="66" rx="3" fill="none" stroke="var(--border-strong)" stroke-width="3.5"/>
+        <line x1="18" y1="88" x2="160" y2="88" stroke="var(--border-strong)" stroke-width="3"/>
+        <line x1="118" y1="88" x2="136" y2="68" stroke="var(--warning)" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M44 56 L90 56 L120 56 L126 78" fill="none" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="35" cy="48" r="7.5" fill="var(--text)"/>
+        <circle cx="88" cy="48" r="6" fill="var(--accent)"/>
+        <line x1="88" y1="54" x2="96" y2="86" stroke="var(--text-muted)" stroke-width="2.6"/>
+        <path d="M88 38 L88 20 M82 26 L88 19 L94 26" fill="none" stroke="var(--success)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
       `;
       break;
 

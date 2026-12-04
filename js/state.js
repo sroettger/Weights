@@ -12,7 +12,7 @@ import {
 } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
-export const APP_VERSION = 'v48';
+export const APP_VERSION = 'v49';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -89,12 +89,18 @@ export function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
       continue;
     }
     const allowZero = canUseZeroPlates(m);
+    const legacyTare =
+      m.loadType === 'stack' && (Number(rec.tareKg) || 0) > 0 ? Number(rec.tareKg) : 0;
     const rawWorkVal = rec.lastWorkingKg ?? rec.lastWeight;
     const hasExplicitZeroWork =
       allowZero && rawWorkVal !== null && rawWorkVal !== undefined && Number(rawWorkVal) === 0;
-    const rawLastWork = hasExplicitZeroWork
+    const baseWorkNum = hasExplicitZeroWork
       ? 0
       : Number(rawWorkVal ?? m.baselineWorkKg) || m.baselineWorkKg;
+    const rawLastWork =
+      legacyTare > 0 && rawWorkVal !== null && rawWorkVal !== undefined
+        ? legacyTare + 2 * Math.max(0, Number(rawWorkVal) || 0)
+        : baseWorkNum;
     const lastWork = snapMachineLoadKg(m, rawLastWork, { allowZero });
     const lastRep = Number(rec.lastRepMax ?? rec.lastReps?.[0] ?? m.baselineReps) || m.baselineReps;
     let upgradedE1rm = resolveMachineE1rm(m, rec);
@@ -105,7 +111,11 @@ export function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
     const rawLastWVal = rec.lastWeight ?? lastWork;
     const hasExplicitZeroLast =
       allowZero && rawLastWVal !== null && rawLastWVal !== undefined && Number(rawLastWVal) === 0;
-    const resolvedLastW = hasExplicitZeroLast ? 0 : Number(rawLastWVal) || lastWork;
+    const resolvedLastW = hasExplicitZeroLast
+      ? 0
+      : legacyTare > 0 && rec.lastWeight !== null && rec.lastWeight !== undefined
+      ? legacyTare + 2 * Math.max(0, Number(rec.lastWeight) || 0)
+      : Number(rawLastWVal) || lastWork;
     out[id] = {
       ...rec,
       e1rm: upgradedE1rm,
@@ -131,7 +141,17 @@ function upgradeActiveSessionLoads(session) {
     const m = getMachineById(st.stationId);
     if (!m || m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
     const allowZero = canUseZeroPlates(m);
+    const wasLegacyPlateHipThrust =
+      m.id === 'm_hip_thrust' && String(st.setup || '').includes('22.7 kg');
+    if (wasLegacyPlateHipThrust) {
+      st.setup = m.setup;
+      st.cue = m.cue;
+      st.zoneCode = '2A';
+    }
     for (const s of st.sets) {
+      if (wasLegacyPlateHipThrust && Number.isFinite(Number(s.weightKg))) {
+        s.weightKg = 22.7 + 2 * Math.max(0, Number(s.weightKg) || 0);
+      }
       if (Number(s.weightKg) > 0 || allowZero) {
         s.weightKg = snapMachineLoadKg(m, s.weightKg, {
           mainPinOnly: s.kind === 'warmup',

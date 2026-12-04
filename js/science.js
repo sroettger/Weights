@@ -370,7 +370,7 @@ export const MATRIX_STACK_PINS = {
     108, 113, 118, 122, 127, 132, 136,
   ],
   ultra_leg_press: [
-    9, 18, 27, 36, 45, 54, 64, 73, 82, 91, 100, 109, 118, 127, 136, 145, 154, 163, 172, 180,
+    9, 18, 27, 36, 45, 54, 64, 73, 82, 91, 100, 109, 118, 127, 136, 145, 154, 163, 172, 180, 189,
   ],
   crossover_2to1: [2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25, 27, 30, 32, 34, 36, 39, 41, 43, 45, 48, 50, 52],
 };
@@ -853,7 +853,15 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
       rawStoredWork !== undefined &&
       Number.isFinite(Number(rawStoredWork)) &&
       (Number(rawStoredWork) > 0 || canUseZeroPlates(machine));
-    const lastWorkKg = hasLastWork ? Number(rawStoredWork) : 0;
+    const legacyTare =
+      machine.loadType === 'stack' && (Number(liftRec?.tareKg) || 0) > 0
+        ? Number(liftRec.tareKg)
+        : 0;
+    const lastWorkKg = hasLastWork
+      ? legacyTare > 0
+        ? legacyTare + 2 * Math.max(0, Number(rawStoredWork))
+        : Number(rawStoredWork)
+      : 0;
     const lastRepMax = Number(liftRec?.lastRepMax) || repMax;
     const progState = liftRec?.progressionState || null;
 

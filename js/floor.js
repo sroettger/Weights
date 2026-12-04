@@ -418,7 +418,7 @@ export const GYM_MACHINES = [
     pos: { x: 20.2, y: 13.0 },
     widthM: 1.65,
     depthM: 1.44,
-    facingDeg: 180,
+    facingDeg: 90,
     loadType: 'stack',
     stackMode: 'ultra_standard',
     movement: 'pec_fly',
@@ -426,7 +426,7 @@ export const GYM_MACHINES = [
     stepKg: 2.3,
     baselineWorkKg: 29.3,
     baselineReps: 12,
-    setup: 'East corner of concrete wall (#6) · Overhead cam arms in front · Seat so hands sit slightly below shoulders',
+    setup: 'East end of concrete wall (#6, facing East) · Overhead cam arms · Seat so hands sit slightly below shoulders',
     cue: 'Soft bend in elbows · Sweep arms together in a wide hug',
     muscles: { chest: 1.0, shoulders: 0.3 },
     jointStress: { fingers: 0.05, shoulder: 0.5, lower_back: 0, knee: 0 },
@@ -485,34 +485,34 @@ export const GYM_MACHINES = [
     muscles: { shoulders: 1.0, triceps: 0.65, chest: 0.35 },
     jointStress: { fingers: 0.1, shoulder: 0.55, lower_back: 0.1, knee: 0 },
   },
-
-  // === SECTION 3: EAST CARDIO & FUNCTIONAL WING (PARTIAL PREVIEW — AWAITING SECTION 3 PHOTOS) ===
   {
     id: 'm_hip_thrust',
-    matrixCode: 'MG-PL78',
+    matrixCode: 'G7-S79',
     name: 'Hip Thrust Machine',
-    gymLabel: 'Glute Trainer · Matrix MG-PL78',
+    gymLabel: 'Hip Thrust · Matrix G7-S79',
     shortName: 'Hip Thrust',
-    muscleTag: 'Glutes & Hip Tension',
+    muscleTag: 'Glutes & Hip Tension (Console)',
     tier: 't2_lean_legs',
-    zone: 'cardio',
-    sectionMapped: false,
-    pos: { x: 23.4, y: 5.2 },
-    widthM: 1.33,
-    depthM: 1.68,
-    facingDeg: 0,
-    loadType: 'plate_per_side',
-    tareKg: 22.7,
+    zone: 'lower',
+    sectionMapped: true,
+    pos: { x: 22.3, y: 13.0 },
+    widthM: 1.5,
+    depthM: 1.75,
+    facingDeg: 180,
+    loadType: 'stack',
+    stackMode: 'ultra_leg_press',
     movement: 'hinge',
     compound: true,
-    stepKg: 2.5,
-    baselineWorkKg: 15,
-    baselineReps: 8,
-    setup: 'Upper back on pad (22.7 kg starting resistance) · Buckle belt across hips · Feet flat',
-    cue: 'Keep chin tucked · Drive hips up flat and squeeze glutes 1s',
+    stepKg: 2.3,
+    baselineWorkKg: 54,
+    baselineReps: 10,
+    setup: 'Directly across from Butterfly · Upper back on pad · Set 12-pos floating hip pad snug · Feet on angled plate',
+    cue: 'Keep chin tucked & ribs down · Drive hips up flat and squeeze glutes 1s',
     muscles: { glutes: 1.0, hamstrings: 0.5, lower_back: 0.25 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.2, knee: 0.15 },
   },
+
+  // === SECTION 3: EAST CARDIO & FUNCTIONAL WING (PARTIAL PREVIEW — AWAITING SECTION 3 PHOTOS) ===
   {
     id: 'm_abs_mat',
     matrixCode: 'TURF-MAT',
@@ -656,7 +656,7 @@ export const GERMAN_MACHINE_NAMES = {
   m_butterfly: 'Butterfly / Reverse Butterfly',
   m_ab_crunch: 'Bauchpresse (Abdominal Crunch)',
   m_shoulder_press: 'Schulterpresse',
-  m_hip_thrust: 'Beckenheben / Hip Thrust (Glute Trainer)',
+  m_hip_thrust: 'Beckenheben / Hip Thrust',
   m_abs_mat: 'Mattenbereich · Beinheben im Liegen',
   c_treadmill: 'Laufband',
   c_climbmill: 'Treppensteiger (ClimbMill)',
@@ -712,7 +712,7 @@ function inferStackModeFromCode(code, fallbackMode) {
   if (!code) return fallbackMode;
   if (code === 'MG-924' || code === 'G7-S24') return 'crossover_2to1';
   if (code === 'MG-5STACK') return 'magnum_heavy';
-  if (code === 'G7-S70') return 'ultra_leg_press';
+  if (code === 'G7-S70' || code === 'G7-S79') return 'ultra_leg_press';
   if (code.startsWith('G7-S')) return 'ultra_standard';
   return fallbackMode;
 }
