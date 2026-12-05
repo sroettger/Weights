@@ -13,7 +13,7 @@ import {
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 import { createDefaultFingerTraining, normalizeFingerTraining } from './hangboard.js';
 
-export const APP_VERSION = 'v56';
+export const APP_VERSION = 'v57';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';

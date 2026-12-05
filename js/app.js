@@ -1724,17 +1724,6 @@ document.addEventListener('click', (event) => {
       pauseHangboardSession();
       const res = finalizeHangboardWorkout(state, hangboardSession);
       hangboardSession = null;
-      if (
-        res &&
-        res.logEntry?.protocol !== 'submax_daily' &&
-        state.activeSession &&
-        state.activeSession.phase === 'briefing' &&
-        !state.activeSession.startedAt
-      ) {
-        state.activeSession = createDynamicSession(state, {
-          liveWearable: wearable.getSnapshot(),
-        });
-      }
       closeModal();
       saveState(state);
       renderAll({ immediateSync: true });
