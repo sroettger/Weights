@@ -507,7 +507,7 @@ export const MACHINE_GUIDES = {
         keywords: ['back', 'lumbar', 'spine', 'arch'],
         cause: 'Hyperextending lumbar spine at top instead of posterior pelvic tilt.',
         fixes: [
-          'Keep chin tucked & eyes forward toward the Butterfly machine across the aisle (not the ceiling!)',
+          'Keep chin tucked & eyes forward down the aisle (not up at the ceiling!)',
           'Squeeze glutes to tilt pelvis slightly upward into the hip pad at top',
         ],
         pinCue: 'Eyes forward · Chin tucked · Ribs down at lockout',

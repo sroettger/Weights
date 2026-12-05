@@ -1861,7 +1861,7 @@ export function renderFormModalBody(state, session, formUi = {}) {
         </div>
 
         <div class="list-card" style="flex-direction:column;align-items:flex-start;gap:4px;">
-          <strong style="font-size:0.88rem;">${esc(machine.name)} · ${esc(zone?.label || 'Gym Floor')}</strong>
+          <strong style="font-size:0.88rem;">${esc(machine.name)} · ${esc(zone?.name || zone?.label || 'Gym Floor')}</strong>
           <div class="spec-tile-sub">${germanName ? `${esc(germanName)} · ` : ''}${esc(machine.matrixCode || '')} · (${pos.x}m, ${pos.y}m)</div>
           <div class="spec-tile-sub">${esc(machine.setup || '')}</div>
         </div>

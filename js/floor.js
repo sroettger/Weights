@@ -12,7 +12,7 @@
  *        -> G7-S52 Back Ext (16.1m) -> G7-S13 Chest Press (17.9m) -> G7-S22 Pec Fly / Rear Delt (19.8m, at East concrete corner!).
  *      * South Courtyard Window Wall (`y = 17.2m`) — 6 Matrix Ultra Console stations (W -> E):
  *        Back-to-back G7-S74 Hip Adductor (8.9m, facing E) + G7-S75 Hip Abductor (10.7m, facing W)
- *        -> G7-S78 Standing Glute (13.0m) -> G7-S51 Ab Crunch (15.1m) -> G7-S55 Rotary Torso (16.9m)
+ *        -> G7-S79 Ultra Hip Thrust (13.0m) -> G7-S51 Ab Crunch (15.3m) -> G7-S55 Rotary Torso (16.9m)
  *        -> Open "MANEGG MOTION" window bay -> G7-S23 Shoulder Press (19.9m) -> SE Glass Courtyard Door (`x = 20.9..21.8m`).
  *    - East Wing (Section 3, `x = 20.6..27.4m, y = 0.8..17.2m` — visible beyond `x = 20.6m` concrete corner):
  *      3 × E-ONYX Ellipticals + Rower along SE window, Treadmills + AirBike along East window, ClimbMills + Functional Trainer North.
@@ -39,7 +39,7 @@ export const FLOOR_ZONES = [
   { id: 'pull', code: '1C', name: '4-Stack Cable & Crossover', x: 4.2, y: 8.8, w: 4.8, h: 6.0 },
   { id: 'lower', code: '2A', name: 'Middle Section · Concrete Wall (Ultra Legs)', x: 9.5, y: 12.1, w: 6.0, h: 2.4 },
   { id: 'push', code: '2B', name: 'Middle Section · Concrete & Window (Ultra Upper)', x: 17.2, y: 12.1, w: 4.0, h: 5.1 },
-  { id: 'core', code: '2C', name: 'Middle Section · Ultra Core, Back & Hip', x: 8.2, y: 14.8, w: 9.4, h: 2.4 },
+  { id: 'core', code: '2C', name: 'Middle Section · South Window (Hip & Core)', x: 8.2, y: 14.8, w: 9.4, h: 2.4 },
   { id: 'cardio', code: '3A', name: 'Section 3 · East Cardio & Turf Wing', x: 21.0, y: 0.8, w: 6.2, h: 16.4 },
 ];
 
@@ -62,9 +62,8 @@ export const FLOOR_FIXTURES = [
   // Section 2: South Window Row Matrix Ultra Fixtures (Verified in PXL_20261129_135134388..135213917)
   { id: 'fx_hip_add', matrixCode: 'G7-S74', label: 'Hip Add', x: 8.15, y: 15.65, w: 1.5, h: 1.05 },
   { id: 'fx_hip_abd', matrixCode: 'G7-S75', label: 'Hip Abd', x: 9.95, y: 15.65, w: 1.5, h: 1.05 },
-  { id: 'fx_glute_kick', matrixCode: 'G7-S78', label: 'Glute Kick', x: 12.25, y: 15.75, w: 1.5, h: 0.95 },
-  { id: 'fx_rotary_torso', matrixCode: 'G7-S55', label: 'Torso Rot', x: 16.3, y: 15.6, w: 1.18, h: 1.25 },
-  // Section 3 Preview: Visible SE Window Elliptical Trio (`zoom_hip_thrust_se.jpg`)
+  { id: 'fx_rotary_torso', matrixCode: 'G7-S55', label: 'Torso Rot', x: 16.6, y: 15.6, w: 1.18, h: 1.25 },
+  // Section 3 Preview: Visible SE Window Elliptical Trio
   { id: 'fx_ellip_1', matrixCode: 'E-ONYX', label: 'Elliptical', x: 22.1, y: 15.3, w: 1.1, h: 1.4 },
   { id: 'fx_ellip_2', matrixCode: 'E-ONYX', label: '', x: 23.4, y: 15.3, w: 1.1, h: 1.4 },
   { id: 'fx_ellip_3', matrixCode: 'E-ONYX', label: '', x: 24.7, y: 15.3, w: 1.1, h: 1.4 },
@@ -76,7 +75,7 @@ export const FLOOR_PILLARS = [
   { x: 9.35, y: 0.85, w: 0.5, h: 0.5 }, // NE grey corner pilaster next to Men's WC & AED
   { x: 6.95, y: 16.65, w: 0.5, h: 0.5 }, // South window pilaster #1 (east of GHD)
   { x: 9.1, y: 11.8, w: 0.6, h: 0.6 }, // Raw concrete corner column at Section 2 entrance (+ wipe bin)
-  { x: 13.85, y: 16.75, w: 0.45, h: 0.45 }, // South window ochre mullion (+ white trash bin)
+  { x: 11.65, y: 16.75, w: 0.45, h: 0.45 }, // South window ochre mullion (+ white trash bin west of Hip Thrust)
   { x: 18.9, y: 11.6, w: 0.5, h: 0.5 }, // East corner of raw concrete core wall (between G7-S13 & G7-S22)
   { x: 21.3, y: 9.6, w: 0.55, h: 0.55 }, // Section 3 freestanding grey column (visible behind G7-S22)
 ];
@@ -442,7 +441,7 @@ export const GYM_MACHINES = [
     zone: 'core',
     sectionMapped: true,
     labelAnchor: 'above',
-    pos: { x: 15.1, y: 16.2 },
+    pos: { x: 15.3, y: 16.2 },
     widthM: 1.21,
     depthM: 1.39,
     facingDeg: 0,
@@ -453,7 +452,7 @@ export const GYM_MACHINES = [
     stepKg: 2.3,
     baselineWorkKg: 27,
     baselineReps: 12,
-    setup: 'South window row (between Glute & Rotary Torso) · Seat 3 · Elbows on pads · Open palms (zero grip)',
+    setup: 'South window row (between Hip Thrust & Rotary Torso) · Seat 3 · Elbows on pads · Open palms (zero grip)',
     cue: 'Exhale hard and curl ribs down toward pelvis — zero arm pull',
     muscles: { core: 1.0 },
     jointStress: { fingers: 0.1, shoulder: 0.1, lower_back: 0.25, knee: 0 },
@@ -493,12 +492,13 @@ export const GYM_MACHINES = [
     shortName: 'Hip Thrust',
     muscleTag: 'Glutes & Hip Tension (Console)',
     tier: 't2_lean_legs',
-    zone: 'lower',
+    zone: 'core',
     sectionMapped: true,
-    pos: { x: 22.3, y: 13.0 },
-    widthM: 1.5,
-    depthM: 1.75,
-    facingDeg: 180,
+    labelAnchor: 'above',
+    pos: { x: 13.0, y: 16.1 },
+    widthM: 1.75,
+    depthM: 1.5,
+    facingDeg: 90,
     loadType: 'stack',
     stackMode: 'ultra_leg_press',
     movement: 'hinge',
@@ -506,7 +506,7 @@ export const GYM_MACHINES = [
     stepKg: 2.3,
     baselineWorkKg: 54,
     baselineReps: 10,
-    setup: 'Directly across from Butterfly · Upper back on pad · Set 12-pos floating hip pad snug · Feet on angled plate',
+    setup: 'South window row (between Hip Abductor & Ab Crunch) · Upper back on pad · 12-pos floating hip pad · Feet on angled plate',
     cue: 'Keep chin tucked & ribs down · Drive hips up flat and squeeze glutes 1s',
     muscles: { glutes: 1.0, hamstrings: 0.5, lower_back: 0.25 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.2, knee: 0.15 },

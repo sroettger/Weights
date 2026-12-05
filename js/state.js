@@ -12,7 +12,7 @@ import {
 } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
-export const APP_VERSION = 'v49';
+export const APP_VERSION = 'v50';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -146,7 +146,7 @@ function upgradeActiveSessionLoads(session) {
     if (wasLegacyPlateHipThrust) {
       st.setup = m.setup;
       st.cue = m.cue;
-      st.zoneCode = '2A';
+      st.zoneCode = '2C';
     }
     for (const s of st.sets) {
       if (wasLegacyPlateHipThrust && Number.isFinite(Number(s.weightKg))) {
