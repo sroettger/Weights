@@ -12,6 +12,7 @@ import {
   reconcileWorkoutHistoryAndLastAt,
   DEFAULT_GOOGLE_CLIENT_ID,
 } from './state.js';
+import { normalizeFingerTraining } from './hangboard.js';
 
 export const GOOGLE_CLOUD_SCOPES = [
   'openid',
@@ -278,6 +279,10 @@ export function buildCloudPayloadFromState(state) {
     athlete: {
       ...(state.athlete || {}),
       mesocycle: { ...(state.athlete?.mesocycle || {}) },
+      fingerTraining: normalizeFingerTraining(
+        state.athlete?.fingerTraining,
+        state.athlete?.bodyweightKg
+      ),
       lifts: { ...(state.athlete?.lifts || {}) },
       jointFlags: { ...(state.athlete?.jointFlags || {}) },
       formNotes: { ...(state.athlete?.formNotes || {}) },
@@ -402,6 +407,56 @@ function mergeLiftMaps(localLifts = {}, cloudLifts = {}, preferCloudOnTie = fals
   return upgradeLiftsMap(rawMerged, {});
 }
 
+function mergeFingerTraining(localFt, cloudFt, bw = 70, preferCloudOnTie = false) {
+  const loc = normalizeFingerTraining(localFt, bw);
+  const cld = normalizeFingerTraining(cloudFt, bw);
+  const locLast = Math.max(loc.lastSubmaxAt || 0, loc.lastMaxAt || 0);
+  const cldLast = Math.max(cld.lastSubmaxAt || 0, cld.lastMaxAt || 0);
+  const winner = cldLast !== locLast ? (cldLast > locLast ? cld : loc) : preferCloudOnTie ? cld : loc;
+
+  const combinedLogs = [...(loc.recentLogs || []), ...(cld.recentLogs || [])].filter(Boolean);
+  combinedLogs.sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
+  const seenIds = new Set();
+  const dedupLogs = [];
+  for (const item of combinedLogs) {
+    const key = String(item.id || Math.round((Number(item.date) || 0) / 60000));
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    dedupLogs.push(item);
+  }
+
+  return normalizeFingerTraining(
+    {
+      ...winner,
+      calibrated2Hand: Boolean(loc.calibrated2Hand || cld.calibrated2Hand),
+      calibrated1Arm: Boolean(loc.calibrated1Arm || cld.calibrated1Arm),
+      mvc2Hand20mmKg:
+        loc.calibrated2Hand && !cld.calibrated2Hand
+          ? loc.mvc2Hand20mmKg
+          : cld.calibrated2Hand && !loc.calibrated2Hand
+          ? cld.mvc2Hand20mmKg
+          : winner.mvc2Hand20mmKg,
+      mvcLeft20mmKg:
+        loc.calibrated1Arm && !cld.calibrated1Arm
+          ? loc.mvcLeft20mmKg
+          : cld.calibrated1Arm && !loc.calibrated1Arm
+          ? cld.mvcLeft20mmKg
+          : winner.mvcLeft20mmKg,
+      mvcRight20mmKg:
+        loc.calibrated1Arm && !cld.calibrated1Arm
+          ? loc.mvcRight20mmKg
+          : cld.calibrated1Arm && !loc.calibrated1Arm
+          ? cld.mvcRight20mmKg
+          : winner.mvcRight20mmKg,
+      lastSubmaxAt: Math.max(loc.lastSubmaxAt || 0, cld.lastSubmaxAt || 0) || null,
+      lastMaxAt: Math.max(loc.lastMaxAt || 0, cld.lastMaxAt || 0) || null,
+      totalSessions: Math.max(loc.totalSessions || 0, cld.totalSessions || 0, dedupLogs.length),
+      recentLogs: dedupLogs.slice(0, 20),
+    },
+    bw
+  );
+}
+
 /**
  * Losslessly merge local device state and Google Drive `appDataFolder` cloud state.
  * - Isolates accounts if `localState.cloudSync.sub` belonged to a different Google user.
@@ -479,6 +534,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
         ...cAth,
         onboarded: cAth.onboarded ?? true,
         mesocycle: { ...defaults.athlete.mesocycle, ...(cAth.mesocycle || {}) },
+        fingerTraining: normalizeFingerTraining(cAth.fingerTraining, cAth.bodyweightKg),
         lifts: upgradeLiftsMap(cAth.lifts || {}, {}),
         jointFlags: { ...(cAth.jointFlags || {}) },
         formNotes: { ...(cAth.formNotes || {}) },
@@ -551,6 +607,12 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
     ]),
   ].slice(-120);
   const mergedHistory = mergeHistories(baseLocal.history, cloudPayload.history);
+  const mergedFinger = mergeFingerTraining(
+    locAth.onboarded === false ? null : locAth.fingerTraining,
+    cldAth.onboarded === false ? null : cldAth.fingerTraining,
+    primaryAth.bodyweightKg || 70,
+    cloudNewer
+  );
 
   const cWear = cloudPayload.wearablePrefs || {};
   const hasLiveMidWorkout =
@@ -586,6 +648,7 @@ export function mergeCloudAndLocalState(localState, cloudPayload, userProfile = 
       lastWorkoutAt: Math.max(locLastW, cldLastW) || null,
       lastSplitId: mesoSource.lastSplitId || primaryAth.lastSplitId,
       lastUpperSplitId: mesoSource.lastUpperSplitId || primaryAth.lastUpperSplitId,
+      fingerTraining: mergedFinger,
       lifts: mergedLifts,
       jointFlags: mergedJoints,
       formNotes: mergedFormNotes,

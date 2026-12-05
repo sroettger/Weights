@@ -55,6 +55,13 @@ import {
   renderFormDiagramSvg,
 } from './form-coach.js';
 import { WEARABLE_PRESETS, GOOGLE_HEALTH_SCOPE_LIST } from './wearable.js';
+import {
+  HANGBOARD_PROTOCOLS,
+  normalizeFingerTraining,
+  getCollagenWindowStatus,
+  recommendFingerProtocol,
+  getHangboardOverviewBadge,
+} from './hangboard.js';
 
 export function esc(str) {
   return String(str ?? '')
@@ -513,14 +520,32 @@ function renderBriefingStage(state, session, partnerSnap = null, timerSnap = nul
     `;
   } else {
     const reqBadge = friendRequests.length > 0 ? ` (${friendRequests.length})` : '';
+    const hbBadge = getHangboardOverviewBadge(state.athlete);
+    const hasCloudFoot = Boolean(needsGoogleSignIn || needsQuickTokenRefresh);
+    const friendLbl = hbBadge && hasCloudFoot ? `👥 Friend${reqBadge}` : `👥 Train w/ Friend${reqBadge}`;
+    const hbLbl =
+      hbBadge && hasCloudFoot
+        ? hbBadge.doneToday
+          ? '✓ Fingers'
+          : '🧗 5.5m'
+        : hbBadge?.label || '';
     footHtml = `
       <div class="deck-card-foot">
         <button type="button" class="deck-foot-link ${friendRequests.length > 0 ? 'is-walk' : ''}" data-action="open-partner-modal">
-          👥 Train w/ Friend${esc(reqBadge)}
+          ${esc(friendLbl)}
         </button>
         ${
+          hbBadge
+            ? `<button type="button" class="deck-foot-link ${hbBadge.doneToday ? '' : 'is-walk'}" title="${esc(
+                hbBadge.title
+              )}" data-action="open-hangboard-modal">${esc(hbLbl)}</button>`
+            : ''
+        }
+        ${
           needsGoogleSignIn
-            ? `<button type="button" class="deck-foot-link is-walk" data-action="google-signin">☁️ Sign in with Google →</button>`
+            ? `<button type="button" class="deck-foot-link is-walk" data-action="google-signin">${
+                hbBadge ? '☁️ Sign in →' : '☁️ Sign in with Google →'
+              }</button>`
             : needsQuickTokenRefresh
             ? `<button type="button" class="deck-foot-link is-walk" data-action="google-quick-sync">🔄 Sync Cloud →</button>`
             : ''
@@ -2187,6 +2212,18 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
             </span>
             <span class="settings-menu-chev">›</span>
           </button>
+
+          ${
+            isClimberAthlete(state.athlete)
+              ? `<button type="button" class="settings-menu-row" data-action="open-hangboard-modal">
+                  <span class="settings-menu-left">
+                    <span class="settings-menu-title">🧗 Beastmaker · Morning Fingers</span>
+                    <span class="settings-menu-sub">5.5m Tendon Submax (45%) + 1×/wk Max · Motherboard BLE</span>
+                  </span>
+                  <span class="settings-menu-chev">›</span>
+                </button>`
+              : ''
+          }
         </div>
       </div>
 
@@ -2206,7 +2243,7 @@ export function renderSettingsModalBody(state, session, wearableSnap) {
           <button type="button" class="settings-menu-row" data-action="open-floor-modal">
             <span class="settings-menu-left">
               <span class="settings-menu-title">Manegg Motion Floor Map</span>
-              <span class="settings-menu-sub">20 Matrix stations · Pin layout &amp; Studio</span>
+              <span class="settings-menu-sub">21 Matrix stations · Pin layout &amp; Studio</span>
             </span>
             <span class="settings-menu-chev">›</span>
           </button>
@@ -2255,7 +2292,14 @@ export function renderTweakModalBody(state, session, partnerSnap = null) {
       <div class="sheet-section">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <span class="sheet-label">Session Duration</span>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${
+              isClimberAthlete(state.athlete)
+                ? `<button type="button" class="seg-btn" style="padding:5px 10px;" data-action="open-hangboard-modal">
+                    🧗 5.5m Home
+                  </button>`
+                : ''
+            }
             ${
               pMode === 'grouped'
                 ? `<button type="button" class="seg-btn is-active" style="padding:5px 10px;" data-action="open-partner-modal">
@@ -2823,5 +2867,287 @@ export function renderExtendModalBody(state, session) {
     </div>
   `;
 }
+
+/**
+ * Beastmaker 2000 + Griptonite Motherboard Morning Finger Coach Sheet
+ */
+export function renderHangboardModalBody(state, hbSession, mbSnap = null) {
+  const a = state.athlete || {};
+  const bw = Math.max(40, Number(a.bodyweightKg) || 70);
+  const unit = state.settings?.unit === 'lb' ? 'lb' : 'kg';
+  const toU = (kg) =>
+    unit === 'lb' ? `${Math.round((Number(kg) || 0) * 2.20462)}` : `${Math.round((Number(kg) || 0) * 10) / 10}`;
+  const ft = normalizeFingerTraining(a.fingerTraining, bw);
+  const rec = recommendFingerProtocol(a);
+  const collagen = getCollagenWindowStatus(a);
+  const mb = mbSnap || { status: 'disconnected', currentKg: 0, leftPct: 50, error: '' };
+  const isBleLive = mb.status === 'connected';
+
+  const curProtoId = hbSession?.protocolId || rec.protocolId;
+  const protoMeta = HANGBOARD_PROTOCOLS[curProtoId] || HANGBOARD_PROTOCOLS.submax_daily;
+
+  const bleBarHtml = isBleLive
+    ? `
+      <div class="hb-ble-bar is-live">
+        <div style="min-width:0;">
+          <strong style="font-size:0.82rem;color:var(--success);">● Motherboard Live${
+            mb.batteryPct != null ? ` · ${mb.batteryPct}%` : ''
+          }</strong>
+          <div class="spec-tile-sub">Auto-triggers timer on pull &amp; drives board LED</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button type="button" class="btn btn-secondary btn-sm" style="padding:4px 9px;" data-action="hb-tare-ble">Zero</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="padding:4px 9px;" data-action="hb-disconnect-ble">×</button>
+        </div>
+      </div>
+    `
+    : `
+      <div class="hb-ble-bar">
+        <div style="min-width:0;">
+          <strong style="font-size:0.82rem;">Beastmaker 2000 + Motherboard</strong>
+          <div class="spec-tile-sub">${
+            mb.error
+              ? esc(mb.error)
+              : mb.status === 'connecting'
+              ? 'Press button under Beastmaker…'
+              : 'Wake board &amp; tap Connect (or use Auto-Timer)'
+          }</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;" data-action="hb-connect-ble" ${
+          mb.status === 'connecting' ? 'disabled' : ''
+        }>
+          ${mb.status === 'connecting' ? 'Connecting…' : '📡 Connect BLE'}
+        </button>
+      </div>
+    `;
+
+  const protoTabsHtml = `
+    <div class="seg-row" style="flex-wrap:wrap;">
+      ${Object.values(HANGBOARD_PROTOCOLS)
+        .map((p) => {
+          const isRec = rec.protocolId === p.id;
+          const isAct = curProtoId === p.id;
+          return `<button type="button" class="seg-btn ${isAct ? 'is-active' : ''}" style="font-size:0.73rem;padding:6px 8px;" data-action="hb-select-protocol" data-protocol="${esc(
+            p.id
+          )}">${isRec ? '★ ' : ''}${esc(p.shortLabel)}</button>`;
+        })
+        .join('')}
+    </div>
+  `;
+
+  if (!hbSession) return '';
+
+  const doneWork = hbSession.intervals.filter(
+    (it) => it.done && (it.kind === 'work' || it.kind === 'test')
+  );
+
+  if (hbSession.phase === 'summary') {
+    const peaks = doneWork.map((it) => Number(it.peakKg) || it.targetKg);
+    const means = doneWork.map((it) => Number(it.meanKg) || it.targetKg);
+    const bestPeak = peaks.length ? Math.max(...peaks) : 0;
+    const avgMean = means.length ? means.reduce((s, v) => s + v, 0) / means.length : 0;
+    const hangSecDone = doneWork.reduce((s, it) => s + it.hangSec, 0);
+
+    return `
+      <div class="sheet-section" style="gap:12px;">
+        ${bleBarHtml}
+        <div class="hb-gauge-card is-in-zone">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span class="deck-status-pill">✓ Session Complete</span>
+            <span class="mono spec-tile-sub">${hangSecDone}s time under tension</span>
+          </div>
+          <h3 style="margin:0;font-size:1.05rem;">${esc(protoMeta.name)}</h3>
+          <div class="spec-grid-3">
+            <div class="spec-tile">
+              <span class="spec-tile-lbl">Sets Done</span>
+              <strong class="mono">${doneWork.length}</strong>
+            </div>
+            <div class="spec-tile">
+              <span class="spec-tile-lbl">Avg Force</span>
+              <strong class="mono">${toU(avgMean)} ${unit}</strong>
+            </div>
+            <div class="spec-tile">
+              <span class="spec-tile-lbl">Peak (%BW)</span>
+              <strong class="mono">${Math.round((bestPeak / bw) * 100)}%</strong>
+            </div>
+          </div>
+          <div class="spec-tile-sub">${esc(protoMeta.scienceNote)}</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-secondary" data-action="hb-reset-session">Restart</button>
+          <button type="button" class="btn btn-primary" style="flex:1;" data-action="hb-save-session">
+            Save Finger Session ✓
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  const cur = hbSession.intervals[hbSession.currentIndex] || hbSession.intervals[0];
+  const now = Date.now();
+  const remMs = hbSession.phaseEndTime ? Math.max(0, hbSession.phaseEndTime - now) : cur.hangSec * 1000;
+  const timerStr =
+    hbSession.phase === 'hanging'
+      ? `${(remMs / 1000).toFixed(1)}s`
+      : hbSession.phase === 'resting' || hbSession.phase === 'prep'
+      ? `${Math.ceil(remMs / 1000)}s`
+      : `${cur.hangSec}s`;
+
+  const phaseLabel =
+    hbSession.phase === 'hanging'
+      ? `● PULL · ${cur.blockLabel}`
+      : hbSession.phase === 'resting'
+      ? `⏳ REST · Next: ${cur.blockLabel}`
+      : hbSession.phase === 'prep'
+      ? `⏱ GET SET · ${cur.blockLabel}`
+      : `READY · ${cur.blockLabel}`;
+
+  const meterMaxKg = Math.max(bw * 1.15, cur.targetKg * 1.45, 50);
+  const zoneLeftPct = Math.min(92, Math.max(0, (cur.minKg / meterMaxKg) * 100));
+  const zoneRightPct = cur.uncappedTop
+    ? 100
+    : Math.min(100, Math.max(zoneLeftPct + 4, (cur.maxKg / meterMaxKg) * 100));
+  const curPct = Math.min(100, Math.max(0, ((Number(mb.currentKg) || 0) / meterMaxKg) * 100));
+  const inZone =
+    isBleLive &&
+    mb.currentKg >= cur.minKg &&
+    (cur.uncappedTop || mb.currentKg <= cur.maxKg + 2);
+  const overZone = isBleLive && !cur.uncappedTop && mb.currentKg > cur.maxKg + 5;
+
+  const targetBandStr = cur.uncappedTop
+    ? `≥${toU(cur.minKg)} ${unit} (MAX)`
+    : `${toU(cur.minKg)}–${toU(cur.maxKg)} ${unit}`;
+
+  const triggerThresholdKg = Math.max(7, Math.round(cur.minKg * 0.55));
+  const zoneHint = isBleLive
+    ? hbSession.phase === 'resting'
+      ? 'Shake out fingers & breathe · next pull auto-arms after rest'
+      : hbSession.phase === 'hanging'
+      ? overZone
+        ? 'Ease off slightly ↓ — keep hold submaximal!'
+        : inZone
+        ? '✓ Locked in green target zone — hold steady!'
+        : 'Pull slightly harder ↑ into green zone'
+      : `Pull past ${toU(triggerThresholdKg)} ${unit} on Beastmaker to auto-start ${cur.hangSec}s timer`
+    : hbSession.autoTimerMode
+    ? 'Audio chimes active (3–2–1 ticks + start/release tones)'
+    : 'Tap Start Auto-Timer below (or connect Motherboard BLE above)';
+
+  const isRunningAuto =
+    hbSession.phase === 'prep' ||
+    hbSession.phase === 'hanging' ||
+    (hbSession.phase === 'resting' && (hbSession.autoTimerMode || isBleLive));
+
+  const collagenLine = !collagen.ready && collagen.hoursRemaining > 0
+    ? `⏳ Collagen refractory: ~${collagen.hoursRemaining}h left of 6h window · ${hbSession.reason}`
+    : `✓ ~${hbSession.estimatedMin} min total · ${hbSession.reason}`;
+
+  return `
+    <div class="sheet-section" style="gap:11px;">
+      ${bleBarHtml}
+      ${protoTabsHtml}
+      <div class="spec-tile-sub" style="margin-top:-3px;">${esc(collagenLine)}</div>
+
+      <div id="hb-gauge-card" class="hb-gauge-card ${
+        hbSession.phase === 'hanging' ? (inZone ? 'is-in-zone' : 'is-hanging') : hbSession.phase === 'resting' ? 'is-resting' : ''
+      }">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span id="hb-phase-pill" class="deck-status-pill ${hbSession.phase === 'resting' ? '' : 'is-warn'}">${esc(
+            phaseLabel
+          )}</span>
+          <span id="hb-timer-val" class="hb-timer-big mono">${esc(timerStr)}</span>
+        </div>
+
+        <div>
+          <strong style="font-size:0.92rem;display:block;">${esc(cur.gripLabel)}</strong>
+          <div class="spec-tile-sub">${esc(cur.cue)}</div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <span class="spec-tile-lbl">${isBleLive ? 'Live Motherboard Force' : 'Target Pull Force'}</span>
+            <div style="display:flex;align-items:baseline;gap:6px;">
+              <strong id="hb-force-val" class="mono" style="font-size:1.45rem;">${
+                isBleLive
+                  ? `${toU(mb.currentKg)} ${unit} (${Math.round((mb.currentKg / bw) * 100)}% BW)`
+                  : `${toU(cur.targetKg)} ${unit} (${Math.round((cur.targetKg / bw) * 100)}% BW)`
+              }</strong>
+            </div>
+            <div class="spec-tile-sub mono">Target: ${toU(cur.targetKg)} ${unit} (${esc(targetBandStr)})</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn btn-secondary btn-sm mono" style="padding:6px 11px;" data-action="hb-nudge-target" data-dir="-1" title="Lower target">−</button>
+            <button type="button" class="btn btn-secondary btn-sm mono" style="padding:6px 11px;" data-action="hb-nudge-target" data-dir="1" title="Raise target">+</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="hb-meter-track">
+            <div class="hb-meter-zone" style="left:${zoneLeftPct.toFixed(1)}%;width:${(
+              zoneRightPct - zoneLeftPct
+            ).toFixed(1)}%;"></div>
+            <div id="hb-meter-fill" class="hb-meter-fill ${
+              inZone ? 'is-in-zone' : overZone ? 'is-over-zone' : ''
+            }" style="width:${isBleLive ? curPct.toFixed(1) : '0'}%;"></div>
+          </div>
+          <div id="hb-zone-hint" class="spec-tile-sub" style="margin-top:4px;">${esc(zoneHint)}</div>
+        </div>
+
+        ${
+          isBleLive && cur.hand === 'both'
+            ? `
+              <div>
+                <div style="display:flex;justify-content:space-between;font-size:0.7rem;" class="mono spec-tile-sub">
+                  <span id="hb-lr-text">L ${mb.leftPct}% · R ${100 - mb.leftPct}%</span>
+                  <span>Left / Right Balance</span>
+                </div>
+                <div class="hb-lr-bar" style="margin-top:3px;">
+                  <div id="hb-lr-left-fill" class="hb-lr-left" style="width:${mb.leftPct}%;"></div>
+                </div>
+              </div>
+            `
+            : ''
+        }
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${
+          isRunningAuto
+            ? `<button type="button" class="btn btn-secondary" style="flex:1;" data-action="hb-pause-auto">Pause</button>`
+            : `<button type="button" class="btn btn-primary" style="flex:1;" data-action="hb-start-auto">
+                ${isBleLive ? '▶ Start Timer (or Pull Board)' : '▶ Start Auto-Guided Timer'}
+              </button>`
+        }
+        <button type="button" class="btn btn-secondary" data-action="hb-skip-step">
+          ${hbSession.phase === 'resting' ? 'Skip Rest →' : 'Skip →'}
+        </button>
+        ${
+          doneWork.length >= 1
+            ? `<button type="button" class="btn btn-secondary" data-action="hb-save-session">Save (${doneWork.length})</button>`
+            : ''
+        }
+      </div>
+
+      <div class="hb-step-dots">
+        ${hbSession.intervals
+          .map((it, idx) => {
+            const cls = it.done ? 'is-done' : idx === hbSession.currentIndex ? 'is-active' : '';
+            return `<span class="hb-step-dot mono ${cls}">${it.done ? '✓ ' : ''}${esc(
+              it.blockLabel
+            )}</span>`;
+          })
+          .join('')}
+      </div>
+
+      <div class="spec-tile-sub mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <span>20mm MVC: 2H ${toU(ft.mvc2Hand20mmKg)}${unit} · L ${toU(ft.mvcLeft20mmKg)}${unit} / R ${toU(
+          ft.mvcRight20mmKg
+        )}${unit}</span>
+        <span>Sessions: ${ft.totalSessions || 0}</span>
+      </div>
+    </div>
+  `;
+}
+
 
 

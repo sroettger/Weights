@@ -77,6 +77,13 @@ import {
   deriveEmailPairSecret,
 } from './sync.js';
 import {
+  HANGBOARD_PROTOCOLS,
+  normalizeFingerTraining,
+  buildHangboardWorkoutPlan,
+  finalizeHangboardWorkout,
+  MotherboardBleManager,
+} from './hangboard.js';
+import {
   renderDeckSegments,
   renderHeaderLeft,
   renderHeaderHrPill,
@@ -92,6 +99,7 @@ import {
   renderPartnerModalBody,
   renderOptionsModalBody,
   renderExtendModalBody,
+  renderHangboardModalBody,
 } from './ui.js';
 
 const state = loadState();
@@ -99,7 +107,7 @@ if (migrateMixedGoogleAuth(state)) {
   saveState(state, { touchUpdatedAt: false, skipCloudHook: true });
 }
 
-let activeModal = null; // 'settings' | 'tweak' | 'partner' | 'options' | 'extend' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form'
+let activeModal = null; // 'settings' | 'tweak' | 'partner' | 'options' | 'extend' | 'goal' | 'floor' | 'pain' | 'plan' | 'wearable' | 'form' | 'hangboard'
 let modalFromSettings = false;
 let editFloorPins = false;
 let selectedFloorEditId = null;
@@ -109,6 +117,10 @@ let onboardingDraft = null;
 let pendingPartnerWorkout = null;
 let formUi = { tab: 'guide', machineId: null, stepIndex: null, query: '', rawText: '' };
 let partnerUi = { addTab: 'qr', scanningQr: false };
+let hangboardSession = null;
+let hangboardTimerId = null;
+let hangboardLastTickSec = null;
+let lastMbStatus = 'disconnected';
 let qrScanStream = null;
 let qrScanFrameId = null;
 let toastTimer = null;
@@ -626,10 +638,277 @@ function initBrowserHistory() {
   syncHistoryDepth();
 }
 
+const motherboardBle = new MotherboardBleManager((mbSnap) => {
+  handleMotherboardUpdate(mbSnap);
+});
+
+function ensureHangboardSession(requestedProto = null) {
+  if (!hangboardSession || requestedProto) {
+    hangboardSession = buildHangboardWorkoutPlan(state.athlete, requestedProto);
+  }
+  return hangboardSession;
+}
+
+function stopHangboardLoop() {
+  if (hangboardTimerId) {
+    window.clearInterval(hangboardTimerId);
+    hangboardTimerId = null;
+  }
+  hangboardLastTickSec = null;
+}
+
+function pauseHangboardSession() {
+  stopHangboardLoop();
+  if (hangboardSession && hangboardSession.phase !== 'summary') {
+    hangboardSession.phase = 'armed';
+    hangboardSession.phaseEndTime = null;
+    hangboardSession.autoTimerMode = false;
+    hangboardSession.aboveThresholdSince = null;
+  }
+  void motherboardBle.setLed('off');
+}
+
+function startHangboardIntervalNow() {
+  const hb = ensureHangboardSession();
+  const cur = hb.intervals[hb.currentIndex];
+  if (!cur) return;
+  const now = Date.now();
+  if (!hb.startedAt) hb.startedAt = now;
+  hb.phase = 'hanging';
+  hb.phaseStartedAt = now;
+  hb.phaseDurationSec = cur.hangSec;
+  hb.phaseEndTime = now + cur.hangSec * 1000;
+  hb.aboveThresholdSince = null;
+  hb.repSamples = [];
+  hangboardLastTickSec = null;
+  feedback.vibrate(35);
+  if (state.settings.sound) {
+    feedback.playTone(880, 0.14, 0, 0.16, 'triangle');
+  }
+  ensureHangboardLoop();
+  if (activeModal === 'hangboard') refreshOpenModal();
+}
+
+function completeCurrentHangRep(skipped = false) {
+  const hb = hangboardSession;
+  if (!hb) return;
+  const cur = hb.intervals[hb.currentIndex];
+  if (!cur) return;
+  const now = Date.now();
+
+  if (!skipped) {
+    cur.done = true;
+    const samples = hb.repSamples || [];
+    if (samples.length > 0) {
+      const steady = samples.filter((s) => s.t - (hb.phaseStartedAt || 0) >= 350);
+      const pool = steady.length >= 2 ? steady : samples;
+      cur.peakKg = Math.round(Math.max(...samples.map((s) => s.kg)) * 10) / 10;
+      cur.meanKg = Math.round((pool.reduce((a, s) => a + s.kg, 0) / pool.length) * 10) / 10;
+      cur.leftPct = Math.round(pool.reduce((a, s) => a + s.leftPct, 0) / pool.length);
+    }
+    feedback.playRestDone(state.settings.sound);
+  }
+  hb.repSamples = [];
+  hb.aboveThresholdSince = null;
+  void motherboardBle.setLed('off');
+
+  const nextIdx = hb.currentIndex + 1;
+  if (nextIdx >= hb.intervals.length) {
+    stopHangboardLoop();
+    hb.phase = 'summary';
+    hb.phaseEndTime = null;
+    if (activeModal === 'hangboard') refreshOpenModal();
+    return;
+  }
+
+  hb.currentIndex = nextIdx;
+  if (!skipped && cur.restSec > 0) {
+    hb.phase = 'resting';
+    hb.phaseStartedAt = now;
+    hb.phaseDurationSec = cur.restSec;
+    hb.phaseEndTime = now + cur.restSec * 1000;
+    hangboardLastTickSec = null;
+    ensureHangboardLoop();
+  } else if (hb.autoTimerMode && motherboardBle.status !== 'connected') {
+    hb.phase = 'prep';
+    hb.phaseStartedAt = now;
+    hb.phaseDurationSec = 3;
+    hb.phaseEndTime = now + 3000;
+    hangboardLastTickSec = null;
+    ensureHangboardLoop();
+  } else {
+    stopHangboardLoop();
+    hb.phase = 'armed';
+    hb.phaseEndTime = null;
+    if (motherboardBle.status === 'connected') {
+      void motherboardBle.setLed('orange');
+    }
+  }
+  if (activeModal === 'hangboard') refreshOpenModal();
+}
+
+function updateHangboardLiveDom() {
+  if (activeModal !== 'hangboard' || !hangboardSession || hangboardSession.phase === 'summary') return;
+  const cur = hangboardSession.intervals[hangboardSession.currentIndex];
+  if (!cur) return;
+  const mb = motherboardBle.getSnapshot();
+  const isBleLive = mb.status === 'connected';
+  const bw = Math.max(40, Number(state.athlete?.bodyweightKg) || 70);
+  const unit = state.settings?.unit === 'lb' ? 'lb' : 'kg';
+  const toU = (kg) =>
+    unit === 'lb' ? `${Math.round((Number(kg) || 0) * 2.20462)}` : `${Math.round((Number(kg) || 0) * 10) / 10}`;
+
+  const timerEl = modalBodyEl.querySelector('#hb-timer-val');
+  if (timerEl) {
+    const remMs = hangboardSession.phaseEndTime
+      ? Math.max(0, hangboardSession.phaseEndTime - Date.now())
+      : cur.hangSec * 1000;
+    timerEl.textContent =
+      hangboardSession.phase === 'hanging'
+        ? `${(remMs / 1000).toFixed(1)}s`
+        : hangboardSession.phase === 'resting' || hangboardSession.phase === 'prep'
+        ? `${Math.ceil(remMs / 1000)}s`
+        : `${cur.hangSec}s`;
+  }
+
+  if (!isBleLive) return;
+
+  const meterMaxKg = Math.max(bw * 1.15, cur.targetKg * 1.45, 50);
+  const curPct = Math.min(100, Math.max(0, ((Number(mb.currentKg) || 0) / meterMaxKg) * 100));
+  const inZone = mb.currentKg >= cur.minKg && (cur.uncappedTop || mb.currentKg <= cur.maxKg + 2);
+  const overZone = !cur.uncappedTop && mb.currentKg > cur.maxKg + 5;
+
+  const forceEl = modalBodyEl.querySelector('#hb-force-val');
+  if (forceEl) {
+    forceEl.textContent = `${toU(mb.currentKg)} ${unit} (${Math.round((mb.currentKg / bw) * 100)}% BW)`;
+  }
+
+  const fillEl = modalBodyEl.querySelector('#hb-meter-fill');
+  if (fillEl) {
+    fillEl.style.width = `${curPct.toFixed(1)}%`;
+    fillEl.classList.toggle('is-in-zone', inZone);
+    fillEl.classList.toggle('is-over-zone', overZone);
+  }
+
+  const cardEl = modalBodyEl.querySelector('#hb-gauge-card');
+  if (cardEl && hangboardSession.phase === 'hanging') {
+    cardEl.classList.toggle('is-in-zone', inZone);
+  }
+
+  const hintEl = modalBodyEl.querySelector('#hb-zone-hint');
+  if (hintEl && hangboardSession.phase === 'hanging') {
+    hintEl.textContent = overZone
+      ? 'Ease off slightly ↓ — keep hold submaximal!'
+      : inZone
+      ? '✓ Locked in green target zone — hold steady!'
+      : 'Pull slightly harder ↑ into green zone';
+  }
+
+  const lrTextEl = modalBodyEl.querySelector('#hb-lr-text');
+  const lrFillEl = modalBodyEl.querySelector('#hb-lr-left-fill');
+  if (lrTextEl) lrTextEl.textContent = `L ${mb.leftPct}% · R ${100 - mb.leftPct}%`;
+  if (lrFillEl) lrFillEl.style.width = `${mb.leftPct}%`;
+}
+
+function handleMotherboardUpdate(mbSnap) {
+  const statusChanged = mbSnap.status !== lastMbStatus;
+  lastMbStatus = mbSnap.status;
+
+  if (activeModal !== 'hangboard') return;
+  const hb = ensureHangboardSession();
+
+  if (statusChanged) {
+    if (mbSnap.status === 'connected' && hb.phase === 'armed') {
+      void motherboardBle.setLed('orange');
+    }
+    refreshOpenModal();
+    return;
+  }
+
+  if (mbSnap.status !== 'connected' || hb.phase === 'summary') return;
+
+  const cur = hb.intervals[hb.currentIndex];
+  if (!cur) return;
+  const now = Date.now();
+
+  if (hb.phase === 'armed') {
+    const triggerThresholdKg = Math.max(7, Math.round(cur.minKg * 0.55));
+    if (mbSnap.currentKg >= triggerThresholdKg) {
+      if (!hb.aboveThresholdSince) {
+        hb.aboveThresholdSince = now;
+      } else if (now - hb.aboveThresholdSince >= 140) {
+        startHangboardIntervalNow();
+        return;
+      }
+    } else {
+      hb.aboveThresholdSince = null;
+    }
+  } else if (hb.phase === 'hanging') {
+    hb.repSamples.push({ t: now, kg: mbSnap.currentKg, leftPct: mbSnap.leftPct });
+    const overZone = !cur.uncappedTop && mbSnap.currentKg > cur.maxKg + 5;
+    const inZone = mbSnap.currentKg >= cur.minKg && (cur.uncappedTop || mbSnap.currentKg <= cur.maxKg + 2);
+    void motherboardBle.setLed(overZone ? 'red' : inZone ? 'green' : 'orange');
+  }
+
+  updateHangboardLiveDom();
+}
+
+function tickHangboard() {
+  if (!hangboardSession || !hangboardSession.phaseEndTime) {
+    stopHangboardLoop();
+    return;
+  }
+  const now = Date.now();
+  const remMs = hangboardSession.phaseEndTime - now;
+  const remCeil = Math.ceil(remMs / 1000);
+
+  if (remMs > 0 && remCeil <= 3 && remCeil >= 1 && hangboardLastTickSec !== remCeil) {
+    hangboardLastTickSec = remCeil;
+    if (hangboardSession.phase === 'prep' || hangboardSession.phase === 'resting' || remCeil === 1) {
+      feedback.playCountdownTick(state.settings.sound);
+    }
+  }
+
+  if (remMs <= 0) {
+    if (hangboardSession.phase === 'prep') {
+      startHangboardIntervalNow();
+    } else if (hangboardSession.phase === 'hanging') {
+      completeCurrentHangRep(false);
+    } else if (hangboardSession.phase === 'resting') {
+      if (motherboardBle.status === 'connected' && !hangboardSession.autoTimerMode) {
+        stopHangboardLoop();
+        hangboardSession.phase = 'armed';
+        hangboardSession.phaseEndTime = null;
+        feedback.playLogConfirm(state.settings.sound);
+        void motherboardBle.setLed('orange');
+        if (activeModal === 'hangboard') refreshOpenModal();
+      } else {
+        hangboardSession.phase = 'prep';
+        hangboardSession.phaseStartedAt = now;
+        hangboardSession.phaseDurationSec = 3;
+        hangboardSession.phaseEndTime = now + 3000;
+        hangboardLastTickSec = null;
+        if (activeModal === 'hangboard') refreshOpenModal();
+      }
+    }
+    return;
+  }
+
+  updateHangboardLiveDom();
+}
+
+function ensureHangboardLoop() {
+  if (hangboardTimerId) return;
+  hangboardTimerId = window.setInterval(tickHangboard, 80);
+}
+
 function applyActiveModalUi() {
   const top = modalStack[modalStack.length - 1] || null;
   if (!top) {
     stopQrScanner();
+    if (activeModal === 'hangboard') {
+      pauseHangboardSession();
+    }
     activeModal = null;
     modalFromSettings = false;
     editFloorPins = false;
@@ -642,6 +921,9 @@ function applyActiveModalUi() {
 
   if (activeModal === 'partner' && top.type !== 'partner') {
     stopQrScanner();
+  }
+  if (activeModal === 'hangboard' && top.type !== 'hangboard') {
+    pauseHangboardSession();
   }
   if (top.type === 'form' && top.formUiSnap) {
     formUi = { ...top.formUiSnap };
@@ -725,6 +1007,12 @@ function refreshOpenModal() {
     modalBodyEl.innerHTML = renderWearableModalBody(state, wSnap);
   } else if (activeModal === 'form') {
     modalBodyEl.innerHTML = renderFormModalBody(state, sess, formUi);
+  } else if (activeModal === 'hangboard') {
+    modalBodyEl.innerHTML = renderHangboardModalBody(
+      state,
+      ensureHangboardSession(),
+      motherboardBle.getSnapshot()
+    );
   }
 }
 
@@ -1314,6 +1602,145 @@ document.addEventListener('click', (event) => {
     case 'open-wearable-modal':
       openModal('wearable', 'Google Health & Watch HR', { fromSettings: activeModal === 'settings' });
       break;
+    case 'open-hangboard-modal': {
+      const hb = ensureHangboardSession();
+      if (motherboardBle.status === 'connected' && hb.phase === 'armed') {
+        void motherboardBle.setLed('orange');
+      }
+      openModal('hangboard', 'Morning Finger Session', {
+        fromSettings: activeModal === 'settings' || activeModal === 'tweak',
+      });
+      break;
+    }
+    case 'hb-connect-ble': {
+      feedback.ensureAudio();
+      void motherboardBle.connect().then(() => {
+        if (activeModal === 'hangboard') refreshOpenModal();
+      });
+      break;
+    }
+    case 'hb-disconnect-ble': {
+      motherboardBle.disconnect();
+      if (activeModal === 'hangboard') refreshOpenModal();
+      break;
+    }
+    case 'hb-tare-ble': {
+      motherboardBle.tare();
+      showToast('Motherboard zeroed (0.0 kg)');
+      if (activeModal === 'hangboard') refreshOpenModal();
+      break;
+    }
+    case 'hb-select-protocol': {
+      const proto = btn.dataset.protocol;
+      if (proto && HANGBOARD_PROTOCOLS[proto]) {
+        pauseHangboardSession();
+        hangboardSession = buildHangboardWorkoutPlan(state.athlete, proto);
+        if (motherboardBle.status === 'connected') {
+          void motherboardBle.setLed('orange');
+        }
+        refreshOpenModal();
+      }
+      break;
+    }
+    case 'hb-nudge-target': {
+      const hb = ensureHangboardSession();
+      const dir = Number(btn.dataset.dir) >= 0 ? 1 : -1;
+      const stepDelta = state.settings.unit === 'lb' ? dir * (2 / 2.20462) : dir * 1.0;
+      state.athlete.fingerTraining = normalizeFingerTraining(
+        state.athlete.fingerTraining,
+        state.athlete.bodyweightKg
+      );
+      state.athlete.fingerTraining.targetOffsetKg =
+        Math.round(((state.athlete.fingerTraining.targetOffsetKg || 0) + stepDelta) * 2) / 2;
+      for (let i = hb.currentIndex; i < hb.intervals.length; i += 1) {
+        const it = hb.intervals[i];
+        const halfBand = it.uncappedTop ? 0 : Math.max(2, (it.maxKg - it.minKg) / 2);
+        it.targetKg = Math.max(5, Math.round((it.targetKg + stepDelta) * 2) / 2);
+        it.minKg = Math.max(4, Math.round((it.targetKg - (halfBand || 2.5)) * 2) / 2);
+        if (!it.uncappedTop) {
+          it.maxKg = Math.round((it.targetKg + halfBand) * 2) / 2;
+        }
+      }
+      saveState(state, { skipCloudHook: true });
+      refreshOpenModal();
+      break;
+    }
+    case 'hb-start-auto': {
+      feedback.ensureAudio();
+      const hb = ensureHangboardSession();
+      hb.autoTimerMode = true;
+      const now = Date.now();
+      if (!hb.startedAt) hb.startedAt = now;
+      hb.phase = 'prep';
+      hb.phaseStartedAt = now;
+      hb.phaseDurationSec = 3;
+      hb.phaseEndTime = now + 3000;
+      hangboardLastTickSec = null;
+      ensureHangboardLoop();
+      refreshOpenModal();
+      break;
+    }
+    case 'hb-pause-auto': {
+      pauseHangboardSession();
+      refreshOpenModal();
+      break;
+    }
+    case 'hb-skip-step': {
+      const hb = ensureHangboardSession();
+      if (hb.phase === 'resting') {
+        const now = Date.now();
+        if (motherboardBle.status === 'connected' && !hb.autoTimerMode) {
+          stopHangboardLoop();
+          hb.phase = 'armed';
+          hb.phaseEndTime = null;
+          void motherboardBle.setLed('orange');
+        } else {
+          hb.phase = 'prep';
+          hb.phaseStartedAt = now;
+          hb.phaseDurationSec = 3;
+          hb.phaseEndTime = now + 3000;
+          hangboardLastTickSec = null;
+          ensureHangboardLoop();
+        }
+        refreshOpenModal();
+      } else {
+        // If skipping while hanging, record completed rep; if armed/prep in timer mode, allow quick-mark of work rep or skip warmup
+        const cur = hb.intervals[hb.currentIndex];
+        const markDone = hb.phase === 'hanging' || (!hb.autoTimerMode && cur?.kind === 'work' && motherboardBle.status !== 'connected');
+        completeCurrentHangRep(!markDone);
+      }
+      break;
+    }
+    case 'hb-reset-session': {
+      pauseHangboardSession();
+      hangboardSession = buildHangboardWorkoutPlan(state.athlete, hangboardSession?.protocolId || null);
+      if (motherboardBle.status === 'connected') {
+        void motherboardBle.setLed('orange');
+      }
+      refreshOpenModal();
+      break;
+    }
+    case 'hb-save-session': {
+      pauseHangboardSession();
+      const res = finalizeHangboardWorkout(state, hangboardSession);
+      hangboardSession = null;
+      if (
+        res &&
+        res.logEntry?.protocol !== 'submax_daily' &&
+        state.activeSession &&
+        state.activeSession.phase === 'briefing' &&
+        !state.activeSession.startedAt
+      ) {
+        state.activeSession = createDynamicSession(state, {
+          liveWearable: wearable.getSnapshot(),
+        });
+      }
+      closeModal();
+      saveState(state);
+      renderAll({ immediateSync: true });
+      showToast(res?.note || 'Morning finger session saved');
+      break;
+    }
 
     // Onboarding wizard actions
     case 'start-onboarding-wizard': {
@@ -2038,8 +2465,13 @@ document.addEventListener('click', (event) => {
     }
     case 'toggle-climber-mode': {
       state.athlete.climberMode = !isClimberAthlete(state.athlete);
-      if (sess.phase === 'briefing' && !sess.startedAt) rebuildBriefingSession({ useRecommended: true });
-      else saveState(state);
+      hangboardSession = null;
+      if (sess.phase === 'briefing' && !sess.startedAt) {
+        rebuildBriefingSession({ useRecommended: true });
+      } else {
+        saveState(state);
+        renderStageOnly();
+      }
       refreshOpenModal();
       break;
     }

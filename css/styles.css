@@ -2315,3 +2315,133 @@ button.deck-set-row:hover {
   color: var(--text-muted);
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   Beastmaker 2000 + Griptonite Motherboard Morning Finger Coach
+   ========================================================================== */
+
+.hb-ble-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+}
+
+.hb-ble-bar.is-live {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.hb-gauge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.hb-gauge-card.is-hanging {
+  border-color: var(--accent);
+}
+
+.hb-gauge-card.is-in-zone {
+  border-color: var(--success);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.3);
+}
+
+.hb-gauge-card.is-resting {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.hb-timer-big {
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.hb-meter-track {
+  position: relative;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.hb-meter-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(16, 185, 129, 0.24);
+  border-left: 2px solid var(--success);
+  border-right: 2px solid var(--success);
+  pointer-events: none;
+}
+
+.hb-meter-fill {
+  position: relative;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--warning);
+  transition: width 0.06s linear, background-color 0.12s ease;
+}
+
+.hb-meter-fill.is-in-zone {
+  background: var(--success);
+}
+
+.hb-meter-fill.is-over-zone {
+  background: var(--danger);
+}
+
+.hb-lr-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  display: flex;
+}
+
+.hb-lr-left {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.08s linear;
+}
+
+.hb-step-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hb-step-dot {
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.hb-step-dot.is-active {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--warning);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+.hb-step-dot.is-done {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--success);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+

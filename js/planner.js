@@ -1038,6 +1038,12 @@ export function createDynamicSession(state, options = {}) {
     now - athlete.recentClimbingAt < 30 * 3600000 &&
     (Number(athlete.climbingMin72h) || 60) >= 60;
 
+  const didMorningMaxFingers =
+    !isLowerSplitId(split.id) &&
+    athlete.fingerTraining?.lastMaxAt &&
+    now >= Number(athlete.fingerTraining.lastMaxAt) &&
+    now - Number(athlete.fingerTraining.lastMaxAt) < 18 * 3600000;
+
   const steps = [];
   const z12 = getHrBand(athlete, 0.45, 0.62);
 
@@ -1059,8 +1065,11 @@ export function createDynamicSession(state, options = {}) {
   let prevMachine = warmupMachine;
   orderedLifts.forEach((m, idx) => {
     const rx = prescribeStation(m, athleteForRx, readiness, { now });
-    // Spare forearm flexors if alternating onto an Upper split right after a long climbing session
-    const spareGrip = climbedRecentlyHard && (m.jointStress?.fingers || 0) >= 0.45 && rx.sets >= 3;
+    // Spare forearm flexors if alternating onto an Upper split right after a long climbing session or morning Max finger pulls
+    const spareGrip =
+      (climbedRecentlyHard || didMorningMaxFingers) &&
+      (m.jointStress?.fingers || 0) >= 0.45 &&
+      rx.sets >= 3;
     if (spareGrip) rx.sets -= 1;
 
     const sets = buildLiftSets(m, rx);
@@ -1082,7 +1091,9 @@ export function createDynamicSession(state, options = {}) {
       liveNote: pinnedCue
         ? `Pinned cue: ${pinnedCue}`
         : spareGrip
-        ? 'Recent grip load · −1 set & relaxed hook grip'
+        ? didMorningMaxFingers && !climbedRecentlyHard
+          ? 'Morning max fingers · −1 pull set & relaxed hook grip'
+          : 'Recent grip load · −1 set & relaxed hook grip'
         : '',
       done: false,
     });

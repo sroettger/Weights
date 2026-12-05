@@ -11,8 +11,9 @@ import {
   canUseZeroPlates,
 } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
+import { createDefaultFingerTraining, normalizeFingerTraining } from './hangboard.js';
 
-export const APP_VERSION = 'v55';
+export const APP_VERSION = 'v56';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -294,6 +295,7 @@ export function createDefaultState(now = Date.now()) {
         sessionInWeek: 1,
         totalCompleted: 1,
       },
+      fingerTraining: createDefaultFingerTraining(70),
       lifts: buildSeedLifts(now),
     },
     partner: {
@@ -433,7 +435,10 @@ export function reconcileWorkoutHistoryAndLastAt(state) {
   state.history = cleaned;
 
   const realStrength = cleaned.filter(
-    (h) => h.id !== 'hist_seed_1' && !/recovery|cardio\s*&\s*core/i.test(String(h.splitName || ''))
+    (h) =>
+      h.id !== 'hist_seed_1' &&
+      !h.isFingerSession &&
+      !/recovery|cardio\s*&\s*core/i.test(String(h.splitName || ''))
   );
   if (realStrength.length > 0) {
     state.athlete.lastWorkoutAt = Math.max(...realStrength.map((h) => Number(h.date) || 0));
@@ -472,6 +477,10 @@ export function loadState() {
                 ...defaults.athlete.mesocycle,
                 ...(legacy.athlete?.mesocycle || {}),
               },
+              fingerTraining: normalizeFingerTraining(
+                legacy.athlete?.fingerTraining,
+                legacy.athlete?.bodyweightKg || defaults.athlete.bodyweightKg
+              ),
               lifts: upgradeLiftsMap(legacy.athlete?.lifts, defaults.athlete.lifts),
               jointFlags: { ...(legacy.athlete?.jointFlags || {}) },
               formNotes: { ...(legacy.athlete?.formNotes || {}) },
@@ -517,6 +526,10 @@ export function loadState() {
         ...(parsed.athlete || {}),
         onboarded: parsed.athlete?.onboarded ?? true,
         mesocycle: { ...defaults.athlete.mesocycle, ...(parsed.athlete?.mesocycle || {}) },
+        fingerTraining: normalizeFingerTraining(
+          parsed.athlete?.fingerTraining,
+          parsed.athlete?.bodyweightKg || defaults.athlete.bodyweightKg
+        ),
         lifts: upgradeLiftsMap(parsed.athlete?.lifts, defaults.athlete.lifts),
         jointFlags: { ...(parsed.athlete?.jointFlags || {}) },
         formNotes: { ...(parsed.athlete?.formNotes || {}) },
