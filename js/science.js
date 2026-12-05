@@ -357,22 +357,28 @@ export function roundToStep(valueKg, stepKg = 2.5, allowZero = false) {
 }
 
 /**
- * Photometrically & spec-verified Matrix Fitness metric weight-stack pin stickers & micro-weights:
- * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row): 4.5, 11, 18, 25, 32, 39, 45, 52... kg + up to 2 × 2.3 kg rubber add-ons
- * - `ultra_standard` (Matrix Ultra G7-S single stations): 4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45... kg + rotating 1.1 / 2.3 / 3.4 kg top dial
- * - `ultra_leg_press` (Matrix Ultra G7-S70 Leg Press & G7-S79 Hip Thrust): 9, 18, 27, 36, 45, 54, 64, 73... 189 kg + rotating 2.3 / 4.5 / 6.8 kg top dial
- * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley): 2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25... kg + 1.1 kg (2.5 lb) rubber add-on
+ * Photometrically verified Matrix Fitness dual-unit weight-stack stickers (`kg = round(lbs * 0.45, 1)`) & micro-weights:
+ * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row, 15 lb plates): 4.5, 11.3, 18, 24.8, 31.5, 38.3, 45... kg + up to 2 × 2.3 kg rubber add-ons
+ * - `ultra_standard` (Matrix Ultra G7-S single stations, 10 lb plates): 4.5, 9, 13.5, 18, 22.5, 27, 31.5, 36... kg + rotating 1.1 / 2.3 / 3.4 kg top dial
+ * - `ultra_leg_press` (Matrix Ultra G7-S70 Leg Press & G7-S79 Hip Thrust, 20 lb plates): 9, 18, 27, 36, 45, 54, 63, 72... 189 kg + rotating 2.3 / 4.5 / 6.8 kg top dial
+ * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley, 5 lb effective plates): 2.3, 4.5, 6.8, 9, 11.3, 13.5, 15.8, 18, 20.3, 22.5... 45 kg (main pin only)
  */
 export const MATRIX_STACK_PINS = {
-  magnum_heavy: [4.5, 11, 18, 25, 32, 39, 45, 52, 59, 66, 73, 79, 86, 93, 100, 107, 113, 120, 127, 134],
+  magnum_heavy: [
+    4.5, 11.3, 18, 24.8, 31.5, 38.3, 45, 51.8, 58.5, 65.3, 72, 78.8, 85.5, 92.3, 99, 105.8, 112.5,
+    119.3, 126, 132.8,
+  ],
   ultra_standard: [
-    4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45, 50, 54, 59, 64, 68, 73, 77, 82, 86, 91, 95, 100, 104,
-    108, 113, 118, 122, 127, 132, 136,
+    4.5, 9, 13.5, 18, 22.5, 27, 31.5, 36, 40.5, 45, 49.5, 54, 58.5, 63, 67.5, 72, 76.5, 81, 85.5,
+    90, 94.5, 99, 103.5, 108, 112.5, 117, 121.5, 126, 130.5, 135,
   ],
   ultra_leg_press: [
-    9, 18, 27, 36, 45, 54, 64, 73, 82, 91, 100, 109, 118, 127, 136, 145, 154, 163, 172, 180, 189,
+    9, 18, 27, 36, 45, 54, 63, 72, 81, 90, 99, 108, 117, 126, 135, 144, 153, 162, 171, 180, 189,
   ],
-  crossover_2to1: [2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25, 27, 30, 32, 34, 36, 39, 41, 43, 45, 48, 50, 52],
+  crossover_2to1: [
+    2.3, 4.5, 6.8, 9, 11.3, 13.5, 15.8, 18, 20.3, 22.5, 24.8, 27, 29.3, 31.5, 33.8, 36, 38.3, 40.5,
+    42.8, 45, 47.3, 49.5, 51.8, 54,
+  ],
 };
 
 export function canUseZeroPlates(machine) {
@@ -412,8 +418,6 @@ export function getMachineLoadLadder(machine, { mainPinOnly = false, allowZero }
       ? [0, 2.3, 4.6]
       : mode === 'ultra_standard'
       ? [0, 1.1, 2.3, 3.4]
-      : mode === 'crossover_2to1'
-      ? [0, 1.1]
       : [0];
     const list = [];
     for (const pin of pins) {
@@ -492,10 +496,7 @@ export function formatPlateBreakdown(perSideKg) {
 }
 
 function usesFineMicroStep(machine) {
-  return (
-    machine?.loadType === 'stack' &&
-    (machine.stackMode === 'ultra_standard' || machine.stackMode === 'crossover_2to1')
-  );
+  return Boolean(machine?.loadType === 'stack' && machine.stackMode === 'ultra_standard');
 }
 
 /**
@@ -1089,6 +1090,14 @@ export function formatLoad(machine, weightKg, unit = 'kg') {
     };
   }
   if (unit === 'lb') {
+    if (machine.loadType === 'stack') {
+      const stEntry = findNearestLadderEntry(machine, weightKg);
+      if (stEntry && Math.abs(stEntry.kg - (Number(weightKg) || 0)) < 0.05) {
+        const stickerLb = Math.round((stEntry.kg / 0.45) / 2.5) * 2.5;
+        const lbStr = Number.isInteger(stickerLb) ? String(stickerLb) : stickerLb.toFixed(1);
+        return { primary: `${lbStr} lb`, sub: 'weight stack pin' };
+      }
+    }
     const rawVal = (Number(weightKg) || 0) * 2.20462;
     const raw =
       Math.abs(rawVal - Math.round(rawVal * 2) / 2) < 0.12

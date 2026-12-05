@@ -12,7 +12,7 @@ import {
 } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
-export const APP_VERSION = 'v51';
+export const APP_VERSION = 'v52';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';

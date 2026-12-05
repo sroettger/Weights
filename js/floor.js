@@ -181,7 +181,7 @@ export const GYM_MACHINES = [
     movement: 'horiz_pull',
     compound: true,
     stepKg: 2.3,
-    baselineWorkKg: 34.3,
+    baselineWorkKg: 33.8,
     baselineReps: 10,
     setup: 'Plant feet on angled Matrix footplate · Knees slightly bent · Sit tall with braced abs',
     cue: 'Keep torso still (no swinging) · Pull row handle to lower ribs & squeeze blades 1s',
@@ -209,7 +209,7 @@ export const GYM_MACHINES = [
     movement: 'vert_pull',
     compound: true,
     stepKg: 2.3,
-    baselineWorkKg: 39,
+    baselineWorkKg: 38.3,
     baselineReps: 10,
     setup: 'East seat of 4-Stack Tower (backed by Mirror #2) · Lock thigh rollers snug · Wide angled bar',
     cue: 'Pull shoulders down away from ears first, then drive bar to upper chest',
@@ -236,7 +236,7 @@ export const GYM_MACHINES = [
     movement: 'vert_pull',
     compound: true,
     stepKg: 2.3,
-    baselineWorkKg: 39,
+    baselineWorkKg: 38.3,
     baselineReps: 8,
     setup: 'East Latzug seat (not standing Triceps side) · Swap wide bar for chrome V-handle · Lock thighs snug',
     cue: 'Lean back 10° · Drive elbows tight past ribs to lower chest (lock-off power)',
@@ -261,8 +261,8 @@ export const GYM_MACHINES = [
     stackMode: 'crossover_2to1',
     movement: 'scapular',
     compound: false,
-    stepKg: 1.1,
-    baselineWorkKg: 14,
+    stepKg: 2.3,
+    baselineWorkKg: 13.5,
     baselineReps: 14,
     setup: 'Free-cable column (ignore curl/pushdown sticker) · Slide yellow pin to #15–17 (eye level) · Clip black rope or 2 straps',
     cue: 'Set pulley #15–17 at eye height (ignore curl/pushdown sticker) · Pull rope to forehead, thumbs back',
@@ -290,7 +290,7 @@ export const GYM_MACHINES = [
     movement: 'squat',
     compound: true,
     stepKg: 2.3,
-    baselineWorkKg: 73,
+    baselineWorkKg: 72,
     baselineReps: 10,
     setup: 'North concrete wall #1 · Thumb-switch sled (1–8) so knees start ~90° · Feet mid MATRIX plate',
     cue: 'Anchor hips with side handles · Press smoothly without locking knees',
@@ -370,7 +370,7 @@ export const GYM_MACHINES = [
     movement: 'hinge',
     compound: false,
     stepKg: 1.1,
-    baselineWorkKg: 25.3,
+    baselineWorkKg: 24.8,
     baselineReps: 12,
     setup: 'North concrete wall #4 · Upper-back roller across shoulder blades · Brace feet on dual curved plates',
     cue: 'Brace abs · Hinge back to upright posture (do not arch past straight)',
@@ -477,7 +477,7 @@ export const GYM_MACHINES = [
     movement: 'vert_push',
     compound: true,
     stepKg: 1.1,
-    baselineWorkKg: 23,
+    baselineWorkKg: 22.5,
     baselineReps: 10,
     setup: 'South window row (next to SE glass door) · Seat so handles start at ear height · Inner neutral grips',
     cue: 'Keep ribs down & back glued to pad · Press overhead without shrugging',
@@ -732,7 +732,7 @@ export function getEffectiveMachineSpec(machine, floorOverrides = {}) {
     effectiveLoadType === 'plate_per_side'
       ? 2.5
       : effectiveLoadType === 'stack'
-      ? effectiveStackMode === 'ultra_standard' || effectiveStackMode === 'crossover_2to1'
+      ? effectiveStackMode === 'ultra_standard'
         ? 1.1
         : 2.3
       : machine.stepKg;
