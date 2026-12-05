@@ -261,7 +261,7 @@ export const GYM_MACHINES = [
     stackMode: 'crossover_2to1',
     movement: 'scapular',
     compound: false,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 14,
     baselineReps: 14,
     setup: 'Free-cable column (ignore curl/pushdown sticker) · Slide yellow pin to #15–17 (eye level) · Clip black rope or 2 straps',
@@ -316,7 +316,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'knee_ext',
     compound: false,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 36,
     baselineReps: 12,
     setup: 'North concrete wall #2 (facing West) · Back pad 4 · Shin pad rests on front of ankles above shoes',
@@ -342,7 +342,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'knee_flex',
     compound: false,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 36,
     baselineReps: 10,
     setup: 'North concrete wall #3 (facing East) · Back pad 4 · Roller behind ankles · Lock thigh pad snug',
@@ -369,7 +369,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'hinge',
     compound: false,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 25.3,
     baselineReps: 12,
     setup: 'North concrete wall #4 · Upper-back roller across shoulder blades · Brace feet on dual curved plates',
@@ -395,7 +395,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'horiz_push',
     compound: true,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 36,
     baselineReps: 10,
     setup: 'North concrete wall #5 · Seat 4 (handles mid-chest) · Use foot-assist start pedal & vertical neutral grips',
@@ -422,7 +422,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'pec_fly',
     compound: false,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 29.3,
     baselineReps: 12,
     setup: 'East end of concrete wall (#6, facing East) · Overhead cam arms · Seat so hands sit slightly below shoulders',
@@ -449,7 +449,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'core',
     compound: false,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 27,
     baselineReps: 12,
     setup: 'South window row (between Hip Thrust & Rotary Torso) · Seat 3 · Elbows on pads · Open palms (zero grip)',
@@ -476,7 +476,7 @@ export const GYM_MACHINES = [
     stackMode: 'ultra_standard',
     movement: 'vert_push',
     compound: true,
-    stepKg: 2.3,
+    stepKg: 1.1,
     baselineWorkKg: 23,
     baselineReps: 10,
     setup: 'South window row (next to SE glass door) · Seat so handles start at ear height · Inner neutral grips',
@@ -723,11 +723,25 @@ export function getEffectiveMachineSpec(machine, floorOverrides = {}) {
   if (!ov) return machine;
   const model = ov.matrixCode ? getMatrixModel(ov.matrixCode) : null;
   const effectiveCode = model?.code || machine.matrixCode;
+  const effectiveLoadType =
+    model?.loadType === 'plate_per_side' || model?.loadType === 'stack'
+      ? model.loadType
+      : machine.loadType;
+  const effectiveStackMode = inferStackModeFromCode(effectiveCode, machine.stackMode);
+  const effectiveStepKg =
+    effectiveLoadType === 'plate_per_side'
+      ? 2.5
+      : effectiveLoadType === 'stack'
+      ? effectiveStackMode === 'ultra_standard' || effectiveStackMode === 'crossover_2to1'
+        ? 1.1
+        : 2.3
+      : machine.stepKg;
   return {
     ...machine,
     matrixCode: effectiveCode,
-    loadType: model?.loadType === 'plate_per_side' || model?.loadType === 'stack' ? model.loadType : machine.loadType,
-    stackMode: inferStackModeFromCode(effectiveCode, machine.stackMode),
+    loadType: effectiveLoadType,
+    stackMode: effectiveStackMode,
+    stepKg: effectiveStepKg,
     nameDe: model ? model.de : machine.nameDe,
     gymLabel: model ? `${model.de} · Matrix ${model.code}` : machine.gymLabel,
     widthM: model?.widthM || machine.widthM,

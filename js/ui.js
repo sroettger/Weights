@@ -736,6 +736,7 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
     !state.athlete.lifts?.[step.stationId]?.calibrated &&
     !session.isDeload;
 
+  const calSteps = machine.stackMode === 'ultra_standard' ? 4 : 2;
   const calibrationHtml = showCalibration
     ? `
       <div class="list-card" style="flex-direction:column;align-items:stretch;gap:7px;">
@@ -743,9 +744,9 @@ function renderActiveDeckStage(state, session, timerSnap, wearableSnap) {
           machine.shortName
         )} — how did Set 1 feel?</span>
         <div class="seg-row">
-          <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="easy">Too Light (+2)</button>
+          <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="easy">Too Light (+${calSteps})</button>
           <button type="button" class="seg-btn is-active" data-action="calibrate-lift" data-calibrate="good">Spot On</button>
-          <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="hard">Too Heavy (−2)</button>
+          <button type="button" class="seg-btn" data-action="calibrate-lift" data-calibrate="hard">Too Heavy (−${calSteps})</button>
         </div>
       </div>
     `

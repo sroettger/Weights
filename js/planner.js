@@ -1359,9 +1359,11 @@ export function applyLiftCalibration(session, athlete, level, unit = 'kg') {
   }
 
   const dir = level === 'easy' ? 1 : -1;
+  const calSteps = machine.stackMode === 'ultra_standard' ? 4 : 2;
   let newW = refSet.weightKg;
-  newW = nudgeWeightKg(machine, newW, dir, unit);
-  newW = nudgeWeightKg(machine, newW, dir, unit);
+  for (let i = 0; i < calSteps; i += 1) {
+    newW = nudgeWeightKg(machine, newW, dir, unit);
+  }
 
   for (const rem of remaining) {
     rem.weightKg = newW;

@@ -359,9 +359,9 @@ export function roundToStep(valueKg, stepKg = 2.5, allowZero = false) {
 /**
  * Photometrically & spec-verified Matrix Fitness metric weight-stack pin stickers & micro-weights:
  * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row): 4.5, 11, 18, 25, 32, 39, 45, 52... kg + up to 2 × 2.3 kg rubber add-ons
- * - `ultra_standard` (Matrix Ultra G7-S single stations): 4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45... kg + rotating 2.3 kg dial
- * - `ultra_leg_press` (Matrix Ultra G7-S70 Seated Leg Press): 9, 18, 27, 36, 45, 54, 64, 73... 180 kg + rotating 2.3 / 4.5 / 6.8 kg dial
- * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley): 2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25... kg
+ * - `ultra_standard` (Matrix Ultra G7-S single stations): 4.5, 9, 14, 18, 23, 27, 32, 36, 41, 45... kg + rotating 1.1 / 2.3 / 3.4 kg top dial
+ * - `ultra_leg_press` (Matrix Ultra G7-S70 Leg Press & G7-S79 Hip Thrust): 9, 18, 27, 36, 45, 54, 64, 73... 189 kg + rotating 2.3 / 4.5 / 6.8 kg top dial
+ * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley): 2.3, 4.5, 6.8, 9, 11, 14, 16, 18, 20, 23, 25... kg + 1.1 kg (2.5 lb) rubber add-on
  */
 export const MATRIX_STACK_PINS = {
   magnum_heavy: [4.5, 11, 18, 25, 32, 39, 45, 52, 59, 66, 73, 79, 86, 93, 100, 107, 113, 120, 127, 134],
@@ -411,7 +411,9 @@ export function getMachineLoadLadder(machine, { mainPinOnly = false, allowZero }
       : mode === 'magnum_heavy'
       ? [0, 2.3, 4.6]
       : mode === 'ultra_standard'
-      ? [0, 2.3]
+      ? [0, 1.1, 2.3, 3.4]
+      : mode === 'crossover_2to1'
+      ? [0, 1.1]
       : [0];
     const list = [];
     for (const pin of pins) {
@@ -489,22 +491,30 @@ export function formatPlateBreakdown(perSideKg) {
   return `${parts.join(' + ')} kg`;
 }
 
+function usesFineMicroStep(machine) {
+  return (
+    machine?.loadType === 'stack' &&
+    (machine.stackMode === 'ultra_standard' || machine.stackMode === 'crossover_2to1')
+  );
+}
+
 /**
  * Unit-aware load step metadata & physical Matrix pin / Olympic plate nudger.
  */
 export function getStepLabel(machine, unit = 'kg') {
   if (unit === 'lb') {
-    const stepLb = machine?.loadType === 'plate_per_side' ? 2.5 : 5;
+    const stepLb = machine?.loadType === 'plate_per_side' || usesFineMicroStep(machine) ? 2.5 : 5;
     return `${stepLb} lb`;
   }
   if (machine?.loadType === 'plate_per_side') return '2.5 kg/side';
+  if (usesFineMicroStep(machine)) return '1.1 kg';
   return '2.3 kg';
 }
 
 export function nudgeWeightKg(machine, currentKg, direction = 1, unit = 'kg') {
   const dir = direction >= 0 ? 1 : -1;
   if (unit === 'lb') {
-    const stepLb = machine?.loadType === 'plate_per_side' ? 2.5 : 5;
+    const stepLb = machine?.loadType === 'plate_per_side' || usesFineMicroStep(machine) ? 2.5 : 5;
     const minLb = canUseZeroPlates(machine) ? 0 : stepLb;
     const curLb = Math.round((Number(currentKg) || 0) * 2.20462 * 2) / 2;
     let nextLb;
@@ -1123,6 +1133,13 @@ export function formatLoad(machine, weightKg, unit = 'kg') {
       return {
         primary: `${pinStr} + ${dialStr} kg`,
         sub: `Pin at ${pinStr} · turn top dial to ${dialStr} kg (${entry.kg} kg)`,
+      };
+    }
+    if (machine.stackMode === 'crossover_2to1') {
+      const addStr = Number.isInteger(entry.addonKg) ? String(entry.addonKg) : entry.addonKg.toFixed(1);
+      return {
+        primary: `${pinStr} + ${addStr} kg`,
+        sub: `Pin at ${pinStr} + ${addStr} kg add-on · Rope or 2 straps (${entry.kg} kg)`,
       };
     }
     if (entry.addons === 1) {
