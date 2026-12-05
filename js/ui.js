@@ -1299,7 +1299,7 @@ export function renderFloorModalBody(state, session, editPins = false, selectedE
     <div class="sheet-section">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
         <span class="spec-tile-sub">${
-          editPins ? 'Tap or drag any pin · Pick Matrix model below' : 'Sec 1 & Middle Section Matrix models verified · Sec 3 preview'
+          editPins ? 'Tap or drag any pin · Pick Matrix model below' : 'All 3 gym wings & Matrix models photo-verified'
         }</span>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn ${editPins ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="toggle-floor-edit">

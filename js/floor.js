@@ -1,21 +1,25 @@
 /**
  * Weights — Manegg Motion Architectural Floor Plan & Official Matrix Fitness Catalog Mapping (28m × 18m)
  *
- * Verified against Section 1 (`PXL_20261125_*.jpg`) AND Middle Section / Section 2 (`PXL_20261129_*.jpg`):
- * 1. U-Shaped Building Footprint around Central Concrete Core (`x = 9.4..20.6m, y = 0.8..12.1m`):
+ * 100% Photo-Verified across all 3 wings (`PXL_20261123_*`, `PXL_20261125_*`, `PXL_20261129_*`, `PXL_20261205_*`):
+ * 1. U-Shaped Building Footprint around Central Concrete/Ochre Core (`x = 9.4..19.4m, y = 0.8..12.1m`):
  *    - West Wing (Section 1, `x = 0.8..10.4m, y = 0.8..17.2m`): NW Door -> MG-MR47 Power Rack -> WC Women/Men
  *      -> East Mirror #1 (`x = 10.4m`) -> 1.0m inward step at `y = 8.4m` -> East Mirror #2 (`x = 9.4m`) behind Lat Pulldown
  *      -> Concrete Corner Column at `(9.4, 12.1)`.
  *    - Middle Corridor (Section 2, `x = 8.2..20.8m, y = 12.1..17.2m` — 5.1m wide, zero mirrors!):
- *      * North Raw-Concrete Core Wall (`y = 12.1m, x = 9.4..20.6m`) — 6 Matrix Ultra Console stations (W -> E):
- *        G7-S70 Seated Leg Press (10.8m) -> G7-S71 Leg Ext (12.8m) -> G7-S72 Seated Leg Curl (14.4m)
- *        -> G7-S52 Back Ext (16.1m) -> G7-S13 Chest Press (17.9m) -> G7-S22 Pec Fly / Rear Delt (19.8m, at East concrete corner!).
+ *      * North Raw-Concrete Core Wall (`y = 12.1m, x = 9.4..19.4m`) — 6 Matrix Ultra Console stations (W -> E):
+ *        G7-S70 Seated Leg Press (10.7m) -> G7-S71 Leg Ext (12.6m) -> G7-S72 Seated Leg Curl (14.3m)
+ *        -> G7-S52 Back Ext (16.0m) -> G7-S13 Chest Press (18.2m) -> G7-S22 Pec Fly / Rear Delt (20.2m, at East concrete corner).
  *      * South Courtyard Window Wall (`y = 17.2m`) — 6 Matrix Ultra Console stations (W -> E):
  *        Back-to-back G7-S74 Hip Adductor (8.9m, facing E) + G7-S75 Hip Abductor (10.7m, facing W)
  *        -> G7-S79 Ultra Hip Thrust (13.0m) -> G7-S51 Ab Crunch (15.3m) -> G7-S55 Rotary Torso (16.9m)
- *        -> Open "MANEGG MOTION" window bay -> G7-S23 Shoulder Press (19.9m) -> SE Glass Courtyard Door (`x = 20.9..21.8m`).
- *    - East Wing (Section 3, `x = 20.6..27.4m, y = 0.8..17.2m` — visible beyond `x = 20.6m` concrete corner):
- *      3 × E-ONYX Ellipticals + Rower along SE window, Treadmills + AirBike along East window, ClimbMills + Functional Trainer North.
+ *        -> Open "MANEGG MOTION" window bay -> G7-S23 Shoulder Press (19.9m) -> SE Glass Courtyard Door (`x = 20.85..21.95m`).
+ *    - East Wing (Section 3, `x = 19.4..27.2m, y = 0.8..17.2m` — verified in `PXL_20261205_094436..094534`):
+ *      * West Core Wall (N -> S): Swiss Ball Rack + Plyo Box -> 2 × C-ONYX ClimbMills -> G7-S34 Ultra Row + G7-S33 Ultra Lat Pulldown (back-to-back).
+ *      * North Wall (W -> E): North Glass Exit Door (`x = 20.95..21.95m`) -> Vertical Hex Dumbbell Tree -> Arched Mirror & Clock -> Open Mat Bay.
+ *      * Center Spine (N -> S): VS-VFT Functional Trainer (climbing arch) -> Sensopro Luna Cage -> Air Bike -> 3-Stack Ultra Arm/Delt Island (`G7-S21` Lateral Raise NNE, `G7-S42` Triceps Press SE, `G7-S40` Biceps Curl WSW).
+ *      * East Window Wall (N -> S): NE Kettlebell/BOSU/Hanging-Mat Rack -> 2 × Rowers -> 3 × T-ONYX Treadmills -> 2 × R-ONYX Recumbent Bikes -> 3 × E-ONYX Ascent Trainers / Ellipticals.
+ *      * South Window Wall (W -> E from SE Door): KRANKcycle Upper-Body Ergometer -> 3 × U-ONYX Upright Bikes.
  */
 
 import { getMatrixModel } from './matrix-catalog.js';
@@ -40,7 +44,7 @@ export const FLOOR_ZONES = [
   { id: 'lower', code: '2A', name: 'Middle Section · Concrete Wall (Ultra Legs)', x: 9.5, y: 12.1, w: 6.0, h: 2.4 },
   { id: 'push', code: '2B', name: 'Middle Section · Concrete & Window (Ultra Upper)', x: 17.2, y: 12.1, w: 4.0, h: 5.1 },
   { id: 'core', code: '2C', name: 'Middle Section · South Window (Hip & Core)', x: 8.2, y: 14.8, w: 9.4, h: 2.4 },
-  { id: 'cardio', code: '3A', name: 'Section 3 · East Cardio & Turf Wing', x: 21.0, y: 0.8, w: 6.2, h: 16.4 },
+  { id: 'cardio', code: '3A', name: 'Section 3 · East Cardio, Ultra Arms/Back & Functional Wing', x: 19.4, y: 0.8, w: 7.8, h: 16.4 },
 ];
 
 export const FLOOR_FIXTURES = [
@@ -63,10 +67,33 @@ export const FLOOR_FIXTURES = [
   { id: 'fx_hip_add', matrixCode: 'G7-S74', label: 'Hip Add', x: 8.15, y: 15.65, w: 1.5, h: 1.05 },
   { id: 'fx_hip_abd', matrixCode: 'G7-S75', label: 'Hip Abd', x: 9.95, y: 15.65, w: 1.5, h: 1.05 },
   { id: 'fx_rotary_torso', matrixCode: 'G7-S55', label: 'Torso Rot', x: 16.6, y: 15.6, w: 1.18, h: 1.25 },
-  // Section 3 Preview: Visible SE Window Elliptical Trio
-  { id: 'fx_ellip_1', matrixCode: 'E-ONYX', label: 'Elliptical', x: 22.1, y: 15.3, w: 1.1, h: 1.4 },
-  { id: 'fx_ellip_2', matrixCode: 'E-ONYX', label: '', x: 23.4, y: 15.3, w: 1.1, h: 1.4 },
-  { id: 'fx_ellip_3', matrixCode: 'E-ONYX', label: '', x: 24.7, y: 15.3, w: 1.1, h: 1.4 },
+  // Section 3: West Core Wall (Verified in PXL_20261205_094508120..094522481 — both Ultra Row & Lat face West 270°)
+  { id: 'fx_swiss_balls', matrixCode: 'TURF-MAT', label: 'Balls', x: 19.55, y: 0.95, w: 0.75, h: 0.85 },
+  { id: 'fx_climb_2', matrixCode: 'C-ONYX', label: '', x: 19.55, y: 2.45, w: 1.5, h: 0.8 },
+  { id: 'fx_ultra_row', matrixCode: 'G7-S34', label: 'Ultra Row', x: 19.5, y: 5.4, w: 1.55, h: 1.22 },
+  { id: 'fx_ultra_lat', matrixCode: 'G7-S33', label: 'Ultra Lat', x: 19.5, y: 6.9, w: 1.55, h: 1.45 },
+  // Section 3: North Wall & Center Functional / Ultra Arm-Delt Spine (Verified in PXL_20261205_094436..094534)
+  { id: 'fx_vert_db', matrixCode: 'MG-A69', label: 'Hex DB', x: 23.05, y: 0.95, w: 0.65, h: 0.65 },
+  { id: 'fx_func_trainer', matrixCode: 'VS-VFT', label: 'Func Cable', x: 22.35, y: 2.85, w: 1.55, h: 1.15 },
+  { id: 'fx_sensopro', matrixCode: 'SENSOPRO', label: 'Sensopro', x: 22.4, y: 4.75, w: 1.45, h: 2.2 },
+  { id: 'fx_airbike', matrixCode: 'AIR-BIKE', label: 'Air Bike', x: 22.25, y: 7.65, w: 0.7, h: 1.2 },
+  { id: 'fx_lat_raise', matrixCode: 'G7-S21', label: 'Lat Raise', x: 22.25, y: 10.0, w: 1.1, h: 1.2 },
+  { id: 'fx_biceps_curl', matrixCode: 'G7-S40', label: 'Biceps', x: 21.05, y: 11.35, w: 1.2, h: 1.15 },
+  { id: 'fx_triceps_press', matrixCode: 'G7-S42', label: 'Triceps', x: 22.6, y: 11.75, w: 1.2, h: 1.2 },
+  // Section 3: East Window Wall (NE KB/BOSU/Mat Rack + 2 Rowers + 3 Treadmills + 2 Recumbent + 3 Ellipticals)
+  { id: 'fx_storage_rack', matrixCode: 'MX-CONNEXUS', label: 'KB & Mats', x: 26.15, y: 0.95, w: 0.85, h: 1.4 },
+  { id: 'fx_rower_2', matrixCode: 'ROWER', label: '', x: 24.6, y: 3.35, w: 2.35, h: 0.56 },
+  { id: 'fx_tread_1', matrixCode: 'T-ONYX', label: '', x: 24.95, y: 4.25, w: 2.0, h: 0.82 },
+  { id: 'fx_tread_3', matrixCode: 'T-ONYX', label: '', x: 24.95, y: 6.7, w: 2.0, h: 0.82 },
+  { id: 'fx_recumbent_1', matrixCode: 'R-ONYX', label: 'Recumbent', x: 25.3, y: 8.0, w: 1.65, h: 0.75 },
+  { id: 'fx_recumbent_2', matrixCode: 'R-ONYX', label: '', x: 25.3, y: 9.0, w: 1.65, h: 0.75 },
+  { id: 'fx_ellip_1', matrixCode: 'E-ONYX', label: 'Elliptical', x: 25.05, y: 10.35, w: 1.9, h: 0.88 },
+  { id: 'fx_ellip_2', matrixCode: 'E-ONYX', label: '', x: 25.05, y: 11.65, w: 1.9, h: 0.88 },
+  { id: 'fx_ellip_3', matrixCode: 'E-ONYX', label: '', x: 25.05, y: 12.95, w: 1.9, h: 0.88 },
+  // Section 3: South Window Row (KRANKcycle + 3 Upright Bikes facing South Courtyard)
+  { id: 'fx_krankcycle', matrixCode: 'KRANK', label: 'Krank', x: 22.1, y: 15.6, w: 0.75, h: 1.3 },
+  { id: 'fx_ubike_1', matrixCode: 'U-ONYX', label: '', x: 23.35, y: 15.75, w: 0.65, h: 1.1 },
+  { id: 'fx_ubike_3', matrixCode: 'U-ONYX', label: '', x: 25.65, y: 15.75, w: 0.65, h: 1.1 },
 ];
 
 export const FLOOR_PILLARS = [
@@ -77,7 +104,12 @@ export const FLOOR_PILLARS = [
   { x: 9.1, y: 11.8, w: 0.6, h: 0.6 }, // Raw concrete corner column at Section 2 entrance (+ wipe bin)
   { x: 11.65, y: 16.75, w: 0.45, h: 0.45 }, // South window ochre mullion (+ white trash bin west of Hip Thrust)
   { x: 18.9, y: 11.6, w: 0.5, h: 0.5 }, // East corner of raw concrete core wall (between G7-S13 & G7-S22)
-  { x: 21.3, y: 9.6, w: 0.55, h: 0.55 }, // Section 3 freestanding grey column (visible behind G7-S22)
+  { x: 19.4, y: 4.85, w: 0.35, h: 0.4 }, // Section 3 West core wall grey pilaster (between Ultra Row & ClimbMills)
+  { x: 21.4, y: 3.35, w: 0.5, h: 0.5 }, // Section 3 North-Center freestanding grey column
+  { x: 21.4, y: 9.85, w: 0.5, h: 0.5 }, // Section 3 South-Center freestanding grey column (+ black wipe bin)
+  { x: 26.8, y: 2.5, w: 0.4, h: 1.4 }, // Section 3 East grey structural pier #1 (behind the 2 Rowers)
+  { x: 26.8, y: 7.6, w: 0.4, h: 0.35 }, // Section 3 East window grey pier #2 (between Treadmills & Recumbent Bikes)
+  { x: 26.8, y: 9.85, w: 0.4, h: 0.4 }, // Section 3 East window grey pier #3 (between Recumbent Bikes & Ellipticals)
 ];
 
 export const GYM_MACHINES = [
@@ -512,7 +544,7 @@ export const GYM_MACHINES = [
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.2, knee: 0.15 },
   },
 
-  // === SECTION 3: EAST CARDIO & FUNCTIONAL WING (PARTIAL PREVIEW — AWAITING SECTION 3 PHOTOS) ===
+  // === SECTION 3: PHOTO-VERIFIED EAST CARDIO, ULTRA ARMS/BACK & FUNCTIONAL WING ===
   {
     id: 'm_abs_mat',
     matrixCode: 'TURF-MAT',
@@ -522,18 +554,19 @@ export const GYM_MACHINES = [
     muscleTag: 'Deep Core Tension',
     tier: 't4_isolation',
     zone: 'cardio',
-    sectionMapped: false,
-    pos: { x: 25.8, y: 4.2 },
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 25.1, y: 1.95 },
     widthM: 1.0,
     depthM: 1.8,
-    facingDeg: 0,
+    facingDeg: 90,
     loadType: 'bodyweight',
     movement: 'core',
     compound: false,
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 12,
-    setup: 'Lie flat on yoga mat · Press lower back firmly into floor',
+    setup: 'North mirror bay (grab hanging mat from NE kettlebell/BOSU rack) · Lie flat, lower back glued down',
     cue: 'Slowly lower legs for 3s only as far as lower back stays glued down',
     muscles: { core: 1.0 },
     jointStress: { fingers: 0, shoulder: 0.05, lower_back: 0.15, knee: 0 },
@@ -547,8 +580,9 @@ export const GYM_MACHINES = [
     muscleTag: 'Cardio · Running / Incline Walk',
     tier: 'cardio',
     zone: 'cardio',
-    sectionMapped: false,
-    pos: { x: 25.8, y: 9.2 },
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 25.95, y: 5.95 },
     widthM: 0.91,
     depthM: 2.15,
     facingDeg: 90,
@@ -558,7 +592,7 @@ export const GYM_MACHINES = [
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 15,
-    setup: 'East window row · 1.5–2% incline · Light quick steps',
+    setup: 'East window row (3 Matrix Onyx treadmills south of Rowers) · 1.5–2% incline · Light quick steps',
     cue: 'Steady nasal breathing in Zone 2; strong drive on intervals',
     muscles: { cardio: 1.0, calves: 0.3, legs: 0.3 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.2, knee: 0.45 },
@@ -572,8 +606,8 @@ export const GYM_MACHINES = [
     muscleTag: 'Cardio · Glutes & Legs',
     tier: 'cardio',
     zone: 'cardio',
-    sectionMapped: false,
-    pos: { x: 21.8, y: 7.6 },
+    sectionMapped: true,
+    pos: { x: 20.3, y: 3.9 },
     widthM: 0.85,
     depthM: 1.65,
     facingDeg: 270,
@@ -583,7 +617,7 @@ export const GYM_MACHINES = [
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 15,
-    setup: 'Section 3 NW · Level 6–8 · Tall posture, light fingertips on rails',
+    setup: 'Section 3 NW core wall (2 ClimbMills north of Ultra Seated Row) · Level 6–8 · Light fingertips on rails',
     cue: 'Step whole foot onto each stair — do not lean weight on rails',
     muscles: { cardio: 1.0, glutes: 0.5, quads: 0.4, calves: 0.3 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.15, knee: 0.35 },
@@ -597,8 +631,9 @@ export const GYM_MACHINES = [
     muscleTag: 'Full-Body Warm-up & Cardio',
     tier: 'cardio',
     zone: 'cardio',
-    sectionMapped: false,
-    pos: { x: 26.2, y: 15.6 },
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 25.7, y: 2.85 },
     widthM: 0.61,
     depthM: 2.44,
     facingDeg: 90,
@@ -608,7 +643,7 @@ export const GYM_MACHINES = [
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 10,
-    setup: 'SE corner window · Side damper 4–5 · Foot strap across mid-shoe',
+    setup: 'NE window row (2 Matrix rowers north of Treadmills) · Resistance 4–6 · Foot strap across mid-shoe',
     cue: 'Push legs first, then lean back, then pull handle to ribs',
     muscles: { cardio: 1.0, back: 0.4, legs: 0.4 },
     jointStress: { fingers: 0.35, shoulder: 0.15, lower_back: 0.35, knee: 0.2 },
@@ -622,18 +657,19 @@ export const GYM_MACHINES = [
     muscleTag: 'Low-Impact Cardio',
     tier: 'cardio',
     zone: 'cardio',
-    sectionMapped: false,
-    pos: { x: 23.6, y: 9.8 },
+    sectionMapped: true,
+    labelAnchor: 'above',
+    pos: { x: 24.8, y: 16.25 },
     widthM: 0.65,
     depthM: 1.1,
-    facingDeg: 90,
+    facingDeg: 180,
     loadType: 'cardio',
     movement: 'cardio_bike',
     compound: false,
     stepKg: 0,
     baselineWorkKg: 0,
     baselineReps: 15,
-    setup: 'Saddle at hip height · Smooth 80–90 rpm spin',
+    setup: 'South window row (3 Upright Bikes facing courtyard; 2 Recumbent Bikes also on East wall) · 80–90 rpm',
     cue: 'Relax shoulders and keep a lively cadence',
     muscles: { cardio: 1.0, quads: 0.35 },
     jointStress: { fingers: 0, shoulder: 0, lower_back: 0.05, knee: 0.15 },
@@ -796,28 +832,37 @@ export function buildFloorDiffSummary(floorOverrides = {}) {
   return `### Proposed Manegg Motion Floor Plan Updates\n${lines.join('\n')}`;
 }
 
+function buildCorridorWaypoints(p1, p2, dims) {
+  const eastIn = Math.max(6.5, dims.sec1Width - dims.eastStepIn);
+  const coreE = Math.min(dims.width - 3, dims.coreEastX);
+  const openY = dims.sec2OpenY;
+  const corridorY = openY + 2.05;
+  const wGate = { x: eastIn - 0.5, y: corridorY };
+  const eGate = { x: coreE + 1.4, y: corridorY };
+
+  const inWestWing = (p) => p.x < eastIn && p.y < openY;
+  const inEastWing = (p) => p.x > coreE && p.y < openY;
+
+  if (inWestWing(p1) && inEastWing(p2)) return [p1, wGate, eGate, p2];
+  if (inEastWing(p1) && inWestWing(p2)) return [p1, eGate, wGate, p2];
+  if (inWestWing(p1) && p2.x > eastIn) return [p1, wGate, p2];
+  if (inWestWing(p2) && p1.x > eastIn) return [p1, wGate, p2];
+  if (inEastWing(p1) && p2.x < coreE) return [p1, eGate, p2];
+  if (inEastWing(p2) && p1.x < coreE) return [p1, eGate, p2];
+  return [p1, p2];
+}
+
 export function distanceMeters(mA, mB, floorOverrides = {}) {
   if (!mA || !mB || mA.id === mB.id) return 0;
   const a = getEffectivePos(mA, floorOverrides);
   const b = getEffectivePos(mB, floorOverrides);
   const dims = getEffectiveFloorDims(floorOverrides);
-  const eastIn = Math.max(6.5, dims.sec1Width - dims.eastStepIn);
-  const coreE = dims.coreEastX;
-  const openY = dims.sec2OpenY;
-  const crossesCore =
-    ((a.x < eastIn && b.x > coreE) || (b.x < eastIn && a.x > coreE)) &&
-    (a.y < openY || b.y < openY);
-  if (crossesCore) {
-    const westGate = { x: eastIn - 0.6, y: openY + 1.8 };
-    const eastGate = { x: coreE + 0.8, y: openY + 1.8 };
-    const first = a.x < b.x ? [a, westGate, eastGate, b] : [a, eastGate, westGate, b];
-    let total = 0;
-    for (let i = 1; i < first.length; i += 1) {
-      total += Math.hypot(first[i].x - first[i - 1].x, first[i].y - first[i - 1].y);
-    }
-    return Math.round(total * 10) / 10;
+  const pts = buildCorridorWaypoints(a, b, dims);
+  let total = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
   }
-  return Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10;
+  return Math.round(total * 10) / 10;
 }
 
 export function getZoneInfo(zoneId) {
@@ -880,10 +925,10 @@ export function findBestSubstitute(targetMachine, opts = {}) {
 }
 
 /**
- * Renders the photo-verified U-shaped 2D architectural floor plan of Manegg Motion:
+ * Renders the 100% photo-verified U-shaped 2D architectural floor plan of Manegg Motion:
  * - Section 1 (West Wing, x = 0.8..10.4m) + East Mirrors stepping inward to x = 9.4m
- * - Middle Section (Section 2, x = 9.4..20.8m, y = 12.1..17.2m) along the Raw Concrete Core Wall & South Windows
- * - Section 3 (East Cardio & Functional Wing, x = 20.6..27.2m, y = 0.8..17.2m)
+ * - Middle Section (Section 2, x = 9.4..19.4m, y = 12.1..17.2m) along the Raw Concrete Core Wall & South Windows
+ * - Section 3 (East Cardio, Ultra Arms/Back & Functional Wing, x = 19.4..27.2m, y = 0.8..17.2m)
  */
 export function renderFloorPlanSvg({
   activeId = null,
@@ -911,20 +956,22 @@ export function renderFloorPlanSvg({
   const s1D = dims.sec1Depth; // 17.2m (South Window Wall)
   const eastInX = Math.max(6.5, s1W - dims.eastStepIn); // 9.4m (East Mirror #2)
   const eastStepY = dims.eastStepY; // 8.4m
-  const openY = dims.sec2OpenY; // 12.1m (Raw Concrete Core Wall of Middle Section!)
-  const coreEastX = Math.min(dims.width - 3, dims.coreEastX); // 20.6m (East corner of concrete core)
+  const openY = dims.sec2OpenY; // 12.1m (Raw Concrete Core Wall of Middle Section)
+  const coreEastX = Math.min(dims.width - 3, dims.coreEastX); // 19.4m (East face of Central Core)
   const westIn = 0.8 + dims.westStepIn; // 1.6m
   const eastWallX = dims.width - 0.8; // 27.2m
 
-  // Continuous mapped floor polygon: Section 1 + Middle Section (Section 2)
+  // Continuous U-shaped verified floor polygon: Section 1 + Middle Section + Section 3
   const mappedPts = [
     [0.8, 0.8],
     [s1W, 0.8],
     [s1W, eastStepY],
     [eastInX, eastStepY],
     [eastInX, openY],
-    [coreEastX + 0.3, openY],
-    [coreEastX + 0.3, s1D],
+    [coreEastX, openY],
+    [coreEastX, 0.8],
+    [eastWallX, 0.8],
+    [eastWallX, s1D],
     [westIn, s1D],
     [westIn, dims.westStepY],
     [0.8, dims.westStepY],
@@ -932,7 +979,7 @@ export function renderFloorPlanSvg({
     .map(([x, y]) => `${sx(x).toFixed(1)},${sy(y).toFixed(1)}`)
     .join(' ');
 
-  // Central Building Core (WCs, Locker Rooms & South Raw-Concrete Wall)
+  // Central Building Core (WCs, Locker Rooms, South Raw-Concrete Wall & East Ochre/Concrete Wall)
   const corePts = [
     [s1W, 0.8],
     [coreEastX, 0.8],
@@ -944,24 +991,22 @@ export function renderFloorPlanSvg({
     .map(([x, y]) => `${sx(x).toFixed(1)},${sy(y).toFixed(1)}`)
     .join(' ');
 
-  const sec3X = coreEastX + 0.3;
-  const sec3W = Math.max(2, eastWallX - sec3X);
-
   const archSvg = `
-    <!-- Section 1 + Section 2 Verified Floor + Central Concrete Core + Section 3 East Wing -->
+    <!-- Complete Verified U-Shaped Floor + Central Building Core -->
     <polygon points="${mappedPts}" class="fp-sec1-bg" />
     <polygon points="${corePts}" class="fp-mirror-wall" opacity="0.45" />
-    <rect x="${sx(sec3X).toFixed(1)}" y="${sy(0.8).toFixed(1)}" width="${sx(sec3W).toFixed(1)}" height="${sy(s1D - 0.8).toFixed(1)}" rx="6" class="fp-sec2-bg" />
 
-    <!-- Outer Perimeter Walls (West Wing + Continuous South Courtyard Wall) -->
-    <polyline points="${sx(s1W)},${sy(0.8)} ${sx(0.8)},${sy(0.8)} ${sx(0.8)},${sy(dims.westStepY)} ${sx(westIn)},${sy(dims.westStepY)} ${sx(westIn)},${sy(s1D)} ${sx(eastWallX)},${sy(s1D)}" class="fp-wall" />
+    <!-- Outer Perimeter Walls (West Wing + South Courtyard Wall + East Cardio Wall + Section 3 North Wall) -->
+    <polyline points="${sx(s1W)},${sy(0.8)} ${sx(0.8)},${sy(0.8)} ${sx(0.8)},${sy(dims.westStepY)} ${sx(westIn)},${sy(dims.westStepY)} ${sx(westIn)},${sy(s1D)} ${sx(eastWallX)},${sy(s1D)} ${sx(eastWallX)},${sy(0.8)} ${sx(coreEastX)},${sy(0.8)}" class="fp-wall" />
 
-    <!-- East Mirror #1 -> 1.0m Inward Step -> Mirror #2 -> Raw Concrete Core Wall (y=12.1m, x=9.4..20.6m) -->
+    <!-- Central Core Inner Perimeter: East Mirror #1 -> 1.0m Inward Step -> Mirror #2 -> Raw Concrete Wall -> East Core Wall -->
     <polyline points="${sx(s1W)},${sy(0.8)} ${sx(s1W)},${sy(eastStepY)} ${sx(eastInX)},${sy(eastStepY)} ${sx(eastInX)},${sy(openY)} ${sx(coreEastX)},${sy(openY)} ${sx(coreEastX)},${sy(0.8)}" class="fp-wall" />
     <line x1="${sx(s1W - 0.18)}" y1="${sy(1.4)}" x2="${sx(s1W - 0.18)}" y2="${sy(eastStepY - 0.15)}" class="fp-mirror-glass" />
     <line x1="${sx(eastInX - 0.18)}" y1="${sy(eastStepY + 0.2)}" x2="${sx(eastInX - 0.18)}" y2="${sy(openY - 0.35)}" class="fp-mirror-glass" />
+    <!-- Section 3 North Arched Mirror (between Vertical Hex DB Tree & Open Mat Bay) -->
+    <line x1="${sx(23.95)}" y1="${sy(0.98)}" x2="${sx(24.6)}" y2="${sy(0.98)}" class="fp-mirror-glass" />
 
-    <!-- Courtyard Window Bays (West Wall + Section 1 & Middle Section South Windows + East Glass Wall) -->
+    <!-- Window Bays (West Wall + South Courtyard Wall + East Exterior Cardio Wall + Section 3 North Windows) -->
     <line x1="${sx(0.8)}" y1="${sy(1.3)}" x2="${sx(0.8)}" y2="${sy(2.95)}" class="fp-window" />
     <line x1="${sx(0.8)}" y1="${sy(3.7)}" x2="${sx(0.8)}" y2="${sy(6.15)}" class="fp-window" />
     <line x1="${sx(0.8)}" y1="${sy(6.95)}" x2="${sx(0.8)}" y2="${sy(dims.westStepY - 0.25)}" class="fp-window" />
@@ -972,14 +1017,26 @@ export function renderFloorPlanSvg({
     <line x1="${sx(10.6)}" y1="${sy(s1D)}" x2="${sx(13.6)}" y2="${sy(s1D)}" class="fp-window" />
     <line x1="${sx(14.5)}" y1="${sy(s1D)}" x2="${sx(17.2)}" y2="${sy(s1D)}" class="fp-window" />
     <line x1="${sx(17.7)}" y1="${sy(s1D)}" x2="${sx(20.4)}" y2="${sy(s1D)}" class="fp-window" />
-    <line x1="${sx(22.1)}" y1="${sy(s1D)}" x2="${sx(eastWallX - 0.3)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(22.1)}" y1="${sy(s1D)}" x2="${sx(24.0)}" y2="${sy(s1D)}" class="fp-window" />
+    <line x1="${sx(24.35)}" y1="${sy(s1D)}" x2="${sx(eastWallX - 0.5)}" y2="${sy(s1D)}" class="fp-window" />
+    <!-- Section 3 East Exterior Window Bays -->
+    <line x1="${sx(eastWallX)}" y1="${sy(0.95)}" x2="${sx(eastWallX)}" y2="${sy(2.35)}" class="fp-window" />
+    <line x1="${sx(eastWallX)}" y1="${sy(4.05)}" x2="${sx(eastWallX)}" y2="${sy(7.5)}" class="fp-window" />
+    <line x1="${sx(eastWallX)}" y1="${sy(8.1)}" x2="${sx(eastWallX)}" y2="${sy(9.75)}" class="fp-window" />
+    <line x1="${sx(eastWallX)}" y1="${sy(10.35)}" x2="${sx(eastWallX)}" y2="${sy(14.8)}" class="fp-window" />
+    <!-- Section 3 North Window Bays -->
+    <line x1="${sx(19.8)}" y1="${sy(0.8)}" x2="${sx(20.75)}" y2="${sy(0.8)}" class="fp-window" />
+    <line x1="${sx(22.15)}" y1="${sy(0.8)}" x2="${sx(23.15)}" y2="${sy(0.8)}" class="fp-window" />
+    <line x1="${sx(24.75)}" y1="${sy(0.8)}" x2="${sx(eastWallX - 0.25)}" y2="${sy(0.8)}" class="fp-window" />
 
-    <!-- Doors (NW Door, 2 WC Doors, SW Double Glass Exit, and Verified SE Glass Courtyard Door!) -->
+    <!-- Doors (NW Door, 2 WC Doors, SW Exit, SE Courtyard Glass Door, Section 3 North Glass Exit Door, & Core Service Door) -->
     <line x1="${sx(1.6)}" y1="${sy(0.8)}" x2="${sx(2.5)}" y2="${sy(0.8)}" class="fp-door" />
     <line x1="${sx(6.2)}" y1="${sy(0.8)}" x2="${sx(7.1)}" y2="${sy(0.8)}" class="fp-door" />
     <line x1="${sx(7.7)}" y1="${sy(0.8)}" x2="${sx(8.6)}" y2="${sy(0.8)}" class="fp-door" />
     <line x1="${sx(westIn)}" y1="${sy(14.9)}" x2="${sx(westIn)}" y2="${sy(16.9)}" class="fp-door" />
-    <line x1="${sx(20.85)}" y1="${sy(s1D)}" x2="${sx(21.75)}" y2="${sy(s1D)}" class="fp-door" />
+    <line x1="${sx(20.85)}" y1="${sy(s1D)}" x2="${sx(21.85)}" y2="${sy(s1D)}" class="fp-door" />
+    <line x1="${sx(20.95)}" y1="${sy(0.8)}" x2="${sx(21.95)}" y2="${sy(0.8)}" class="fp-door" />
+    <line x1="${sx(coreEastX)}" y1="${sy(2.55)}" x2="${sx(coreEastX)}" y2="${sy(3.45)}" class="fp-door" />
 
     <!-- Structural Columns -->
     ${FLOOR_PILLARS.map(
@@ -996,7 +1053,7 @@ export function renderFloorPlanSvg({
       <text x="${sx(7.4)}" y="${sy(1.48)}" text-anchor="middle" class="fp-arch-label">WC</text>
       <text x="${sx((s1W + coreEastX) / 2)}" y="${sy(6.6)}" text-anchor="middle" class="fp-arch-label">Building Core (Concrete Wall)</text>
       <text x="${sx((eastInX + coreEastX) / 2)}" y="${sy(14.65)}" text-anchor="middle" class="fp-arch-label">Middle Section · Matrix Ultra</text>
-      <text x="${sx(sec3X + sec3W / 2)}" y="${sy(1.85)}" text-anchor="middle" class="fp-zone-label">Sec 3 (Cardio)</text>
+      <text x="${sx(23.9)}" y="${sy(14.65)}" text-anchor="middle" class="fp-arch-label">East Wing · Cardio</text>
     `
         : ''
     }
@@ -1004,7 +1061,7 @@ export function renderFloorPlanSvg({
 
   const fixturesSvg = !compact
     ? FLOOR_FIXTURES.map((fx) => {
-        const isVert = fx.h > fx.w * 2;
+        const isVert = fx.h > fx.w * 1.45;
         const cx = sx(fx.x + fx.w / 2).toFixed(1);
         const cy = sy(fx.y + fx.h / 2).toFixed(1);
         return `
@@ -1021,15 +1078,7 @@ export function renderFloorPlanSvg({
       }).join('')
     : '';
 
-  const buildCorridorPts = (p1, p2) => {
-    const crossesCore =
-      ((p1.x < eastInX && p2.x > coreEastX) || (p2.x < eastInX && p1.x > coreEastX)) &&
-      (p1.y < openY || p2.y < openY);
-    if (!crossesCore) return [p1, p2];
-    const wGate = { x: eastInX - 0.5, y: openY + 2.1 };
-    const eGate = { x: coreEastX + 0.7, y: openY + 2.1 };
-    return p1.x < p2.x ? [p1, wGate, eGate, p2] : [p1, eGate, wGate, p2];
-  };
+  const buildCorridorPts = (p1, p2) => buildCorridorWaypoints(p1, p2, dims);
 
   let pathSvg = '';
   if (prevId && activeId && prevId !== activeId) {

@@ -334,10 +334,10 @@
       <div class="toolbar">
         <div class="seg-group">
           <button id="view-sec1-btn" type="button" class="btn-seg">Sec 1 (13×18m)</button>
-          <button id="view-sec12-btn" type="button" class="btn-seg is-active">Sec 1 + 2 (22×18m)</button>
-          <button id="view-full-btn" type="button" class="btn-seg">Full Gym (28×18m)</button>
+          <button id="view-sec12-btn" type="button" class="btn-seg">Sec 1 + 2 (22×18m)</button>
+          <button id="view-full-btn" type="button" class="btn-seg is-active">Full Gym (28×18m)</button>
         </div>
-        <button id="rays-btn" type="button" class="btn">📷 18 Photo Rays</button>
+        <button id="rays-btn" type="button" class="btn">📷 27 Photo Rays</button>
         <button id="add-machine-btn" type="button" class="btn">+ Add Machine</button>
         <button id="theme-btn" type="button" class="btn">Light / Dark</button>
         <button id="reset-btn" type="button" class="btn">Reset</button>
@@ -351,16 +351,16 @@
       <section class="card">
         <div class="legend-bar">
           <div class="legend-items">
-            <span><span class="swatch" style="background:rgba(245,158,11,0.32);border:1px solid #f59e0b;"></span>Coached Station (Sec 1–2)</span>
-            <span><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px solid #38bdf8;"></span>Verified Station / Rack</span>
-            <span><span class="swatch" style="background:rgba(167,139,250,0.22);border:1px dashed #a78bfa;"></span>Sec 3 (Cardio Preview)</span>
+            <span><span class="swatch" style="background:rgba(245,158,11,0.32);border:1px solid #f59e0b;"></span>Coached Station (21)</span>
+            <span><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px solid #38bdf8;"></span>Verified Gym Station / Rack (39)</span>
+            <span><span class="swatch" style="background:rgba(167,139,250,0.22);border:1px dashed #a78bfa;"></span>Custom / Unmapped</span>
             <span><span class="swatch" style="background:rgba(244,63,94,0.32);border:1px solid #f43f5e;"></span>Footprint Overlap</span>
           </div>
           <span id="cursor-coords" class="mono">X: -- m · Y: -- m</span>
         </div>
 
         <div class="canvas-box">
-          <svg id="blueprint-svg" class="studio-svg" viewBox="0 0 890 740" aria-label="Interactive true-scale gym blueprint"></svg>
+          <svg id="blueprint-svg" class="studio-svg" viewBox="0 0 1120 740" aria-label="Interactive true-scale gym blueprint"></svg>
         </div>
 
         <div class="canvas-foot">
@@ -390,7 +390,7 @@
                 <span class="lbl" style="margin:0;">Official Matrix Lookup</span>
                 <span id="spec-pill" class="spec-pill mono"></span>
               </div>
-              <input id="catalog-search" type="text" placeholder="Filter 42 Matrix models (e.g. leg press, G7, torso, shoulder)..." />
+              <input id="catalog-search" type="text" placeholder="Filter 61 Matrix models (e.g. hip thrust, G7, sensopro, rower)..." />
               <select id="catalog-select" size="5" class="mono"></select>
               <div id="model-detail" class="model-detail"></div>
             </div>
@@ -403,9 +403,9 @@
               <div>
                 <label class="lbl" for="in-mapped">Category</label>
                 <select id="in-mapped">
-                  <option value="sec1">Sec 1–2 · Coached Lift</option>
-                  <option value="fixture">Sec 1–2 · Verified Station / Rack</option>
-                  <option value="sec2">Sec 3 · Cardio / Unmapped</option>
+                  <option value="sec1">Coached Station (App Plan)</option>
+                  <option value="fixture">Verified Gym Station / Rack</option>
+                  <option value="sec2">Custom / Unmapped</option>
                 </select>
               </div>
             </div>
@@ -457,7 +457,7 @@
           <!-- TAB 2: Room & Wall Dimensions -->
           <div id="panel-room" class="panel is-hidden">
             <div class="model-detail">
-              Coordinates in meters (`0,0` = North-West corner; Middle Section runs along raw concrete core wall `y = 12.1m` to `x = 20.6m`).
+              Coordinates in meters (`0,0` = North-West corner; U-shaped floor wraps around Central Building Core `x = 9.4..19.4m, y = 0.8..12.1m`).
             </div>
             <div class="grid-2">
               <div>
@@ -507,11 +507,13 @@
           </div>
         </div>
 
-        <!-- Section 3 Photo Tip -->
+        <!-- 100% Verification Summary -->
         <div class="card">
-          <span class="lbl">Next Photos Tip (Section 3 · East Wing)</span>
+          <span class="lbl">100% Photo-Verified · All 3 Gym Wings</span>
           <div class="model-detail" style="line-height:1.5;">
-            Stand just past <strong>Butterfly (`G7-S22`) at the East concrete corner (`x=21m, y=12.5m`)</strong>, hold the phone in <strong>landscape</strong>, and pan across the East Cardio, ClimbMill &amp; Functional Trainer wing!
+            <strong>West Wing (Sec 1)</strong>: Power Rack, Dumbbells, Magnum Plate-Loaded &amp; 4-Stack Crossover ·
+            <strong>Middle Section (Sec 2)</strong>: 12 Matrix Ultra Console stations incl. <code>G7-S79</code> Hip Thrust ·
+            <strong>East Wing (Sec 3)</strong>: 17 Cardio units, 5 Ultra Back/Arm/Delt stations, Functional Trainer, Sensopro &amp; Mat Bay.
           </div>
         </div>
       </aside>
@@ -573,12 +575,20 @@
         { code: 'G7-S75', series: 'Ultra Console', name: 'Hip Abductor', de: 'Abduktoren (Konsole)', widthM: 1.05, depthM: 1.55, stackKg: 90 },
         { code: 'G7-S77', series: 'Ultra Console', name: 'Seated Calf Extension', de: 'Wadenpresse (Konsole)', widthM: 1.07, depthM: 1.56, stackKg: 135 },
         { code: 'G7-S78', series: 'Ultra Console', name: 'Standing Glute Kickback', de: 'Gesässmaschine / Glute (Konsole)', widthM: 0.95, depthM: 1.55, stackKg: 68 },
-        // Cardio & Turf
+        { code: 'G7-S79', series: 'Ultra Console', name: 'Ultra Hip Thrust', de: 'Beckenheben / Hip Thrust (Konsole)', widthM: 1.50, depthM: 1.75, stackKg: 189 },
+        // Cardio, Functional & Turf
+        { code: 'VS-VFT', series: 'Versa Functional', name: 'Functional Trainer (Climbing Arch)', de: 'Functional Trainer / Kabelzugturm', widthM: 1.55, depthM: 1.15, stackKg: 95 },
+        { code: 'SENSOPRO', series: 'Functional & Coord', name: 'Sensopro Luna Coordination Cage', de: 'Sensopro Koordinationssystem', widthM: 1.45, depthM: 2.25 },
+        { code: 'MX-CONNEXUS', series: 'Functional & Coord', name: 'Kettlebell, BOSU & Hanging Mat Rack', de: 'Functional- & Matten-Regal', widthM: 1.40, depthM: 0.85 },
+        { code: 'MG-A69', series: 'Magnum Racks & Benches', name: 'Vertical 10-Pair Hex Dumbbell Tree', de: 'Vertikaler Kurzhantelständer', widthM: 0.65, depthM: 0.65 },
         { code: 'T-ONYX', series: 'Cardio & Turf', name: 'Treadmill', de: 'Laufband · Matrix', widthM: 0.91, depthM: 2.15 },
         { code: 'C-ONYX', series: 'Cardio & Turf', name: 'ClimbMill (Stair Climber)', de: 'Treppensteiger · ClimbMill', widthM: 0.85, depthM: 1.65 },
         { code: 'ROWER', series: 'Cardio & Turf', name: 'Rowing Ergometer', de: 'Rudergerät', widthM: 0.61, depthM: 2.44 },
-        { code: 'U-ONYX', series: 'Cardio & Turf', name: 'Stationary Bike', de: 'Fahrrad-Ergometer', widthM: 0.65, depthM: 1.10 },
-        { code: 'E-ONYX', series: 'Cardio & Turf', name: 'Elliptical / Ascent Trainer', de: 'Crosstrainer', widthM: 0.88, depthM: 1.95 },
+        { code: 'U-ONYX', series: 'Cardio & Turf', name: 'Upright Stationary Bike', de: 'Fahrrad-Ergometer', widthM: 0.65, depthM: 1.10 },
+        { code: 'R-ONYX', series: 'Cardio & Turf', name: 'Recumbent Stationary Bike', de: 'Liegeergometer · Matrix', widthM: 0.75, depthM: 1.65 },
+        { code: 'AIR-BIKE', series: 'Cardio & Turf', name: 'Total Body Cycle / Air Bike', de: 'Air Bike · Ganzkörper-Ergometer', widthM: 0.70, depthM: 1.25 },
+        { code: 'KRANK', series: 'Cardio & Turf', name: 'KRANKcycle Upper-Body Ergometer', de: 'Oberkörper-Ergometer (KRANKcycle)', widthM: 0.75, depthM: 1.35 },
+        { code: 'E-ONYX', series: 'Cardio & Turf', name: 'Ascent Trainer / Elliptical', de: 'Crosstrainer / Ascent Trainer', widthM: 0.88, depthM: 1.95 },
         { code: 'TURF-MAT', series: 'Cardio & Turf', name: 'Stretching / Core Mat', de: 'Mattenbereich', widthM: 1.00, depthM: 1.80 },
       ];
 
@@ -600,7 +610,7 @@
         { id: 'm_smith_incline', label: 'Smith Press', matrixCode: 'MG-PL62', kind: 'sec1', x: 2.2, y: 4.9, w: 2.31, d: 1.11, rot: 90, note: '' },
         { id: 'm_leg_press', label: '45° Leg Press', matrixCode: 'MG-PL70', kind: 'sec1', x: 2.3, y: 8.3, w: 1.71, d: 2.29, rot: 90, note: '' },
         { id: 'm_calf', label: 'Standing Calf', matrixCode: 'MG-PL76', kind: 'sec1', x: 3.1, y: 16.2, w: 0.89, d: 1.38, rot: 90, note: '' },
-        { id: 'm_low_row', label: 'Low Cable Row', matrixCode: 'MG-5STACK', kind: 'sec1', x: 4.8, y: 9.8, w: 0.90, d: 2.00, rot: 270, note: '' },
+        { id: 'm_low_row', label: 'Low Cable Row', matrixCode: 'MG-5STACK', kind: 'sec1', x: 4.8, y: 9.8, w: 0.90, d: 2.00, rot: 90, note: '' },
         { id: 'm_lat_pull', label: 'Lat Pull (Wide)', matrixCode: 'MG-5STACK', kind: 'sec1', x: 8.2, y: 9.3, w: 1.05, d: 1.05, rot: 270, note: '' },
         { id: 'm_pullup', label: 'Lat Pull (V-Grip)', matrixCode: 'MG-5STACK', kind: 'sec1', x: 8.2, y: 10.6, w: 1.05, d: 1.05, rot: 270, note: '' },
         { id: 'm_cable_pull', label: 'Crossover #15–16', matrixCode: 'MG-924', kind: 'sec1', x: 6.8, y: 13.4, w: 1.10, d: 0.95, rot: 0, note: '' },
@@ -627,25 +637,52 @@
         { id: 'm_leg_curl', label: 'Leg Curl', matrixCode: 'G7-S72', kind: 'sec1', x: 14.3, y: 12.9, w: 1.17, d: 1.49, rot: 90, note: '' },
         { id: 'm_lower_back', label: 'Back Ext', matrixCode: 'G7-S52', kind: 'sec1', x: 16.0, y: 12.9, w: 1.20, d: 1.28, rot: 90, note: '' },
         { id: 'm_chest_press', label: 'Chest Press', matrixCode: 'G7-S13', kind: 'sec1', x: 18.2, y: 13.0, w: 1.41, d: 1.40, rot: 180, note: '' },
-        { id: 'm_butterfly', label: 'Butterfly', matrixCode: 'G7-S22', kind: 'sec1', x: 20.2, y: 13.0, w: 1.65, d: 1.44, rot: 180, note: '' },
+        { id: 'm_butterfly', label: 'Butterfly', matrixCode: 'G7-S22', kind: 'sec1', x: 20.2, y: 13.0, w: 1.65, d: 1.44, rot: 90, note: '' },
 
         // South Courtyard Window Row (W -> E)
         { id: 'fx_hip_add', label: 'Hip Adductor', matrixCode: 'G7-S74', kind: 'fixture', x: 8.9, y: 16.2, w: 1.05, d: 1.55, rot: 90, note: '' },
         { id: 'fx_hip_abd', label: 'Hip Abductor', matrixCode: 'G7-S75', kind: 'fixture', x: 10.7, y: 16.2, w: 1.05, d: 1.55, rot: 270, note: '' },
-        { id: 'fx_glute_kick', label: 'Ultra Glute', matrixCode: 'G7-S78', kind: 'fixture', x: 13.0, y: 16.2, w: 0.95, d: 1.55, rot: 270, note: '' },
-        { id: 'm_ab_crunch', label: 'Ab Crunch', matrixCode: 'G7-S51', kind: 'sec1', x: 15.1, y: 16.2, w: 1.21, d: 1.39, rot: 0, note: '' },
+        { id: 'm_hip_thrust', label: 'Hip Thrust', matrixCode: 'G7-S79', kind: 'sec1', x: 13.0, y: 16.1, w: 1.50, d: 1.75, rot: 90, note: '' },
+        { id: 'm_ab_crunch', label: 'Ab Crunch', matrixCode: 'G7-S51', kind: 'sec1', x: 15.3, y: 16.2, w: 1.21, d: 1.39, rot: 0, note: '' },
         { id: 'fx_rotary_torso', label: 'Rotary Torso', matrixCode: 'G7-S55', kind: 'fixture', x: 16.9, y: 16.2, w: 1.18, d: 1.25, rot: 180, note: '' },
         { id: 'm_shoulder_press', label: 'Shoulder Press', matrixCode: 'G7-S23', kind: 'sec1', x: 19.9, y: 16.1, w: 1.45, d: 1.50, rot: 90, note: '' },
 
-        // Section 3: East Cardio & Functional Wing (Partial Preview — Awaiting Section 3 Photos)
-        { id: 'fx_ellip_1', label: 'Elliptical 1', matrixCode: 'E-ONYX', kind: 'sec2', x: 22.6, y: 15.9, w: 0.88, d: 1.95, rot: 90, note: '' },
-        { id: 'fx_ellip_2', label: 'Elliptical 2', matrixCode: 'E-ONYX', kind: 'sec2', x: 24.8, y: 15.9, w: 0.88, d: 1.95, rot: 90, note: '' },
-        { id: 'c_rower', label: 'Rower', matrixCode: 'ROWER', kind: 'sec2', x: 26.2, y: 13.4, w: 0.61, d: 2.44, rot: 0, note: '' },
-        { id: 'c_treadmill', label: 'Treadmills', matrixCode: 'T-ONYX', kind: 'sec2', x: 25.8, y: 9.2, w: 0.91, d: 2.15, rot: 90, note: '' },
-        { id: 'c_bike', label: 'Cycle / AirBike', matrixCode: 'U-ONYX', kind: 'sec2', x: 23.6, y: 9.8, w: 0.65, d: 1.10, rot: 90, note: '' },
-        { id: 'c_climbmill', label: 'ClimbMill', matrixCode: 'C-ONYX', kind: 'sec2', x: 21.8, y: 7.6, w: 0.85, d: 1.65, rot: 270, note: '' },
-        { id: 'm_hip_thrust', label: 'Hip Thrust (Unmapped)', matrixCode: 'MG-PL78', kind: 'sec2', x: 23.4, y: 5.2, w: 1.33, d: 1.68, rot: 0, note: '' },
-        { id: 'm_abs_mat', label: 'Mat Core', matrixCode: 'TURF-MAT', kind: 'sec2', x: 25.8, y: 4.2, w: 1.00, d: 1.80, rot: 0, note: '' },
+        // Section 3 (East Wing): Photo-Verified in `PXL_20261205_094436..094534`
+        // West Core Wall (N -> S — ClimbMills, Ultra Row, & Ultra Lat all face West 270°)
+        { id: 'fx_swiss_balls', label: 'Swiss Balls', matrixCode: 'TURF-MAT', kind: 'fixture', x: 19.95, y: 1.4, w: 0.75, d: 0.85, rot: 90, note: '' },
+        { id: 'fx_climb_2', label: 'ClimbMill 1', matrixCode: 'C-ONYX', kind: 'fixture', x: 20.3, y: 2.85, w: 0.85, d: 1.65, rot: 270, note: '' },
+        { id: 'c_climbmill', label: 'Stairs (ClimbMill)', matrixCode: 'C-ONYX', kind: 'sec1', x: 20.3, y: 3.9, w: 0.85, d: 1.65, rot: 270, note: '' },
+        { id: 'fx_ultra_row', label: 'Ultra Row', matrixCode: 'G7-S34', kind: 'fixture', x: 20.25, y: 6.0, w: 1.22, d: 1.55, rot: 270, note: '' },
+        { id: 'fx_ultra_lat', label: 'Ultra Lat Pull', matrixCode: 'G7-S33', kind: 'fixture', x: 20.25, y: 7.65, w: 1.45, d: 1.55, rot: 270, note: '' },
+
+        // North Wall & Center Functional / 3-Stack Ultra Arm-Delt Spine (N -> S)
+        { id: 'fx_vert_db', label: 'Hex DB Tree', matrixCode: 'MG-A69', kind: 'fixture', x: 23.48, y: 1.28, w: 0.65, d: 0.65, rot: 180, note: '' },
+        { id: 'm_abs_mat', label: 'Mat Core', matrixCode: 'TURF-MAT', kind: 'sec1', x: 24.95, y: 1.75, w: 1.00, d: 1.65, rot: 90, note: '' },
+        { id: 'fx_func_trainer', label: 'Func Trainer', matrixCode: 'VS-VFT', kind: 'fixture', x: 23.1, y: 3.45, w: 1.55, d: 1.15, rot: 0, note: '' },
+        { id: 'fx_sensopro', label: 'Sensopro Luna', matrixCode: 'SENSOPRO', kind: 'fixture', x: 23.1, y: 5.85, w: 1.45, d: 2.25, rot: 180, note: '' },
+        { id: 'fx_airbike', label: 'Air Bike', matrixCode: 'AIR-BIKE', kind: 'fixture', x: 22.6, y: 8.25, w: 0.70, d: 1.25, rot: 180, note: '' },
+        { id: 'fx_lat_raise', label: 'Lateral Raise', matrixCode: 'G7-S21', kind: 'fixture', x: 22.8, y: 10.6, w: 1.06, d: 1.25, rot: 15, note: '' },
+        { id: 'fx_biceps_curl', label: 'Ultra Biceps', matrixCode: 'G7-S40', kind: 'fixture', x: 21.65, y: 11.95, w: 1.15, d: 1.25, rot: 75, note: '' },
+        { id: 'fx_triceps_press', label: 'Ultra Triceps', matrixCode: 'G7-S42', kind: 'fixture', x: 23.2, y: 12.35, w: 1.18, d: 1.30, rot: 135, note: '' },
+
+        // East Exterior Window Wall (N -> S)
+        { id: 'fx_storage_rack', label: 'KB & Mats', matrixCode: 'MX-CONNEXUS', kind: 'fixture', x: 26.55, y: 1.65, w: 1.40, d: 0.85, rot: 270, note: '' },
+        { id: 'c_rower', label: 'Rower', matrixCode: 'ROWER', kind: 'sec1', x: 25.7, y: 2.8, w: 0.61, d: 2.44, rot: 90, note: '' },
+        { id: 'fx_rower_2', label: 'Rower 2', matrixCode: 'ROWER', kind: 'fixture', x: 25.7, y: 3.55, w: 0.61, d: 2.44, rot: 90, note: '' },
+        { id: 'fx_tread_1', label: 'Treadmill 1', matrixCode: 'T-ONYX', kind: 'fixture', x: 25.95, y: 4.65, w: 0.91, d: 2.15, rot: 90, note: '' },
+        { id: 'c_treadmill', label: 'Treadmill', matrixCode: 'T-ONYX', kind: 'sec1', x: 25.95, y: 5.8, w: 0.91, d: 2.15, rot: 90, note: '' },
+        { id: 'fx_tread_3', label: 'Treadmill 3', matrixCode: 'T-ONYX', kind: 'fixture', x: 25.95, y: 6.95, w: 0.91, d: 2.15, rot: 90, note: '' },
+        { id: 'fx_recumbent_1', label: 'Recumbent 1', matrixCode: 'R-ONYX', kind: 'fixture', x: 26.1, y: 8.35, w: 0.75, d: 1.65, rot: 90, note: '' },
+        { id: 'fx_recumbent_2', label: 'Recumbent 2', matrixCode: 'R-ONYX', kind: 'fixture', x: 26.1, y: 9.35, w: 0.75, d: 1.65, rot: 90, note: '' },
+        { id: 'fx_ellip_1', label: 'Elliptical 1', matrixCode: 'E-ONYX', kind: 'fixture', x: 25.95, y: 10.8, w: 0.88, d: 1.95, rot: 90, note: '' },
+        { id: 'fx_ellip_2', label: 'Elliptical 2', matrixCode: 'E-ONYX', kind: 'fixture', x: 25.95, y: 12.05, w: 0.88, d: 1.95, rot: 90, note: '' },
+        { id: 'fx_ellip_3', label: 'Elliptical 3', matrixCode: 'E-ONYX', kind: 'fixture', x: 25.95, y: 13.3, w: 0.88, d: 1.95, rot: 90, note: '' },
+
+        // South Courtyard Window Row (W -> E from SE Door)
+        { id: 'fx_krankcycle', label: 'KRANKcycle', matrixCode: 'KRANK', kind: 'fixture', x: 22.48, y: 16.2, w: 0.75, d: 1.35, rot: 180, note: '' },
+        { id: 'fx_ubike_1', label: 'Cycle 1', matrixCode: 'U-ONYX', kind: 'fixture', x: 23.68, y: 16.3, w: 0.65, d: 1.10, rot: 180, note: '' },
+        { id: 'c_bike', label: 'Bike', matrixCode: 'U-ONYX', kind: 'sec1', x: 24.8, y: 16.25, w: 0.65, d: 1.10, rot: 180, note: '' },
+        { id: 'fx_ubike_3', label: 'Cycle 3', matrixCode: 'U-ONYX', kind: 'fixture', x: 25.95, y: 16.3, w: 0.65, d: 1.10, rot: 180, note: '' },
       ];
 
       const PILLARS = [
@@ -654,9 +691,14 @@
         { x: 9.35, y: 0.85, w: 0.5, h: 0.5 },
         { x: 6.95, y: 16.65, w: 0.5, h: 0.5 },
         { x: 9.10, y: 11.80, w: 0.60, h: 0.60 },
-        { x: 13.85, y: 16.75, w: 0.45, h: 0.45 },
+        { x: 11.65, y: 16.75, w: 0.45, h: 0.45 },
         { x: 18.90, y: 11.60, w: 0.50, h: 0.50 },
-        { x: 21.30, y: 9.60, w: 0.55, h: 0.55 },
+        { x: 19.40, y: 4.85, w: 0.35, h: 0.40 },
+        { x: 21.40, y: 3.35, w: 0.50, h: 0.50 },
+        { x: 21.40, y: 9.85, w: 0.50, h: 0.50 },
+        { x: 26.80, y: 2.50, w: 0.40, h: 1.40 },
+        { x: 26.80, y: 7.60, w: 0.40, h: 0.35 },
+        { x: 26.80, y: 9.85, w: 0.40, h: 0.40 },
       ];
 
       const PHOTO_RAYS = [
@@ -678,19 +720,28 @@
         { n: 'M7', x: 16.2, y: 14.4, tx: 15.8, ty: 16.5 },
         { n: 'M8', x: 18.2, y: 14.8, tx: 20.6, ty: 12.4 },
         { n: 'M9', x: 19.0, y: 14.4, tx: 19.0, ty: 16.6 },
+        { n: 'E1', x: 18.8, y: 14.5, tx: 23.5, ty: 13.5 },
+        { n: 'E2', x: 20.8, y: 14.2, tx: 25.8, ty: 11.5 },
+        { n: 'E3', x: 23.2, y: 14.2, tx: 22.0, ty: 11.5 },
+        { n: 'E4', x: 23.8, y: 10.2, tx: 22.0, ty: 12.2 },
+        { n: 'E5', x: 23.2, y: 9.6, tx: 22.4, ty: 6.2 },
+        { n: 'E6', x: 20.8, y: 10.2, tx: 20.6, ty: 5.5 },
+        { n: 'E7', x: 21.8, y: 6.2, tx: 20.2, ty: 3.5 },
+        { n: 'E8', x: 21.6, y: 2.2, tx: 25.8, ty: 1.8 },
+        { n: 'E9', x: 24.0, y: 2.2, tx: 25.8, ty: 5.8 },
       ];
 
-      const STORAGE_KEY = 'manegg_floor_studio_v5';
+      const STORAGE_KEY = 'manegg_floor_studio_v7';
       const PX_PER_M = 38;
       const PAD = 28;
 
       function clone(v) { return JSON.parse(JSON.stringify(v)); }
 
       let state = loadStudioState();
-      let viewMode = 'sec12';
+      let viewMode = 'full';
       let showRays = false;
       let activeTab = 'machine';
-      let selectedId = 'm_seated_leg_press';
+      let selectedId = 'm_hip_thrust';
       let dragInfo = null;
       let catalogQuery = '';
 
@@ -886,26 +937,35 @@
         const eastWallX = r.width - 0.8;
         const mappedEastX = Math.min(eastWallX, coreEastX + 2.4);
 
-        const mappedPts = [
-          [0.8, 0.8], [s1W, 0.8],
-          [s1W, r.mirrorJogY], [eastInX, r.mirrorJogY], [eastInX, r.sec2OpenY],
-          [mappedEastX, r.sec2OpenY], [mappedEastX, s1D], [westIn, s1D],
-          [westIn, r.westStepY], [0.8, r.westStepY],
-        ].map(function (pt) { return mx(pt[0]).toFixed(1) + ',' + my(pt[1]).toFixed(1); }).join(' ');
+        const mappedPts = (viewMode === 'full'
+          ? [
+              [0.8, 0.8], [s1W, 0.8],
+              [s1W, r.mirrorJogY], [eastInX, r.mirrorJogY], [eastInX, r.sec2OpenY],
+              [coreEastX, r.sec2OpenY], [coreEastX, 0.8], [eastWallX, 0.8],
+              [eastWallX, s1D], [westIn, s1D],
+              [westIn, r.westStepY], [0.8, r.westStepY],
+            ]
+          : [
+              [0.8, 0.8], [s1W, 0.8],
+              [s1W, r.mirrorJogY], [eastInX, r.mirrorJogY], [eastInX, r.sec2OpenY],
+              [mappedEastX, r.sec2OpenY], [mappedEastX, s1D], [westIn, s1D],
+              [westIn, r.westStepY], [0.8, r.westStepY],
+            ]
+        ).map(function (pt) { return mx(pt[0]).toFixed(1) + ',' + my(pt[1]).toFixed(1); }).join(' ');
 
         const corePts = [
           [s1W, 0.8], [coreEastX, 0.8], [coreEastX, r.sec2OpenY],
           [eastInX, r.sec2OpenY], [eastInX, r.mirrorJogY], [s1W, r.mirrorJogY],
         ].map(function (pt) { return mx(pt[0]).toFixed(1) + ',' + my(pt[1]).toFixed(1); }).join(' ');
 
-        const sec3BoxX = coreEastX + 0.3;
-        const sec3BoxW = Math.max(1, eastWallX - sec3BoxX);
+        const outerWallPts = viewMode === 'full'
+          ? mx(s1W) + ',' + my(0.8) + ' ' + mx(0.8) + ',' + my(0.8) + ' ' + mx(0.8) + ',' + my(r.westStepY) + ' ' + mx(westIn) + ',' + my(r.westStepY) + ' ' + mx(westIn) + ',' + my(s1D) + ' ' + mx(eastWallX) + ',' + my(s1D) + ' ' + mx(eastWallX) + ',' + my(0.8) + ' ' + mx(coreEastX) + ',' + my(0.8)
+          : mx(s1W) + ',' + my(0.8) + ' ' + mx(0.8) + ',' + my(0.8) + ' ' + mx(0.8) + ',' + my(r.westStepY) + ' ' + mx(westIn) + ',' + my(r.westStepY) + ' ' + mx(westIn) + ',' + my(s1D) + ' ' + mx(Math.min(visW - 0.4, eastWallX)) + ',' + my(s1D);
 
         let archSvg = ''
           + '<polygon points="' + mappedPts + '" fill="currentColor" fill-opacity="0.045" />'
           + '<polygon points="' + corePts + '" fill="currentColor" fill-opacity="0.09" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.5" />'
-          + (viewMode === 'full' ? '<rect x="' + mx(sec3BoxX) + '" y="' + my(0.8) + '" width="' + (sec3BoxW * PX_PER_M) + '" height="' + ((s1D - 0.8) * PX_PER_M) + '" rx="8" fill="currentColor" fill-opacity="0.02" stroke="currentColor" stroke-opacity="0.25" stroke-dasharray="6 4" />' : '')
-          + '<polyline points="' + mx(s1W) + ',' + my(0.8) + ' ' + mx(0.8) + ',' + my(0.8) + ' ' + mx(0.8) + ',' + my(r.westStepY) + ' ' + mx(westIn) + ',' + my(r.westStepY) + ' ' + mx(westIn) + ',' + my(s1D) + ' ' + mx(Math.min(visW - 0.4, eastWallX)) + ',' + my(s1D) + '" fill="none" stroke="currentColor" stroke-opacity="0.74" stroke-width="4" stroke-linejoin="miter" />'
+          + '<polyline points="' + outerWallPts + '" fill="none" stroke="currentColor" stroke-opacity="0.74" stroke-width="4" stroke-linejoin="miter" />'
           + '<polyline points="' + mx(s1W) + ',' + my(0.8) + ' ' + mx(s1W) + ',' + my(r.mirrorJogY) + ' ' + mx(eastInX) + ',' + my(r.mirrorJogY) + ' ' + mx(eastInX) + ',' + my(r.sec2OpenY) + ' ' + mx(coreEastX) + ',' + my(r.sec2OpenY) + ' ' + mx(coreEastX) + ',' + my(0.8) + '" fill="none" stroke="currentColor" stroke-opacity="0.74" stroke-width="4" />'
           + '<line x1="' + mx(s1W - 0.14) + '" y1="' + my(1.4) + '" x2="' + mx(s1W - 0.14) + '" y2="' + my(r.mirrorJogY - 0.15) + '" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 3" />'
           + '<line x1="' + mx(eastInX - 0.14) + '" y1="' + my(r.mirrorJogY + 0.2) + '" x2="' + mx(eastInX - 0.14) + '" y2="' + my(r.sec2OpenY - 0.35) + '" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 3" />'
@@ -920,10 +980,24 @@
               ? '<line x1="' + mx(10.6) + '" y1="' + my(s1D) + '" x2="' + mx(13.6) + '" y2="' + my(s1D) + '" stroke="#2dd4bf" stroke-width="5" />'
                 + '<line x1="' + mx(14.5) + '" y1="' + my(s1D) + '" x2="' + mx(17.2) + '" y2="' + my(s1D) + '" stroke="#2dd4bf" stroke-width="5" />'
                 + '<line x1="' + mx(17.7) + '" y1="' + my(s1D) + '" x2="' + mx(20.4) + '" y2="' + my(s1D) + '" stroke="#2dd4bf" stroke-width="5" />'
-                + '<line x1="' + mx(20.85) + '" y1="' + my(s1D) + '" x2="' + mx(21.75) + '" y2="' + my(s1D) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
-                + '<text x="' + mx(21.3) + '" y="' + my(s1D - 0.35) + '" text-anchor="middle" fill="#f59e0b" font-size="9" font-weight="700">SE Door</text>'
+                + '<line x1="' + mx(20.85) + '" y1="' + my(s1D) + '" x2="' + mx(21.85) + '" y2="' + my(s1D) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
+                + '<text x="' + mx(21.35) + '" y="' + my(s1D - 0.35) + '" text-anchor="middle" fill="#f59e0b" font-size="9" font-weight="700">SE Door</text>'
               : '')
-          + (viewMode === 'full' ? '<line x1="' + mx(22.1) + '" y1="' + my(s1D) + '" x2="' + mx(eastWallX - 0.3) + '" y2="' + my(s1D) + '" stroke="#2dd4bf" stroke-width="5" />' : '')
+          + (viewMode === 'full'
+              ? '<line x1="' + mx(22.1) + '" y1="' + my(s1D) + '" x2="' + mx(24.0) + '" y2="' + my(s1D) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(24.35) + '" y1="' + my(s1D) + '" x2="' + mx(eastWallX - 0.5) + '" y2="' + my(s1D) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(eastWallX) + '" y1="' + my(0.95) + '" x2="' + mx(eastWallX) + '" y2="' + my(2.35) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(eastWallX) + '" y1="' + my(4.05) + '" x2="' + mx(eastWallX) + '" y2="' + my(7.5) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(eastWallX) + '" y1="' + my(8.1) + '" x2="' + mx(eastWallX) + '" y2="' + my(9.75) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(eastWallX) + '" y1="' + my(10.35) + '" x2="' + mx(eastWallX) + '" y2="' + my(14.8) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(19.8) + '" y1="' + my(0.8) + '" x2="' + mx(20.75) + '" y2="' + my(0.8) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(22.15) + '" y1="' + my(0.8) + '" x2="' + mx(23.15) + '" y2="' + my(0.8) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(24.75) + '" y1="' + my(0.8) + '" x2="' + mx(eastWallX - 0.25) + '" y2="' + my(0.8) + '" stroke="#2dd4bf" stroke-width="5" />'
+                + '<line x1="' + mx(23.95) + '" y1="' + my(0.96) + '" x2="' + mx(24.6) + '" y2="' + my(0.96) + '" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 3" />'
+                + '<line x1="' + mx(20.95) + '" y1="' + my(0.8) + '" x2="' + mx(21.95) + '" y2="' + my(0.8) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
+                + '<line x1="' + mx(coreEastX) + '" y1="' + my(2.55) + '" x2="' + mx(coreEastX) + '" y2="' + my(3.45) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
+                + '<text x="' + mx(21.45) + '" y="' + my(1.25) + '" text-anchor="middle" fill="#f59e0b" font-size="9" font-weight="700">N Exit</text>'
+              : '')
           + '<line x1="' + mx(1.6) + '" y1="' + my(0.8) + '" x2="' + mx(2.5) + '" y2="' + my(0.8) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
           + '<line x1="' + mx(6.2) + '" y1="' + my(0.8) + '" x2="' + mx(7.1) + '" y2="' + my(0.8) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
           + '<line x1="' + mx(7.7) + '" y1="' + my(0.8) + '" x2="' + mx(8.6) + '" y2="' + my(0.8) + '" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" />'
@@ -937,7 +1011,7 @@
               ? '<text x="' + mx((s1W + coreEastX) / 2) + '" y="' + my(6.4) + '" text-anchor="middle" fill="currentColor" fill-opacity="0.48" font-size="11" font-weight="700">Building Core · Raw Concrete Wall (y = ' + r.sec2OpenY + 'm)</text>'
                 + '<text x="' + mx((eastInX + coreEastX) / 2 + 0.6) + '" y="' + my(14.65) + '" text-anchor="middle" fill="currentColor" fill-opacity="0.48" font-size="10.5" font-weight="700">Middle Section · 12 Matrix Ultra Console Stations (Verified)</text>'
               : '')
-          + (viewMode === 'full' ? '<text x="' + mx(sec3BoxX + sec3BoxW / 2) + '" y="' + my(1.8) + '" text-anchor="middle" fill="currentColor" fill-opacity="0.55" font-size="11" font-weight="700">Section 3 · Cardio &amp; Functional</text>' : '');
+          + (viewMode === 'full' ? '<text x="' + mx(23.85) + '" y="' + my(14.65) + '" text-anchor="middle" fill="currentColor" fill-opacity="0.55" font-size="10.5" font-weight="700">East Wing · Cardio, Ultra &amp; Functional (Verified)</text>' : '');
 
         const overlaps = findOverlaps(state.items);
         const overlapEl = document.getElementById('overlap-status');
@@ -950,8 +1024,8 @@
         }
 
         const visibleItems = state.items.filter(function (it) {
-          if (viewMode === 'sec1') return it.kind !== 'sec2' && it.x <= s1W + 0.1 && !(it.y > r.sec2OpenY - 0.2 && it.x > 8.4);
-          if (viewMode === 'sec12') return it.kind !== 'sec2';
+          if (viewMode === 'sec1') return it.x <= s1W + 0.1 && !(it.y > r.sec2OpenY - 0.2 && it.x > 8.4);
+          if (viewMode === 'sec12') return it.x <= coreEastX + 1.4 && (it.y > r.sec2OpenY - 0.2 || it.x <= s1W + 0.1);
           return true;
         });
 
@@ -994,8 +1068,7 @@
 
         const raysSvg = showRays
           ? PHOTO_RAYS.filter(function (c) { return c.x <= visW; }).map(function (c) {
-              const isM = c.n.indexOf('M') === 0;
-              const col = isM ? '#38bdf8' : '#f59e0b';
+              const col = c.n.indexOf('E') === 0 ? '#10b981' : c.n.indexOf('M') === 0 ? '#38bdf8' : '#f59e0b';
               return '<g pointer-events="none">'
                 + '<line x1="' + mx(c.x).toFixed(1) + '" y1="' + my(c.y).toFixed(1) + '" x2="' + mx(c.tx).toFixed(1) + '" y2="' + my(c.ty).toFixed(1) + '" stroke="' + col + '" stroke-width="2" stroke-dasharray="4 3" />'
                 + '<circle cx="' + mx(c.x).toFixed(1) + '" cy="' + my(c.y).toFixed(1) + '" r="9.5" fill="' + col + '" />'
