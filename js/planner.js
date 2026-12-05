@@ -46,8 +46,8 @@ export const SPLIT_TEMPLATES = {
     family: 'upper',
     name: 'Upper Pull, Chest & Core',
     short: 'A · Upper + Core',
-    candidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_abs_mat', 'm_cable_pull', 'm_butterfly'],
-    hypertrophyCandidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_butterfly', 'm_ab_crunch', 'm_cable_pull'],
+    candidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_abs_mat', 'm_reverse_fly', 'm_butterfly'],
+    hypertrophyCandidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_butterfly', 'm_ab_crunch', 'm_reverse_fly'],
     cardioMode: 'zone2',
   },
   finger_safe_lower: {
@@ -56,8 +56,8 @@ export const SPLIT_TEMPLATES = {
     family: 'lower',
     name: 'Lower Body, Posterior & Shoulders',
     short: 'B · Lower + Shoulders',
-    candidates: ['m_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_cable_pull', 'm_lower_back', 'm_calf'],
-    hypertrophyCandidates: ['m_seated_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_leg_ext', 'm_calf', 'm_cable_pull'],
+    candidates: ['m_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_reverse_fly', 'm_lower_back', 'm_calf'],
+    hypertrophyCandidates: ['m_seated_leg_press', 'm_leg_curl', 'm_shoulder_press', 'm_leg_ext', 'm_calf', 'm_reverse_fly'],
     cardioMode: 'zone2',
   },
   power_vo2: {
@@ -76,8 +76,8 @@ export const SPLIT_TEMPLATES = {
     family: 'recovery',
     name: 'Active Recovery · Cardio & Core',
     short: 'Recovery',
-    candidates: ['m_abs_mat', 'm_cable_pull', 'm_calf'],
-    hypertrophyCandidates: ['m_abs_mat', 'm_cable_pull', 'm_calf'],
+    candidates: ['m_abs_mat', 'm_reverse_fly', 'm_calf'],
+    hypertrophyCandidates: ['m_abs_mat', 'm_reverse_fly', 'm_calf'],
     cardioMode: 'dedicated',
   },
 };
@@ -120,8 +120,8 @@ export const CADENCE_SPLIT_TEMPLATES = {
     family: 'upper',
     name: 'Upper A · Lat Pull, Chest & Shoulders',
     short: 'U1 · Upper Push/Pull',
-    candidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_cable_pull'],
-    hypertrophyCandidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_cable_pull'],
+    candidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_reverse_fly'],
+    hypertrophyCandidates: ['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_reverse_fly'],
     cardioMode: 'zone2',
   },
   lower_b: {
@@ -140,8 +140,8 @@ export const CADENCE_SPLIT_TEMPLATES = {
     family: 'upper',
     name: 'Upper B · Neutral Pull, Incline & Rear Delt',
     short: 'U2 · Upper Sculpt',
-    candidates: ['m_pullup', 'm_smith_incline', 'm_low_row', 'm_cable_pull', 'm_shoulder_press', 'm_butterfly'],
-    hypertrophyCandidates: ['m_pullup', 'm_smith_incline', 'm_low_row', 'm_cable_pull', 'm_shoulder_press', 'm_butterfly'],
+    candidates: ['m_pullup', 'm_smith_incline', 'm_low_row', 'm_reverse_fly', 'm_shoulder_press', 'm_butterfly'],
+    hypertrophyCandidates: ['m_pullup', 'm_smith_incline', 'm_low_row', 'm_reverse_fly', 'm_shoulder_press', 'm_butterfly'],
     cardioMode: 'vo2_4x3',
   },
 };
@@ -753,7 +753,7 @@ function estimateSetsDurationSec(sets) {
 
 function buildSplitCandidateIds(split, athlete, maxLifts) {
   if (split.cardioMode === 'dedicated') {
-    return [...(split.candidates || ['m_abs_mat', 'm_cable_pull', 'm_calf'])];
+    return [...(split.candidates || ['m_abs_mat', 'm_reverse_fly', 'm_calf'])];
   }
 
   const activeGoals = normalizeAthleteGoals(athlete);
@@ -850,7 +850,7 @@ function buildSplitCandidateIds(split, athlete, maxLifts) {
         'm_low_row',
         'm_shoulder_press',
         'm_butterfly',
-        'm_cable_pull',
+        'm_reverse_fly',
       ]);
     }
 
@@ -929,7 +929,7 @@ function buildSplitCandidateIds(split, athlete, maxLifts) {
     }
 
     case 'upper_a': {
-      return dedup(['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_cable_pull']);
+      return dedup(['m_lat_pull', 'm_chest_press', 'm_low_row', 'm_shoulder_press', 'm_butterfly', 'm_reverse_fly']);
     }
 
     case 'lower_b': {
@@ -949,8 +949,8 @@ function buildSplitCandidateIds(split, athlete, maxLifts) {
 
     case 'upper_b': {
       return hasFocus('push')
-        ? dedup(['m_pullup', 'm_smith_incline', 'm_low_row', 'm_shoulder_press', 'm_cable_pull', 'm_butterfly'])
-        : dedup(['m_pullup', 'm_smith_incline', 'm_low_row', 'm_cable_pull', 'm_shoulder_press', 'm_butterfly']);
+        ? dedup(['m_pullup', 'm_smith_incline', 'm_low_row', 'm_shoulder_press', 'm_reverse_fly', 'm_butterfly'])
+        : dedup(['m_pullup', 'm_smith_incline', 'm_low_row', 'm_reverse_fly', 'm_shoulder_press', 'm_butterfly']);
     }
 
     default:
@@ -1684,10 +1684,6 @@ export function buildStationSwapProposals(state, session, stepIndex = session?.c
         bioScore += 30 * Math.min(targetMachine.muscles[mus], c.muscles[mus]);
       }
     }
-    // Matrix G7-S22 Butterfly has overhead cam positions for Rear-Delt Reverse Fly
-    const reverseFlyMatch =
-      c.id === 'm_butterfly' && (targetMachine.muscles?.rear_delt || 0) >= 0.5;
-    if (reverseFlyMatch) bioScore += 28;
     // Sled & Seated Leg Press support toe-press calf raises when Standing Calf is busy
     const sledCalfMatch =
       targetMachine.id === 'm_calf' && (c.id === 'm_leg_press' || c.id === 'm_seated_leg_press');
@@ -1703,9 +1699,7 @@ export function buildStationSwapProposals(state, session, stepIndex = session?.c
       : fallbackAffinity + bioScore - walkMeters * 0.6;
 
     let matchLabel = c.muscleTag || 'Open station';
-    if (reverseFlyMatch) {
-      matchLabel = 'Reverse Fly (Rear Delt)';
-    } else if (sledCalfMatch) {
+    if (sledCalfMatch) {
       matchLabel = 'Toe-press calf / legs';
     } else if (sameMovement && c.loadType !== 'cardio') {
       matchLabel = `Direct match · ${c.muscleTag}`;
@@ -1778,13 +1772,7 @@ export function swapStepToMachine(state, session, stepIndex, newStationId, opts 
   const athlete = state.athlete;
   const readiness = session.readiness || evaluateReadiness(athlete, null, now);
   const pinnedCue = athlete.formNotes?.[newM.id]?.pinnedCue || '';
-  const reverseFlySwap =
-    newM.id === 'm_butterfly' && (oldM.muscles?.rear_delt || 0) >= 0.5;
-  const effectiveCue =
-    pinnedCue ||
-    (reverseFlySwap
-      ? 'Set overhead cams to rear holes · Sit facing pad & sweep arms wide for rear delts'
-      : newM.cue);
+  const effectiveCue = pinnedCue || newM.cue;
 
   const doneWorkCount =
     step.type === 'lift'
@@ -2367,7 +2355,7 @@ export function buildSessionExtensionOptions(state, session, now = Date.now()) {
         else val -= 35;
         if (
           [
-            'm_cable_pull',
+            'm_reverse_fly',
             'm_hip_thrust',
             'm_calf',
             'm_butterfly',
@@ -3286,6 +3274,8 @@ export function adaptSessionForTemporaryGroup(state, session, peerSnap, now = Da
                 } else {
                   cost += 5000; // Avoid sharing heavy plate-loaded station with different plate loads!
                 }
+              } else if (j < peerLifts.length && sharesPhysicalStation(myM, peerM)) {
+                cost += 250; // Stagger different cam/handle setups on the same physical seat!
               } else {
                 cost += distanceMeters(myM, peerM, floorOverrides) * 1.4;
                 if (myM.zone === peerM.zone) cost -= 5;

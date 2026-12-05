@@ -1876,12 +1876,9 @@ export function renderFormModalBody(state, session, formUi = {}) {
   }
 
   if (tab === 'guide') {
-    const pivotHeading =
-      machine.id === 'm_cable_pull'
-        ? 'Tower &amp; Pulley:'
-        : ['m_calf', 'm_abs_mat', 'c_treadmill', 'c_climbmill'].includes(machine.id)
-        ? 'Key Setup:'
-        : 'Seat &amp; Pivot:';
+    const pivotHeading = ['m_calf', 'm_abs_mat', 'c_treadmill', 'c_climbmill'].includes(machine.id)
+      ? 'Key Setup:'
+      : 'Seat &amp; Pivot:';
     return `
       <div class="sheet-section" style="gap:12px;">
         ${tabsHtml}

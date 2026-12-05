@@ -352,7 +352,7 @@
         <div class="legend-bar">
           <div class="legend-items">
             <span><span class="swatch" style="background:rgba(245,158,11,0.32);border:1px solid #f59e0b;"></span>Coached Station (21)</span>
-            <span><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px solid #38bdf8;"></span>Verified Gym Station / Rack (39)</span>
+            <span><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px solid #38bdf8;"></span>Verified Gym Station / Rack (40)</span>
             <span><span class="swatch" style="background:rgba(167,139,250,0.22);border:1px dashed #a78bfa;"></span>Custom / Unmapped</span>
             <span><span class="swatch" style="background:rgba(244,63,94,0.32);border:1px solid #f43f5e;"></span>Footprint Overlap</span>
           </div>
@@ -613,7 +613,6 @@
         { id: 'm_low_row', label: 'Low Cable Row', matrixCode: 'MG-5STACK', kind: 'sec1', x: 4.8, y: 9.8, w: 0.90, d: 2.00, rot: 90, note: '' },
         { id: 'm_lat_pull', label: 'Lat Pull (Wide)', matrixCode: 'MG-5STACK', kind: 'sec1', x: 8.2, y: 9.3, w: 1.05, d: 1.05, rot: 270, note: '' },
         { id: 'm_pullup', label: 'Lat Pull (V-Grip)', matrixCode: 'MG-5STACK', kind: 'sec1', x: 8.2, y: 10.6, w: 1.05, d: 1.05, rot: 270, note: '' },
-        { id: 'm_cable_pull', label: 'Crossover #15–16', matrixCode: 'MG-924', kind: 'sec1', x: 6.8, y: 13.4, w: 1.10, d: 0.95, rot: 0, note: '' },
 
         // Section 1 Verified Racks, Benches & Seated Calf
         { id: 'fx_hyper', label: '45° Back Ext', matrixCode: 'MG-A52', kind: 'fixture', x: 1.9, y: 1.9, w: 0.76, d: 1.34, rot: 90, note: '' },
@@ -628,6 +627,7 @@
         { id: 'fx_inc_bb', label: 'Incline Barbell', matrixCode: 'MG-A79', kind: 'fixture', x: 3.1, y: 14.2, w: 1.28, d: 1.75, rot: 90, note: '' },
         { id: 'fx_ghd', label: 'GHD Bench', matrixCode: 'MG-A96', kind: 'fixture', x: 5.6, y: 16.2, w: 0.85, d: 1.73, rot: 0, note: '' },
         { id: 'fx_4stack', label: '4-Stack Core', matrixCode: 'MG-5STACK', kind: 'fixture', x: 6.8, y: 9.8, w: 1.35, d: 1.35, rot: 0, note: '' },
+        { id: 'fx_crossover', label: 'Crossover #1–19', matrixCode: 'MG-924', kind: 'fixture', x: 6.8, y: 13.4, w: 1.10, d: 0.95, rot: 0, note: '' },
         { id: 'fx_seated_calf', label: 'Seated Calf', matrixCode: 'MG-PL77', kind: 'fixture', x: 8.0, y: 14.5, w: 0.76, d: 1.45, rot: 290, note: '' },
 
         // Middle Section (Section 2): All 12 Photo-Verified Matrix Ultra Stations (`PXL_20261129_*.jpg`)
@@ -637,7 +637,8 @@
         { id: 'm_leg_curl', label: 'Leg Curl', matrixCode: 'G7-S72', kind: 'sec1', x: 14.3, y: 12.9, w: 1.17, d: 1.49, rot: 90, note: '' },
         { id: 'm_lower_back', label: 'Back Ext', matrixCode: 'G7-S52', kind: 'sec1', x: 16.0, y: 12.9, w: 1.20, d: 1.28, rot: 90, note: '' },
         { id: 'm_chest_press', label: 'Chest Press', matrixCode: 'G7-S13', kind: 'sec1', x: 18.2, y: 13.0, w: 1.41, d: 1.40, rot: 180, note: '' },
-        { id: 'm_butterfly', label: 'Butterfly', matrixCode: 'G7-S22', kind: 'sec1', x: 20.2, y: 13.0, w: 1.65, d: 1.44, rot: 90, note: '' },
+        { id: 'm_butterfly', label: 'Butterfly', matrixCode: 'G7-S22', kind: 'sec1', x: 20.2, y: 12.6, w: 1.50, d: 1.40, rot: 90, note: '' },
+        { id: 'm_reverse_fly', label: 'Reverse Fly', matrixCode: 'G7-S22', kind: 'sec1', x: 20.2, y: 13.6, w: 1.50, d: 1.05, rot: 270, note: '' },
 
         // South Courtyard Window Row (W -> E)
         { id: 'fx_hip_add', label: 'Hip Adductor', matrixCode: 'G7-S74', kind: 'fixture', x: 8.9, y: 16.2, w: 1.05, d: 1.55, rot: 90, note: '' },
@@ -731,7 +732,7 @@
         { n: 'E9', x: 24.0, y: 2.2, tx: 25.8, ty: 5.8 },
       ];
 
-      const STORAGE_KEY = 'manegg_floor_studio_v7';
+      const STORAGE_KEY = 'manegg_floor_studio_v8';
       const PX_PER_M = 38;
       const PAD = 28;
 
@@ -741,7 +742,7 @@
       let viewMode = 'full';
       let showRays = false;
       let activeTab = 'machine';
-      let selectedId = 'm_hip_thrust';
+      let selectedId = 'm_reverse_fly';
       let dragInfo = null;
       let catalogQuery = '';
 
@@ -791,12 +792,14 @@
       function findOverlaps(items) {
         const colliding = new Set();
         const stackGroup = new Set(['fx_4stack', 'm_low_row', 'm_lat_pull', 'm_pullup']);
+        const g7FlyGroup = new Set(['m_butterfly', 'm_reverse_fly']);
         for (let i = 0; i < items.length; i++) {
           const a = items[i];
           const ba = effectiveBox(a);
           for (let j = i + 1; j < items.length; j++) {
             const b = items[j];
             if (stackGroup.has(a.id) && stackGroup.has(b.id)) continue;
+            if (g7FlyGroup.has(a.id) && g7FlyGroup.has(b.id)) continue;
             const bb = effectiveBox(b);
             const ox = Math.min(ba.x2, bb.x2) - Math.max(ba.x1, bb.x1);
             const oy = Math.min(ba.y2, bb.y2) - Math.max(ba.y1, bb.y1);

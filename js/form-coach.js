@@ -292,51 +292,52 @@ export const MACHINE_GUIDES = {
     ],
   },
 
-  m_cable_pull: {
-    pivot: 'Free-cable station (ignore pushdown/curl sticker on post) · Slide yellow pin to #15–17 (eye height)',
+  m_reverse_fly: {
+    pivot: 'Pull both overhead yellow cam pins & lock arms into the rear REAR DELT holes · Sit facing pad',
     steps: [
-      'Ignore the pushdown/curl sample sticker on the post — pull the yellow carriage pin and slide the pulley up the numbered chrome column (#1–19) to #15–17 (eye level)',
-      'Clip on the black braided rope with rubber balls (usually on the north bridge column; or clip two single D-straps together)',
-      'Hold rope ends with thumbs pointing back toward your face, step back 1 step, and pull apart toward your forehead so wrists finish behind ears',
+      'Pull each overhead yellow cam pin and swing both arms all the way forward into the REAR DELT numbered holes',
+      'Adjust seat height so the horizontal rear-delt grips sit at shoulder level when your chest rests against the pad',
+      'Keep chest glued to the pad with a soft 15° elbow bend and sweep arms wide backward, pausing 1s between shoulder blades',
     ],
-    feel: 'Rear delts, upper back & rotator cuff',
-    avoid: 'Following the curl/pushdown sticker, leaving pulley low, or leaning way back',
+    feel: 'Rear delts, rhomboids & mid-traps',
+    avoid: 'Shrugging upper traps toward ears or heaving torso backward off the chest pad',
     issues: [
       {
-        id: 'placard_no_rope',
-        chip: 'Sticker shows curls / no rope attached',
-        keywords: ['sticker', 'instruction', 'placard', 'curl', 'tricep', 'pushdown', 'rope', 'strap', 'handle', 'wrong'],
-        cause: 'Matrix prints only generic high-pushdown & low-curl examples on universal Adjustable Pulley columns, and the carriage is often parked near the floor with a single strap.',
+        id: 'revfly_cams',
+        chip: 'Arms start wide / set for chest fly',
+        keywords: ['cam', 'wide', 'chest', 'butterfly', 'pin', 'mode', 'setup', 'handle'],
+        cause: 'Overhead cam arms are still pinned in the outer Chest Pec Fly holes instead of the front Rear Delt holes.',
         fixes: [
-          'Use either Adjustable Pulley column on the cable bridge — pull the yellow spring pin and slide the carriage up to #15–17 (eye height)',
-          'Grab the black braided triceps rope from the opposite bridge column, or clip 2 single black nylon D-straps onto the carabiner',
+          'Pull the yellow spring pin on top of each overhead arm and swing both arms all the way together in front of the chest pad (REAR DELT numbers)',
+          'Sit facing the chest pad and hold the horizontal grips (palms down) or vertical grips (thumbs up)',
         ],
-        pinCue: 'Pulley #15–17 · Clip rope or 2 straps · Pull to forehead',
+        pinCue: 'Both overhead cams in REAR DELT holes · Sit facing pad',
         suggestDropLoad: false,
       },
       {
-        id: 'low_back_lean',
-        chip: 'Pulling with back / leaning',
-        keywords: ['lean', 'back', 'lat', 'heavy', 'momentum'],
-        cause: 'Stack is too heavy for small external rotators, recruiting lats.',
+        id: 'revfly_traps',
+        chip: 'Neck / upper traps tensing',
+        keywords: ['neck', 'trap', 'traps', 'shrug', 'heavy'],
+        cause: 'Seat is set too high (putting hands below mid-chest) or weight is slightly heavy, recruiting upper traps.',
         fixes: [
-          'Drop 1–2 pins; stand tall in staggered stance',
-          'Finish in a "double biceps" pose so wrists beat elbows backward',
+          'Lower the seat 1 click so the horizontal handles line up directly with the front of your shoulders',
+          'Drop 1–2 top-dial clicks and lead outward with the back of your wrists rather than shrugging',
         ],
-        pinCue: 'Lighter pin · Wrists finish behind elbows',
+        pinCue: 'Handles at shoulder height · Shoulders down away from ears',
         suggestDropLoad: true,
       },
       {
-        id: 'facepull_traps',
-        chip: 'Neck / upper traps tensing',
-        keywords: ['neck', 'trap', 'traps', 'shrug'],
-        cause: 'Gripping overhand (thumbs inward) or setting the pulley too low forces shoulders to shrug.',
+        id: 'revfly_pinch',
+        chip: 'Shoulder joint pinching',
+        keywords: ['pinch', 'shoulder', 'pain', 'joint', 'impinge'],
+        cause: 'Internal rotation on the horizontal grips or sweeping too far past torso plane.',
         fixes: [
-          'Set pulley slightly higher (#16–17, forehead level) and grip with thumbs pointing backward',
-          'Keep ribs down and spread the rope wide past your ears',
+          'Switch to the vertical neutral handles (thumbs pointing up) for extra subacromial space',
+          'Stop the backward sweep in line with your torso rather than yanking past it',
         ],
-        pinCue: 'Pulley #16–17 · Thumbs back · Spread rope past ears',
+        pinCue: 'Use vertical thumbs-up grips · Stop in line with torso',
         suggestDropLoad: true,
+        swapId: 'm_low_row',
       },
     ],
   },
@@ -976,22 +977,19 @@ export function renderFormDiagramSvg(machine) {
       `;
       break;
 
-    case 'm_cable_pull':
+    case 'm_reverse_fly':
       art = `
-        <line x1="26" y1="10" x2="26" y2="92" stroke="var(--border-strong)" stroke-width="4" stroke-linecap="round"/>
-        <line x1="36" y1="12" x2="36" y2="92" stroke="var(--text-muted)" stroke-width="3.5" stroke-linecap="round"/>
-        <path d="M34 18 H38 M34 26 H38 M34 36 H38 M34 46 H38 M34 56 H38 M34 66 H38 M34 76 H38 M34 86 H38" stroke="var(--surface)" stroke-width="1.2"/>
-        <line x1="20" y1="26" x2="32" y2="26" stroke="var(--warning)" stroke-width="3" stroke-linecap="round"/>
-        <circle cx="39" cy="26" r="4.8" fill="var(--warning)"/>
-        <text x="4" y="29" font-size="8.5" font-weight="800" fill="var(--warning)">#16</text>
-        <line x1="44" y1="26" x2="82" y2="26" stroke="var(--text-muted)" stroke-width="2.4" stroke-dasharray="4 3"/>
-        <path d="M82 26 L106 18 M82 26 L106 34" fill="none" stroke="var(--warning)" stroke-width="2.8" stroke-linecap="round"/>
-        <circle cx="107" cy="18" r="2.8" fill="var(--text)"/>
-        <circle cx="107" cy="34" r="2.8" fill="var(--text)"/>
-        <path d="M122 34 L122 66 L106 90 M122 66 L136 90 M107 18 L132 34 L122 38 L107 34" fill="none" stroke="var(--text)" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="122" cy="22" r="7.2" fill="var(--text)"/>
-        <circle cx="122" cy="38" r="4.5" fill="var(--accent)"/>
-        <path d="M68 44 L96 44 M90 39 L97 44 L90 49" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="88" y1="14" x2="88" y2="30" stroke="var(--border-strong)" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="80" cy="18" r="3.2" fill="var(--warning)"/>
+        <circle cx="96" cy="18" r="3.2" fill="var(--warning)"/>
+        <rect x="78" y="34" width="20" height="28" rx="4" fill="none" stroke="var(--border-strong)" stroke-width="3.5"/>
+        <circle cx="88" cy="30" r="7.2" fill="var(--text)"/>
+        <line x1="88" y1="40" x2="88" y2="84" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round"/>
+        <path d="M88 46 Q64 38 40 48 M88 46 Q112 38 136 48" fill="none" stroke="var(--text)" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="72" cy="44" r="4.8" fill="var(--accent)"/>
+        <circle cx="104" cy="44" r="4.8" fill="var(--accent)"/>
+        <path d="M68 68 Q52 68 38 56 M45 55 L37 55 L40 62" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M108 68 Q124 68 138 56 M131 55 L139 55 L136 62" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
       `;
       break;
 

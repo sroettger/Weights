@@ -795,9 +795,9 @@ export function prescribeStation(machine, athlete, readiness, opts = {}) {
         rawSets = 3;
       }
     } else {
-      // Tier 4: Scapular cuff, core, calves, single-joint — NEVER drop below 10 reps!
-      [repMin, repMax] = machine.id === 'm_cable_pull' ? [12, 15] : meso.isolationWindow;
-      rawSets = wantsMuscle || machine.id === 'm_cable_pull' || machine.movement === 'core' ? 3 : 2;
+      // Tier 4: Scapular cuff / rear delt, core, calves, single-joint — NEVER drop below 10 reps!
+      [repMin, repMax] = machine.id === 'm_reverse_fly' ? [12, 15] : meso.isolationWindow;
+      rawSets = wantsMuscle || machine.id === 'm_reverse_fly' || machine.movement === 'core' ? 3 : 2;
     }
   } else {
     // Build Muscle, Lose Fat, Cardio & Stamina, Body Recomp (5-week 4:1 progressive + deload cycle)
@@ -1247,7 +1247,7 @@ export function describeSetEffortTarget({
   const isLastSet = totalWorkSets >= 2 && workNumber >= totalWorkSets;
   const isClimberGripPull = Boolean(isClimber && (machine?.jointStress?.fingers || 0) >= 0.45);
   const isSafeFailureIsolation = Boolean(
-    machine && !machine.compound && machine.id !== 'm_lower_back' && machine.id !== 'm_cable_pull'
+    machine && !machine.compound && machine.id !== 'm_lower_back' && machine.id !== 'm_reverse_fly'
   );
   const isGuidedStackCompound = Boolean(
     machine && machine.compound && machine.loadType === 'stack' && !isClimberGripPull
@@ -1365,8 +1365,8 @@ export function describeSetEffortTarget({
         };
   }
 
-  // 5. Face Pull / rotator cuff posture
-  if (machine?.id === 'm_cable_pull') {
+  // 5. Reverse Butterfly / rear-delt posture
+  if (machine?.id === 'm_reverse_fly') {
     return {
       rirText: isPeakOrPushWeek ? '1 RIR' : '1–2 RIR',
       dockCue: isPeakOrPushWeek ? 'Strict form · ~1 in tank' : 'Strict form · 1–2 in tank',

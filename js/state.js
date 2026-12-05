@@ -12,7 +12,7 @@ import {
 } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
-export const APP_VERSION = 'v53';
+export const APP_VERSION = 'v54';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -45,6 +45,7 @@ function buildSeedLifts(now) {
     m_chest_press: { weight: 36, reps: 10, daysAgo: 5 },
     m_smith_incline: { weight: 7.5, reps: 8, daysAgo: 5 },
     m_butterfly: { weight: 29.3, reps: 12, daysAgo: 5 },
+    m_reverse_fly: { weight: 22.5, reps: 12, daysAgo: 5 },
   };
 
   const lifts = {};
@@ -132,25 +133,39 @@ export function upgradeLiftsMap(rawLifts = {}, fallbackLifts = {}) {
 
 /**
  * Upgrade any in-progress activeSession in place so mid-workout page reloads immediately
- * display exact Matrix pin + 2.3 kg add-on settings without losing logged sets!
+ * display exact Matrix pin + dial settings and migrate retired Face Pull (`m_cable_pull`)
+ * steps cleanly to Reverse Butterfly (`m_reverse_fly`) without losing logged sets!
  */
 function upgradeActiveSessionLoads(session) {
   if (!session || !Array.isArray(session.steps)) return null;
+  if (Array.isArray(session.busyIds)) {
+    session.busyIds = session.busyIds.map((id) => (id === 'm_cable_pull' ? 'm_reverse_fly' : id));
+  }
   for (const st of session.steps) {
-    if (st?.type !== 'lift' || !Array.isArray(st.sets)) continue;
+    if (!st) continue;
+    if (st.partner?.stationId === 'm_cable_pull') {
+      st.partner.stationId = 'm_reverse_fly';
+    }
+    const wasFacePull = st.stationId === 'm_cable_pull';
+    if (wasFacePull) {
+      st.stationId = 'm_reverse_fly';
+    }
+    if (st.type !== 'lift' || !Array.isArray(st.sets)) continue;
     const m = getMachineById(st.stationId);
     if (!m || m.loadType === 'cardio' || m.loadType === 'bodyweight') continue;
     const allowZero = canUseZeroPlates(m);
     const wasLegacyPlateHipThrust =
       m.id === 'm_hip_thrust' && String(st.setup || '').includes('22.7 kg');
-    if (wasLegacyPlateHipThrust) {
+    if (wasFacePull || wasLegacyPlateHipThrust) {
       st.setup = m.setup;
       st.cue = m.cue;
-      st.zoneCode = '2C';
+      st.zoneCode = m.id === 'm_hip_thrust' ? '2C' : '2B';
     }
     for (const s of st.sets) {
       if (wasLegacyPlateHipThrust && Number.isFinite(Number(s.weightKg))) {
         s.weightKg = 22.7 + 2 * Math.max(0, Number(s.weightKg) || 0);
+      } else if (wasFacePull && !s.done && Number.isFinite(Number(s.weightKg))) {
+        s.weightKg = s.kind === 'warmup' ? 13.5 : Math.max(18, Number(s.weightKg) || 22.5);
       }
       if (Number(s.weightKg) > 0 || allowZero) {
         s.weightKg = snapMachineLoadKg(m, s.weightKg, {
