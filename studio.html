@@ -352,7 +352,7 @@
         <div class="legend-bar">
           <div class="legend-items">
             <span><span class="swatch" style="background:rgba(245,158,11,0.32);border:1px solid #f59e0b;"></span>Coached Station (21)</span>
-            <span><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px solid #38bdf8;"></span>Verified Gym Station / Rack (40)</span>
+            <span><span class="swatch" style="background:rgba(56,189,248,0.22);border:1px solid #38bdf8;"></span>Verified Gym Station / Rack (42)</span>
             <span><span class="swatch" style="background:rgba(167,139,250,0.22);border:1px dashed #a78bfa;"></span>Custom / Unmapped</span>
             <span><span class="swatch" style="background:rgba(244,63,94,0.32);border:1px solid #f43f5e;"></span>Footprint Overlap</span>
           </div>
@@ -390,7 +390,7 @@
                 <span class="lbl" style="margin:0;">Official Matrix Lookup</span>
                 <span id="spec-pill" class="spec-pill mono"></span>
               </div>
-              <input id="catalog-search" type="text" placeholder="Filter 61 Matrix models (e.g. hip thrust, G7, sensopro, rower)..." />
+              <input id="catalog-search" type="text" placeholder="Filter 67 Matrix models (e.g. hip thrust, G7, squat, rower)..." />
               <select id="catalog-select" size="5" class="mono"></select>
               <div id="model-detail" class="model-detail"></div>
             </div>
@@ -511,9 +511,9 @@
         <div class="card">
           <span class="lbl">100% Photo-Verified · All 3 Gym Wings</span>
           <div class="model-detail" style="line-height:1.5;">
-            <strong>West Wing (Sec 1)</strong>: Power Rack, Dumbbells, Magnum Plate-Loaded &amp; 4-Stack Crossover ·
-            <strong>Middle Section (Sec 2)</strong>: 12 Matrix Ultra Console stations incl. <code>G7-S79</code> Hip Thrust ·
-            <strong>East Wing (Sec 3)</strong>: 17 Cardio units, 5 Ultra Back/Arm/Delt stations, Functional Trainer, Sensopro &amp; Mat Bay.
+            <strong>West Wing (Sec 1)</strong>: Half Rack, GHD, Dumbbells, Magnum Plate-Loaded, Xult Squat &amp; 4-Stack Crossover ·
+            <strong>Middle Section (Sec 2)</strong>: 13 Matrix Ultra Console stations incl. <code>G7-S78</code> Glute &amp; <code>G7-S79</code> Hip Thrust ·
+            <strong>East Wing (Sec 3)</strong>: 17 Performance Cardio units, 5 Ultra Back/Arm/Delt stations, Functional Trainer, Sensopro &amp; Mat Bay.
           </div>
         </div>
       </aside>
@@ -528,33 +528,39 @@
         // Magnum Plate-Loaded
         { code: 'MG-PL70', series: 'Magnum Plate-Loaded', name: '45° Leg Press', de: '45° Beinpresse', widthM: 1.71, depthM: 2.29, tareKg: 75.7 },
         { code: 'MG-PL62', series: 'Magnum Plate-Loaded', name: 'Smith Machine (90°)', de: 'Multipresse', widthM: 2.31, depthM: 1.11, tareKg: 11.3 },
+        { code: 'VY-400-03', series: 'Xult / Varsity Plate-Loaded', name: 'Perfect Squat', de: 'Perfect Squat / Kniebeuge', widthM: 0.84, depthM: 1.57, tareKg: 18.0 },
+        { code: 'MG-405', series: 'Magnum Plate-Loaded', name: 'Reverse Back Extension', de: 'Reverse Hyper / Rückenstrecker', widthM: 1.09, depthM: 1.50, tareKg: 7.0 },
         { code: 'MG-PL12', series: 'Magnum Plate-Loaded', name: 'Vertical Bench Press', de: 'Brustpresse (Plate-Loaded)', widthM: 1.69, depthM: 1.47, tareKg: 6.8 },
         { code: 'MG-PL13', series: 'Magnum Plate-Loaded', name: 'Supine Bench Press', de: 'Flachbank-Brustpresse', widthM: 1.55, depthM: 1.37, tareKg: 8.2 },
-        { code: 'MG-PL14', series: 'Magnum Plate-Loaded', name: 'Incline Bench Press', de: 'Schrägbank-Presse', widthM: 1.68, depthM: 1.42, tareKg: 8.2 },
+        { code: 'MG-PL14', series: 'Magnum Plate-Loaded', name: 'Incline Bench Press', de: 'Schrägbank-Presse', widthM: 1.68, depthM: 1.42, tareKg: 5.4 },
         { code: 'MG-PL23', series: 'Magnum Plate-Loaded', name: 'Shoulder Press', de: 'Schulterpresse (Plate-Loaded)', widthM: 1.60, depthM: 1.61, tareKg: 5.4 },
-        { code: 'MG-PL33', series: 'Magnum Plate-Loaded', name: 'Plate-Loaded Lat Pulldown', de: 'Latzug (Plate-Loaded)', widthM: 1.38, depthM: 1.72, tareKg: 6.8 },
+        { code: 'MG-PL33', series: 'Magnum Plate-Loaded', name: 'Plate-Loaded Lat Pulldown', de: 'Latzug (Plate-Loaded)', widthM: 1.23, depthM: 1.83, tareKg: 6.8 },
         { code: 'MG-PL34', series: 'Magnum Plate-Loaded', name: 'Plate-Loaded Seated Row', de: 'Rudermaschine (Plate-Loaded)', widthM: 1.39, depthM: 1.52, tareKg: 9.0 },
         { code: 'MG-PL38', series: 'Magnum Plate-Loaded', name: 'Low Row', de: 'Tiefes Rudern', widthM: 1.42, depthM: 1.62, tareKg: 9.0 },
-        { code: 'MG-PL71', series: 'Magnum Plate-Loaded', name: 'Hack Squat', de: 'Hackenschmidt', widthM: 1.65, depthM: 2.24, tareKg: 63.5 },
+        { code: 'MG-PL71', series: 'Magnum Plate-Loaded', name: 'Hack Squat', de: 'Hackenschmidt', widthM: 1.65, depthM: 2.24, tareKg: 47.6 },
         { code: 'MG-PL76', series: 'Magnum Plate-Loaded', name: 'Standing Calf', de: 'Wadenheben stehend', widthM: 0.89, depthM: 1.38, tareKg: 30.4 },
-        { code: 'MG-PL77', series: 'Magnum Plate-Loaded', name: 'Seated Calf', de: 'Wadenheben sitzend', widthM: 0.76, depthM: 1.45, tareKg: 11.3 },
+        { code: 'MG-PL77', series: 'Magnum Plate-Loaded', name: 'Seated Calf', de: 'Wadenheben sitzend', widthM: 0.80, depthM: 1.41, tareKg: 11.3 },
         { code: 'MG-PL78', series: 'Magnum Plate-Loaded', name: 'Glute Trainer (Hip Thrust)', de: 'Glute Drive / Hip Thrust', widthM: 1.33, depthM: 1.68, tareKg: 22.7 },
         { code: 'MG-PL79', series: 'Magnum Plate-Loaded', name: 'Squat / Lunge', de: 'Kniebeuge / Ausfallschritt', widthM: 1.70, depthM: 1.49, tareKg: 16.3 },
+        { code: 'MG-PL80', series: 'Magnum Plate-Loaded', name: 'Pendulum Squat', de: 'Pendulum-Kniebeuge', widthM: 1.36, depthM: 2.40, tareKg: 55.0 },
         { code: 'MG-PL81', series: 'Magnum Plate-Loaded', name: 'Belt Squat', de: 'Gürtel-Kniebeuge', widthM: 1.53, depthM: 1.98, tareKg: 20.4 },
         // Magnum Racks, Benches & Multi-Jungle
+        { code: 'MG-MR690', series: 'Magnum Racks & Benches', name: 'MEGA Half Rack', de: 'MEGA Half Rack', widthM: 2.07, depthM: 1.71, tareKg: 20 },
         { code: 'MG-MR47', series: 'Magnum Racks & Benches', name: 'MEGA Power Rack', de: 'Power Rack / Squat Cage', widthM: 2.07, depthM: 2.06, tareKg: 20 },
-        { code: 'MG-MR690', series: 'Magnum Racks & Benches', name: 'MEGA Half Rack', de: 'Half Rack', widthM: 2.07, depthM: 1.75, tareKg: 20 },
         { code: 'MG-A98', series: 'Magnum Racks & Benches', name: '10-Bar Fixed Barbell Rack', de: 'Langhantelständer', widthM: 1.52, depthM: 0.85, tareKg: 0 },
+        { code: 'MG-A678', series: 'Magnum Racks & Benches', name: 'Breaker Olympic Flat Bench', de: 'Olympia-Flachbank (Breaker)', widthM: 1.28, depthM: 1.73, tareKg: 20 },
+        { code: 'MG-A679', series: 'Magnum Racks & Benches', name: 'Breaker Olympic Incline Bench', de: 'Olympia-Schrägbank (Breaker)', widthM: 1.28, depthM: 1.95, tareKg: 20 },
         { code: 'MG-A78', series: 'Magnum Racks & Benches', name: 'Olympic Flat Bench', de: 'Olympia-Flachbank', widthM: 1.28, depthM: 1.73, tareKg: 20 },
         { code: 'MG-A79', series: 'Magnum Racks & Benches', name: 'Olympic Incline Bench', de: 'Olympia-Schrägbank', widthM: 1.28, depthM: 1.75, tareKg: 20 },
         { code: 'MG-A62', series: 'Magnum Racks & Benches', name: 'Seated Preacher Curl', de: 'Scottbank / Bizepsbank', widthM: 0.94, depthM: 1.22, tareKg: 10 },
         { code: 'MG-A85', series: 'Magnum Racks & Benches', name: 'Multi-Adjustable Bench', de: 'Verstellbare Hantelbank', widthM: 0.75, depthM: 1.35, tareKg: 0 },
         { code: 'MG-A538', series: 'Magnum Racks & Benches', name: '3-Tier Dumbbell Rack', de: 'Kurzhantelablage (3 Ebenen)', widthM: 4.10, depthM: 0.85, tareKg: 0 },
-        { code: 'MG-A52', series: 'Magnum Racks & Benches', name: '45° Back Extension Bench', de: '45° Rückenstrecker', widthM: 0.76, depthM: 1.34, tareKg: 0 },
         { code: 'MG-A96', series: 'Magnum Racks & Benches', name: 'Glute Ham Bench (GHD)', de: 'Glute-Ham-Bank (GHD)', widthM: 0.85, depthM: 1.73, tareKg: 0 },
+        { code: 'MG-A52', series: 'Magnum Racks & Benches', name: '45° Back Extension Bench', de: '45° Rückenstrecker', widthM: 0.76, depthM: 1.34, tareKg: 0 },
         { code: 'MG-A94', series: 'Magnum Racks & Benches', name: 'Olympic Weight Tree', de: 'Hantelscheibenständer', widthM: 0.68, depthM: 0.68, tareKg: 0 },
         { code: 'MG-5STACK', series: 'Magnum Multi-Jungle', name: '4-Stack Jungle Core (Lat/Row/Triceps/Hi-Lo)', de: '4-Stationen Kabelturm', widthM: 3.40, depthM: 2.10, stackKg: 105 },
-        { code: 'MG-924', series: 'Magnum Multi-Jungle', name: 'Adjustable Crossover Column (#1–18)', de: 'Kabelzug-Säule (#1–18)', widthM: 1.10, depthM: 0.95, stackKg: 90 },
+        { code: 'MG-924', series: 'Magnum Multi-Jungle', name: 'Adjustable Crossover Column (#1–19)', de: 'Kabelzug-Säule (#1–19)', widthM: 1.10, depthM: 0.95, stackKg: 90 },
+        { code: 'MG-946', series: 'Magnum Multi-Jungle', name: 'Lat Pulldown / Low Row Station', de: 'Latzug / Ruderzug (Kabelturm)', widthM: 0.69, depthM: 1.98, stackKg: 105 },
         // Ultra Selectorized w/ Console
         { code: 'G7-S13', series: 'Ultra Console', name: 'Converging Chest Press', de: 'Brustpresse (Konsole)', widthM: 1.41, depthM: 1.40, stackKg: 108 },
         { code: 'G7-S21', series: 'Ultra Console', name: 'Lateral Raise', de: 'Seitheben (Konsole)', widthM: 1.06, depthM: 1.35, stackKg: 90 },
@@ -567,29 +573,29 @@
         { code: 'G7-S51', series: 'Ultra Console', name: 'Abdominal Crunch', de: 'Bauchpresse (Konsole)', widthM: 1.21, depthM: 1.39, stackKg: 108 },
         { code: 'G7-S52', series: 'Ultra Console', name: 'Back Extension', de: 'Rückenstrecker (Konsole)', widthM: 1.20, depthM: 1.28, stackKg: 108 },
         { code: 'G7-S55', series: 'Ultra Console', name: 'Rotary Torso', de: 'Rumpfrotation (Konsole)', widthM: 1.18, depthM: 1.25, stackKg: 90 },
-        { code: 'G7-S70', series: 'Ultra Console', name: 'Seated Leg Press', de: 'Sitzende Beinpresse (Konsole)', widthM: 1.14, depthM: 2.06, stackKg: 180 },
+        { code: 'G7-S70', series: 'Ultra Console', name: 'Horizontal Leg Press', de: 'Sitzende Beinpresse (Konsole)', widthM: 1.14, depthM: 2.06, stackKg: 180 },
         { code: 'G7-S71', series: 'Ultra Console', name: 'Leg Extension', de: 'Beinstrecker (Konsole)', widthM: 1.26, depthM: 1.22, stackKg: 108 },
         { code: 'G7-S72', series: 'Ultra Console', name: 'Seated Leg Curl', de: 'Beinbeuger sitzend (Konsole)', widthM: 1.17, depthM: 1.49, stackKg: 90 },
         { code: 'G7-S73', series: 'Ultra Console', name: 'Prone Leg Curl', de: 'Beinbeuger liegend (Konsole)', widthM: 1.15, depthM: 1.72, stackKg: 90 },
         { code: 'G7-S74', series: 'Ultra Console', name: 'Hip Adductor', de: 'Adduktoren (Konsole)', widthM: 1.05, depthM: 1.55, stackKg: 90 },
         { code: 'G7-S75', series: 'Ultra Console', name: 'Hip Abductor', de: 'Abduktoren (Konsole)', widthM: 1.05, depthM: 1.55, stackKg: 90 },
         { code: 'G7-S77', series: 'Ultra Console', name: 'Seated Calf Extension', de: 'Wadenpresse (Konsole)', widthM: 1.07, depthM: 1.56, stackKg: 135 },
-        { code: 'G7-S78', series: 'Ultra Console', name: 'Standing Glute Kickback', de: 'Gesässmaschine / Glute (Konsole)', widthM: 0.95, depthM: 1.55, stackKg: 68 },
+        { code: 'G7-S78', series: 'Ultra Console', name: 'Ultra Glute (Standing Kickback)', de: 'Gesässmaschine / Glute (Konsole)', widthM: 0.90, depthM: 1.32, stackKg: 63 },
         { code: 'G7-S79', series: 'Ultra Console', name: 'Ultra Hip Thrust', de: 'Beckenheben / Hip Thrust (Konsole)', widthM: 1.50, depthM: 1.75, stackKg: 189 },
-        // Cardio, Functional & Turf
-        { code: 'VS-VFT', series: 'Versa Functional', name: 'Functional Trainer (Climbing Arch)', de: 'Functional Trainer / Kabelzugturm', widthM: 1.55, depthM: 1.15, stackKg: 95 },
+        // Versa Functional, Performance Cardio & Turf
+        { code: 'VS-VFT', series: 'Versa Functional', name: 'Functional Trainer w/ 30" Storage (VS-VFT + VS-FTS30)', de: 'Functional Trainer / Kabelzugturm', widthM: 1.46, depthM: 1.23, stackKg: 95 },
         { code: 'SENSOPRO', series: 'Functional & Coord', name: 'Sensopro Luna Coordination Cage', de: 'Sensopro Koordinationssystem', widthM: 1.45, depthM: 2.25 },
         { code: 'MX-CONNEXUS', series: 'Functional & Coord', name: 'Kettlebell, BOSU & Hanging Mat Rack', de: 'Functional- & Matten-Regal', widthM: 1.40, depthM: 0.85 },
         { code: 'MG-A69', series: 'Magnum Racks & Benches', name: 'Vertical 10-Pair Hex Dumbbell Tree', de: 'Vertikaler Kurzhantelständer', widthM: 0.65, depthM: 0.65 },
-        { code: 'T-ONYX', series: 'Cardio & Turf', name: 'Treadmill', de: 'Laufband · Matrix', widthM: 0.91, depthM: 2.15 },
-        { code: 'C-ONYX', series: 'Cardio & Turf', name: 'ClimbMill (Stair Climber)', de: 'Treppensteiger · ClimbMill', widthM: 0.85, depthM: 1.65 },
-        { code: 'ROWER', series: 'Cardio & Turf', name: 'Rowing Ergometer', de: 'Rudergerät', widthM: 0.61, depthM: 2.44 },
-        { code: 'U-ONYX', series: 'Cardio & Turf', name: 'Upright Stationary Bike', de: 'Fahrrad-Ergometer', widthM: 0.65, depthM: 1.10 },
-        { code: 'R-ONYX', series: 'Cardio & Turf', name: 'Recumbent Stationary Bike', de: 'Liegeergometer · Matrix', widthM: 0.75, depthM: 1.65 },
-        { code: 'AIR-BIKE', series: 'Cardio & Turf', name: 'Total Body Cycle / Air Bike', de: 'Air Bike · Ganzkörper-Ergometer', widthM: 0.70, depthM: 1.25 },
-        { code: 'KRANK', series: 'Cardio & Turf', name: 'KRANKcycle Upper-Body Ergometer', de: 'Oberkörper-Ergometer (KRANKcycle)', widthM: 0.75, depthM: 1.35 },
-        { code: 'E-ONYX', series: 'Cardio & Turf', name: 'Ascent Trainer / Elliptical', de: 'Crosstrainer / Ascent Trainer', widthM: 0.88, depthM: 1.95 },
-        { code: 'TURF-MAT', series: 'Cardio & Turf', name: 'Stretching / Core Mat', de: 'Mattenbereich', widthM: 1.00, depthM: 1.80 },
+        { code: 'T-PS', series: 'Performance Cardio', name: 'Performance Treadmill', de: 'Laufband · Matrix Performance', widthM: 0.93, depthM: 2.20 },
+        { code: 'C-PS', series: 'Performance Cardio', name: 'Performance ClimbMill', de: 'Treppensteiger · Matrix ClimbMill', widthM: 0.85, depthM: 1.65 },
+        { code: 'A-PS', series: 'Performance Cardio', name: 'Performance Ascent Trainer', de: 'Ascent Trainer / Crosstrainer', widthM: 0.74, depthM: 1.78 },
+        { code: 'R-PS', series: 'Performance Cardio', name: 'Performance Recumbent Cycle', de: 'Liegeergometer · Matrix Performance', widthM: 0.75, depthM: 1.65 },
+        { code: 'U-PS', series: 'Performance Cardio', name: 'Performance Upright Cycle', de: 'Fahrrad-Ergometer · Matrix Performance', widthM: 0.65, depthM: 1.10 },
+        { code: 'ROWER', series: 'Group Training Cardio', name: 'Matrix Magnetic Rower', de: 'Rudergerät · Matrix Rower', widthM: 0.55, depthM: 2.23 },
+        { code: 'TBC', series: 'Group Training Cardio', name: 'Total Body Cycle (Air Bike)', de: 'Total Body Cycle / Air Bike', widthM: 0.73, depthM: 1.48 },
+        { code: 'KRANK', series: 'Group Training Cardio', name: 'Johnny G KRANKcycle', de: 'Oberkörper-Ergometer (KRANKcycle)', widthM: 0.75, depthM: 1.35 },
+        { code: 'TURF-MAT', series: 'Functional & Coord', name: 'Stretching / Core Mat', de: 'Mattenbereich', widthM: 1.00, depthM: 1.80 },
       ];
 
       const BASELINE_ROOM = {
@@ -609,30 +615,31 @@
         // Section 1 Coached Stations (Verified in PXL_20261125_*.jpg)
         { id: 'm_smith_incline', label: 'Smith Press', matrixCode: 'MG-PL62', kind: 'sec1', x: 2.2, y: 4.9, w: 2.31, d: 1.11, rot: 90, note: '' },
         { id: 'm_leg_press', label: '45° Leg Press', matrixCode: 'MG-PL70', kind: 'sec1', x: 2.3, y: 8.3, w: 1.71, d: 2.29, rot: 90, note: '' },
-        { id: 'm_calf', label: 'Standing Calf', matrixCode: 'MG-PL76', kind: 'sec1', x: 3.1, y: 16.2, w: 0.89, d: 1.38, rot: 90, note: '' },
         { id: 'm_low_row', label: 'Low Cable Row', matrixCode: 'MG-5STACK', kind: 'sec1', x: 4.8, y: 9.8, w: 0.90, d: 2.00, rot: 90, note: '' },
         { id: 'm_lat_pull', label: 'Lat Pull (Wide)', matrixCode: 'MG-5STACK', kind: 'sec1', x: 8.2, y: 9.3, w: 1.05, d: 1.05, rot: 270, note: '' },
         { id: 'm_pullup', label: 'Lat Pull (V-Grip)', matrixCode: 'MG-5STACK', kind: 'sec1', x: 8.2, y: 10.6, w: 1.05, d: 1.05, rot: 270, note: '' },
 
-        // Section 1 Verified Racks, Benches & Seated Calf
-        { id: 'fx_hyper', label: '45° Back Ext', matrixCode: 'MG-A52', kind: 'fixture', x: 1.9, y: 1.9, w: 0.76, d: 1.34, rot: 90, note: '' },
-        { id: 'fx_rack', label: 'MEGA Power Rack', matrixCode: 'MG-MR47', kind: 'fixture', x: 4.6, y: 2.0, w: 2.07, d: 2.06, rot: 180, note: '' },
+        // Section 1 Verified Racks, Benches, Perfect Squat & Multi-Jungle
+        { id: 'fx_ghd', label: 'GHD Bench', matrixCode: 'MG-A96', kind: 'fixture', x: 1.95, y: 1.9, w: 0.85, d: 1.73, rot: 90, note: '' },
+        { id: 'fx_rack', label: 'MEGA Half Rack', matrixCode: 'MG-MR690', kind: 'fixture', x: 4.6, y: 1.85, w: 2.07, d: 1.71, rot: 180, note: '' },
         { id: 'fx_bb_tree', label: 'Barbell Rack', matrixCode: 'MG-A98', kind: 'fixture', x: 4.3, y: 4.3, w: 1.52, d: 0.85, rot: 180, note: '' },
-        { id: 'fx_flat_bench', label: 'Olympic Flat Bench', matrixCode: 'MG-A78', kind: 'fixture', x: 9.0, y: 3.1, w: 1.28, d: 1.73, rot: 270, note: '' },
+        { id: 'fx_flat_bench', label: 'Breaker Flat Bench', matrixCode: 'MG-A678', kind: 'fixture', x: 9.0, y: 3.1, w: 1.28, d: 1.73, rot: 270, note: '' },
         { id: 'fx_preacher', label: 'Scott Preacher', matrixCode: 'MG-A62', kind: 'fixture', x: 6.7, y: 4.5, w: 0.94, d: 1.22, rot: 90, note: '' },
         { id: 'fx_db_b1', label: 'Adj Bench 1', matrixCode: 'MG-A85', kind: 'fixture', x: 6.0, y: 5.9, w: 0.75, d: 1.35, rot: 90, note: '' },
         { id: 'fx_db_b2', label: 'Adj Bench 2', matrixCode: 'MG-A85', kind: 'fixture', x: 6.4, y: 7.4, w: 0.75, d: 1.35, rot: 90, note: '' },
         { id: 'fx_db_rack', label: '3-Tier Dumbbells', matrixCode: 'MG-A538', kind: 'fixture', x: 9.8, y: 6.2, w: 4.10, d: 0.85, rot: 270, note: '' },
         { id: 'fx_pl_press', label: 'Vertical Press', matrixCode: 'MG-PL12', kind: 'fixture', x: 2.7, y: 11.7, w: 1.69, d: 1.47, rot: 90, note: '' },
-        { id: 'fx_inc_bb', label: 'Incline Barbell', matrixCode: 'MG-A79', kind: 'fixture', x: 3.1, y: 14.2, w: 1.28, d: 1.75, rot: 90, note: '' },
-        { id: 'fx_ghd', label: 'GHD Bench', matrixCode: 'MG-A96', kind: 'fixture', x: 5.6, y: 16.2, w: 0.85, d: 1.73, rot: 0, note: '' },
+        { id: 'fx_inc_bb', label: 'Breaker Incline Bar', matrixCode: 'MG-A679', kind: 'fixture', x: 3.1, y: 14.2, w: 1.28, d: 1.85, rot: 90, note: '' },
+        { id: 'fx_perfect_squat', label: 'Perfect Squat', matrixCode: 'VY-400-03', kind: 'fixture', x: 3.1, y: 16.2, w: 0.84, d: 1.57, rot: 90, note: '' },
+        { id: 'fx_rev_hyper', label: 'Reverse Back Ext', matrixCode: 'MG-405', kind: 'fixture', x: 5.5, y: 16.2, w: 1.09, d: 1.50, rot: 0, note: '' },
         { id: 'fx_4stack', label: '4-Stack Core', matrixCode: 'MG-5STACK', kind: 'fixture', x: 6.8, y: 9.8, w: 1.35, d: 1.35, rot: 0, note: '' },
         { id: 'fx_crossover', label: 'Crossover #1–19', matrixCode: 'MG-924', kind: 'fixture', x: 6.8, y: 13.4, w: 1.10, d: 0.95, rot: 0, note: '' },
-        { id: 'fx_seated_calf', label: 'Seated Calf', matrixCode: 'MG-PL77', kind: 'fixture', x: 8.0, y: 14.5, w: 0.76, d: 1.45, rot: 290, note: '' },
+        { id: 'fx_lat_row_2', label: 'Lat / Low Row 2', matrixCode: 'MG-946', kind: 'fixture', x: 7.9, y: 13.4, w: 0.69, d: 1.75, rot: 90, note: '' },
 
-        // Middle Section (Section 2): All 12 Photo-Verified Matrix Ultra Stations (`PXL_20261129_*.jpg`)
+        // Middle Section (Section 2): All 13 Photo-Verified Matrix Ultra Stations (`PXL_20261129_*.jpg` & `082542446`)
         // North Concrete Wall Row (W -> E)
-        { id: 'm_seated_leg_press', label: 'Seated Leg Press', matrixCode: 'G7-S70', kind: 'sec1', x: 10.7, y: 12.8, w: 1.14, d: 2.06, rot: 270, note: '' },
+        { id: 'm_seated_leg_press', label: 'Seated Leg Press', matrixCode: 'G7-S70', kind: 'sec1', x: 10.7, y: 12.55, w: 1.14, d: 2.06, rot: 270, note: '' },
+        { id: 'm_calf', label: 'Calf Press (G7-S70)', matrixCode: 'G7-S70', kind: 'sec1', x: 10.7, y: 13.55, w: 1.05, d: 1.65, rot: 270, note: '' },
         { id: 'm_leg_ext', label: 'Leg Ext', matrixCode: 'G7-S71', kind: 'sec1', x: 12.6, y: 12.9, w: 1.26, d: 1.22, rot: 270, note: '' },
         { id: 'm_leg_curl', label: 'Leg Curl', matrixCode: 'G7-S72', kind: 'sec1', x: 14.3, y: 12.9, w: 1.17, d: 1.49, rot: 90, note: '' },
         { id: 'm_lower_back', label: 'Back Ext', matrixCode: 'G7-S52', kind: 'sec1', x: 16.0, y: 12.9, w: 1.20, d: 1.28, rot: 90, note: '' },
@@ -641,8 +648,9 @@
         { id: 'm_reverse_fly', label: 'Reverse Fly', matrixCode: 'G7-S22', kind: 'sec1', x: 20.2, y: 13.6, w: 1.50, d: 1.05, rot: 270, note: '' },
 
         // South Courtyard Window Row (W -> E)
-        { id: 'fx_hip_add', label: 'Hip Adductor', matrixCode: 'G7-S74', kind: 'fixture', x: 8.9, y: 16.2, w: 1.05, d: 1.55, rot: 90, note: '' },
-        { id: 'fx_hip_abd', label: 'Hip Abductor', matrixCode: 'G7-S75', kind: 'fixture', x: 10.7, y: 16.2, w: 1.05, d: 1.55, rot: 270, note: '' },
+        { id: 'fx_glute', label: 'Ultra Glute', matrixCode: 'G7-S78', kind: 'fixture', x: 8.15, y: 16.2, w: 0.90, d: 1.32, rot: 90, note: '' },
+        { id: 'fx_hip_add', label: 'Hip Adductor', matrixCode: 'G7-S74', kind: 'fixture', x: 9.6, y: 16.2, w: 1.05, d: 1.40, rot: 90, note: '' },
+        { id: 'fx_hip_abd', label: 'Hip Abductor', matrixCode: 'G7-S75', kind: 'fixture', x: 11.05, y: 16.2, w: 1.05, d: 1.40, rot: 270, note: '' },
         { id: 'm_hip_thrust', label: 'Hip Thrust', matrixCode: 'G7-S79', kind: 'sec1', x: 13.0, y: 16.1, w: 1.50, d: 1.75, rot: 90, note: '' },
         { id: 'm_ab_crunch', label: 'Ab Crunch', matrixCode: 'G7-S51', kind: 'sec1', x: 15.3, y: 16.2, w: 1.21, d: 1.39, rot: 0, note: '' },
         { id: 'fx_rotary_torso', label: 'Rotary Torso', matrixCode: 'G7-S55', kind: 'fixture', x: 16.9, y: 16.2, w: 1.18, d: 1.25, rot: 180, note: '' },
@@ -651,39 +659,39 @@
         // Section 3 (East Wing): Photo-Verified in `PXL_20261205_094436..094534`
         // West Core Wall (N -> S — ClimbMills, Ultra Row, & Ultra Lat all face West 270°)
         { id: 'fx_swiss_balls', label: 'Swiss Balls', matrixCode: 'TURF-MAT', kind: 'fixture', x: 19.95, y: 1.4, w: 0.75, d: 0.85, rot: 90, note: '' },
-        { id: 'fx_climb_2', label: 'ClimbMill 1', matrixCode: 'C-ONYX', kind: 'fixture', x: 20.3, y: 2.85, w: 0.85, d: 1.65, rot: 270, note: '' },
-        { id: 'c_climbmill', label: 'Stairs (ClimbMill)', matrixCode: 'C-ONYX', kind: 'sec1', x: 20.3, y: 3.9, w: 0.85, d: 1.65, rot: 270, note: '' },
+        { id: 'fx_climb_2', label: 'ClimbMill 1', matrixCode: 'C-PS', kind: 'fixture', x: 20.3, y: 2.85, w: 0.85, d: 1.65, rot: 270, note: '' },
+        { id: 'c_climbmill', label: 'Stairs (ClimbMill)', matrixCode: 'C-PS', kind: 'sec1', x: 20.3, y: 3.9, w: 0.85, d: 1.65, rot: 270, note: '' },
         { id: 'fx_ultra_row', label: 'Ultra Row', matrixCode: 'G7-S34', kind: 'fixture', x: 20.25, y: 6.0, w: 1.22, d: 1.55, rot: 270, note: '' },
         { id: 'fx_ultra_lat', label: 'Ultra Lat Pull', matrixCode: 'G7-S33', kind: 'fixture', x: 20.25, y: 7.65, w: 1.45, d: 1.55, rot: 270, note: '' },
 
         // North Wall & Center Functional / 3-Stack Ultra Arm-Delt Spine (N -> S)
         { id: 'fx_vert_db', label: 'Hex DB Tree', matrixCode: 'MG-A69', kind: 'fixture', x: 23.48, y: 1.28, w: 0.65, d: 0.65, rot: 180, note: '' },
         { id: 'm_abs_mat', label: 'Mat Core', matrixCode: 'TURF-MAT', kind: 'sec1', x: 24.95, y: 1.75, w: 1.00, d: 1.65, rot: 90, note: '' },
-        { id: 'fx_func_trainer', label: 'Func Trainer', matrixCode: 'VS-VFT', kind: 'fixture', x: 23.1, y: 3.45, w: 1.55, d: 1.15, rot: 0, note: '' },
+        { id: 'fx_func_trainer', label: 'Func Trainer', matrixCode: 'VS-VFT', kind: 'fixture', x: 23.1, y: 3.45, w: 1.46, d: 1.23, rot: 0, note: '' },
         { id: 'fx_sensopro', label: 'Sensopro Luna', matrixCode: 'SENSOPRO', kind: 'fixture', x: 23.1, y: 5.85, w: 1.45, d: 2.25, rot: 180, note: '' },
-        { id: 'fx_airbike', label: 'Air Bike', matrixCode: 'AIR-BIKE', kind: 'fixture', x: 22.6, y: 8.25, w: 0.70, d: 1.25, rot: 180, note: '' },
+        { id: 'fx_airbike', label: 'Total Body Cycle', matrixCode: 'TBC', kind: 'fixture', x: 22.6, y: 8.25, w: 0.73, d: 1.35, rot: 180, note: '' },
         { id: 'fx_lat_raise', label: 'Lateral Raise', matrixCode: 'G7-S21', kind: 'fixture', x: 22.8, y: 10.6, w: 1.06, d: 1.25, rot: 15, note: '' },
         { id: 'fx_biceps_curl', label: 'Ultra Biceps', matrixCode: 'G7-S40', kind: 'fixture', x: 21.65, y: 11.95, w: 1.15, d: 1.25, rot: 75, note: '' },
         { id: 'fx_triceps_press', label: 'Ultra Triceps', matrixCode: 'G7-S42', kind: 'fixture', x: 23.2, y: 12.35, w: 1.18, d: 1.30, rot: 135, note: '' },
 
         // East Exterior Window Wall (N -> S)
         { id: 'fx_storage_rack', label: 'KB & Mats', matrixCode: 'MX-CONNEXUS', kind: 'fixture', x: 26.55, y: 1.65, w: 1.40, d: 0.85, rot: 270, note: '' },
-        { id: 'c_rower', label: 'Rower', matrixCode: 'ROWER', kind: 'sec1', x: 25.7, y: 2.8, w: 0.61, d: 2.44, rot: 90, note: '' },
-        { id: 'fx_rower_2', label: 'Rower 2', matrixCode: 'ROWER', kind: 'fixture', x: 25.7, y: 3.55, w: 0.61, d: 2.44, rot: 90, note: '' },
-        { id: 'fx_tread_1', label: 'Treadmill 1', matrixCode: 'T-ONYX', kind: 'fixture', x: 25.95, y: 4.65, w: 0.91, d: 2.15, rot: 90, note: '' },
-        { id: 'c_treadmill', label: 'Treadmill', matrixCode: 'T-ONYX', kind: 'sec1', x: 25.95, y: 5.8, w: 0.91, d: 2.15, rot: 90, note: '' },
-        { id: 'fx_tread_3', label: 'Treadmill 3', matrixCode: 'T-ONYX', kind: 'fixture', x: 25.95, y: 6.95, w: 0.91, d: 2.15, rot: 90, note: '' },
-        { id: 'fx_recumbent_1', label: 'Recumbent 1', matrixCode: 'R-ONYX', kind: 'fixture', x: 26.1, y: 8.35, w: 0.75, d: 1.65, rot: 90, note: '' },
-        { id: 'fx_recumbent_2', label: 'Recumbent 2', matrixCode: 'R-ONYX', kind: 'fixture', x: 26.1, y: 9.35, w: 0.75, d: 1.65, rot: 90, note: '' },
-        { id: 'fx_ellip_1', label: 'Elliptical 1', matrixCode: 'E-ONYX', kind: 'fixture', x: 25.95, y: 10.8, w: 0.88, d: 1.95, rot: 90, note: '' },
-        { id: 'fx_ellip_2', label: 'Elliptical 2', matrixCode: 'E-ONYX', kind: 'fixture', x: 25.95, y: 12.05, w: 0.88, d: 1.95, rot: 90, note: '' },
-        { id: 'fx_ellip_3', label: 'Elliptical 3', matrixCode: 'E-ONYX', kind: 'fixture', x: 25.95, y: 13.3, w: 0.88, d: 1.95, rot: 90, note: '' },
+        { id: 'c_rower', label: 'Rower', matrixCode: 'ROWER', kind: 'sec1', x: 25.75, y: 2.8, w: 0.55, d: 2.23, rot: 90, note: '' },
+        { id: 'fx_rower_2', label: 'Rower 2', matrixCode: 'ROWER', kind: 'fixture', x: 25.75, y: 3.55, w: 0.55, d: 2.23, rot: 90, note: '' },
+        { id: 'fx_tread_1', label: 'Treadmill 1', matrixCode: 'T-PS', kind: 'fixture', x: 25.95, y: 4.65, w: 0.91, d: 2.15, rot: 90, note: '' },
+        { id: 'c_treadmill', label: 'Treadmill', matrixCode: 'T-PS', kind: 'sec1', x: 25.95, y: 5.8, w: 0.91, d: 2.15, rot: 90, note: '' },
+        { id: 'fx_tread_3', label: 'Treadmill 3', matrixCode: 'T-PS', kind: 'fixture', x: 25.95, y: 6.95, w: 0.91, d: 2.15, rot: 90, note: '' },
+        { id: 'fx_recumbent_1', label: 'Recumbent 1', matrixCode: 'R-PS', kind: 'fixture', x: 26.1, y: 8.35, w: 0.75, d: 1.65, rot: 90, note: '' },
+        { id: 'fx_recumbent_2', label: 'Recumbent 2', matrixCode: 'R-PS', kind: 'fixture', x: 26.1, y: 9.35, w: 0.75, d: 1.65, rot: 90, note: '' },
+        { id: 'fx_ellip_1', label: 'Ascent Trainer 1', matrixCode: 'A-PS', kind: 'fixture', x: 26.0, y: 10.8, w: 0.74, d: 1.78, rot: 90, note: '' },
+        { id: 'fx_ellip_2', label: 'Ascent Trainer 2', matrixCode: 'A-PS', kind: 'fixture', x: 26.0, y: 12.05, w: 0.74, d: 1.78, rot: 90, note: '' },
+        { id: 'fx_ellip_3', label: 'Ascent Trainer 3', matrixCode: 'A-PS', kind: 'fixture', x: 26.0, y: 13.3, w: 0.74, d: 1.78, rot: 90, note: '' },
 
         // South Courtyard Window Row (W -> E from SE Door)
         { id: 'fx_krankcycle', label: 'KRANKcycle', matrixCode: 'KRANK', kind: 'fixture', x: 22.48, y: 16.2, w: 0.75, d: 1.35, rot: 180, note: '' },
-        { id: 'fx_ubike_1', label: 'Cycle 1', matrixCode: 'U-ONYX', kind: 'fixture', x: 23.68, y: 16.3, w: 0.65, d: 1.10, rot: 180, note: '' },
-        { id: 'c_bike', label: 'Bike', matrixCode: 'U-ONYX', kind: 'sec1', x: 24.8, y: 16.25, w: 0.65, d: 1.10, rot: 180, note: '' },
-        { id: 'fx_ubike_3', label: 'Cycle 3', matrixCode: 'U-ONYX', kind: 'fixture', x: 25.95, y: 16.3, w: 0.65, d: 1.10, rot: 180, note: '' },
+        { id: 'fx_ubike_1', label: 'Cycle 1', matrixCode: 'U-PS', kind: 'fixture', x: 23.68, y: 16.3, w: 0.65, d: 1.10, rot: 180, note: '' },
+        { id: 'c_bike', label: 'Bike', matrixCode: 'U-PS', kind: 'sec1', x: 24.8, y: 16.25, w: 0.65, d: 1.10, rot: 180, note: '' },
+        { id: 'fx_ubike_3', label: 'Cycle 3', matrixCode: 'U-PS', kind: 'fixture', x: 25.95, y: 16.3, w: 0.65, d: 1.10, rot: 180, note: '' },
       ];
 
       const PILLARS = [
@@ -732,7 +740,7 @@
         { n: 'E9', x: 24.0, y: 2.2, tx: 25.8, ty: 5.8 },
       ];
 
-      const STORAGE_KEY = 'manegg_floor_studio_v8';
+      const STORAGE_KEY = 'manegg_floor_studio_v9';
       const PX_PER_M = 38;
       const PAD = 28;
 
@@ -742,7 +750,7 @@
       let viewMode = 'full';
       let showRays = false;
       let activeTab = 'machine';
-      let selectedId = 'm_reverse_fly';
+      let selectedId = 'm_calf';
       let dragInfo = null;
       let catalogQuery = '';
 
@@ -792,14 +800,18 @@
       function findOverlaps(items) {
         const colliding = new Set();
         const stackGroup = new Set(['fx_4stack', 'm_low_row', 'm_lat_pull', 'm_pullup']);
+        const southJungleGroup = new Set(['fx_crossover', 'fx_lat_row_2']);
         const g7FlyGroup = new Set(['m_butterfly', 'm_reverse_fly']);
+        const g7LegGroup = new Set(['m_seated_leg_press', 'm_calf']);
         for (let i = 0; i < items.length; i++) {
           const a = items[i];
           const ba = effectiveBox(a);
           for (let j = i + 1; j < items.length; j++) {
             const b = items[j];
             if (stackGroup.has(a.id) && stackGroup.has(b.id)) continue;
+            if (southJungleGroup.has(a.id) && southJungleGroup.has(b.id)) continue;
             if (g7FlyGroup.has(a.id) && g7FlyGroup.has(b.id)) continue;
+            if (g7LegGroup.has(a.id) && g7LegGroup.has(b.id)) continue;
             const bb = effectiveBox(b);
             const ox = Math.min(ba.x2, bb.x2) - Math.max(ba.x1, bb.x1);
             const oy = Math.min(ba.y2, bb.y2) - Math.max(ba.y1, bb.y1);

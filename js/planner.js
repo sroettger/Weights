@@ -596,7 +596,7 @@ function attachPartnerAssignments(steps, primaryAthlete, partner, floorOverrides
     let bestScore = -Infinity;
 
     for (const cand of partnerPool) {
-      if (cand.id === primaryMachine.id || usedIds.has(cand.id)) continue;
+      if (cand.id === primaryMachine.id || sharesPhysicalStation(cand, primaryMachine) || usedIds.has(cand.id)) continue;
       let s = 0;
       const goal = GOAL_PROFILES[partner.goal] || GOAL_PROFILES.body_focus;
       const movRank = goal.priorityMovements.indexOf(cand.movement);
@@ -1684,9 +1684,8 @@ export function buildStationSwapProposals(state, session, stepIndex = session?.c
         bioScore += 30 * Math.min(targetMachine.muscles[mus], c.muscles[mus]);
       }
     }
-    // Sled & Seated Leg Press support toe-press calf raises when Standing Calf is busy
-    const sledCalfMatch =
-      targetMachine.id === 'm_calf' && (c.id === 'm_leg_press' || c.id === 'm_seated_leg_press');
+    // 45° Sled Leg Press supports toe-press calf raises when Seated Leg Press (G7-S70) is busy
+    const sledCalfMatch = targetMachine.id === 'm_calf' && c.id === 'm_leg_press';
     if (sledCalfMatch) bioScore += 26;
 
     const walkMeters = Math.round(distanceMeters(anchorMachine, c, floorOverrides));
@@ -3598,9 +3597,15 @@ export function buildSyncedPartnerSession(state, payload, liveWearable = null, n
     const hostM = getMachineById(it.h) || GYM_MACHINES[0];
     let myM = getMachineById(it.p) || hostM;
 
-    if (myM.id === hostM.id || isJointFlagActive(athlete, myM, now) || (it.t === 'lift' && usedMyIds.has(myM.id))) {
+    if (
+      myM.id === hostM.id ||
+      sharesPhysicalStation(myM, hostM) ||
+      isJointFlagActive(athlete, myM, now) ||
+      (it.t === 'lift' && usedMyIds.has(myM.id))
+    ) {
+      const sharedHostIds = GYM_MACHINES.filter((m) => sharesPhysicalStation(m, hostM)).map((m) => m.id);
       const sub = findBestSubstitute(myM, {
-        excludeIds: [hostM.id, ...usedMyIds],
+        excludeIds: [hostM.id, ...sharedHostIds, ...usedMyIds],
         fromMachine: hostM,
         floorOverrides,
       });

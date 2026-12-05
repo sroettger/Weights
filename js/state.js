@@ -12,7 +12,7 @@ import {
 } from './science.js';
 import { generateSyncDeviceId, generateEphemeralSecret } from './sync.js';
 
-export const APP_VERSION = 'v54';
+export const APP_VERSION = 'v55';
 
 export const DEFAULT_GOOGLE_CLIENT_ID =
   '686596967939-eoestqpnd71j460chmvigjkn15u46mm2.apps.googleusercontent.com';
@@ -35,7 +35,7 @@ export function setSaveStateListener(fn) {
 function buildSeedLifts(now) {
   const day = 86400000;
   const seed = {
-    m_calf: { weight: 7.5, reps: 12, daysAgo: 3 },
+    m_calf: { weight: 54, reps: 12, daysAgo: 3 },
     m_leg_ext: { weight: 36, reps: 12, daysAgo: 3 },
     m_leg_press: { weight: 12.5, reps: 8, daysAgo: 3 },
     m_leg_curl: { weight: 36, reps: 10, daysAgo: 3 },
@@ -156,14 +156,21 @@ function upgradeActiveSessionLoads(session) {
     const allowZero = canUseZeroPlates(m);
     const wasLegacyPlateHipThrust =
       m.id === 'm_hip_thrust' && String(st.setup || '').includes('22.7 kg');
-    if (wasFacePull || wasLegacyPlateHipThrust) {
+    const wasLegacyPlateCalf =
+      m.id === 'm_calf' &&
+      (String(st.zoneCode || '').startsWith('1') ||
+        String(st.setup || '').includes('30.4 kg') ||
+        /shoulder|stand/i.test(String(st.setup || '')));
+    if (wasFacePull || wasLegacyPlateHipThrust || wasLegacyPlateCalf) {
       st.setup = m.setup;
       st.cue = m.cue;
-      st.zoneCode = m.id === 'm_hip_thrust' ? '2C' : '2B';
+      st.zoneCode = m.id === 'm_hip_thrust' ? '2C' : m.id === 'm_calf' ? '2A' : '2B';
     }
     for (const s of st.sets) {
       if (wasLegacyPlateHipThrust && Number.isFinite(Number(s.weightKg))) {
         s.weightKg = 22.7 + 2 * Math.max(0, Number(s.weightKg) || 0);
+      } else if (wasLegacyPlateCalf && Number.isFinite(Number(s.weightKg))) {
+        s.weightKg = 30.4 + 2 * Math.max(0, Number(s.weightKg) || 0);
       } else if (wasFacePull && !s.done && Number.isFinite(Number(s.weightKg))) {
         s.weightKg = s.kind === 'warmup' ? 13.5 : Math.max(18, Number(s.weightKg) || 22.5);
       }

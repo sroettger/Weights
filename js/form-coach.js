@@ -456,25 +456,49 @@ export const MACHINE_GUIDES = {
   },
 
   m_calf: {
-    pivot: 'Shoulders snug under pads · Balls of feet on angled diamond footplate',
+    pivot: 'Balls of feet on bottom edge of MATRIX sled (heels hanging free) · Knees soft-locked (~5° bend)',
     steps: [
-      'Step onto angled Matrix MG-PL76 footplate with forefoot on edge; stand tall to unrack under shoulder pads',
-      'Keep knees straight (soft micro-bend) and lower heels 2s into a deep pause',
-      'Press straight up onto the big-toe joint (don’t roll outward onto pinky)',
+      'Sit in the Matrix G7-S70 Seated Leg Press and thumb-switch the sled forward (pos 6–8) so legs are nearly straight',
+      'Press the sled out with full feet first, then slide only the balls of your feet onto the bottom rubber lip so heels hang freely',
+      'Keep knees soft-locked (~5° bend), pause 2s in a deep heel stretch off the bottom edge, then press high onto big toes for 1s',
     ],
-    feel: 'Calves (gastrocnemius & soleus — straight-knee stretch)',
-    avoid: 'Bouncing out of bottom stretch or bending knees into a mini-squat',
+    feel: 'Calves (gastrocnemius & soleus — deep ankle stretch & slab toe power)',
+    avoid: 'Letting arches slip off the bottom lip or bending knees into a mini leg press',
     issues: [
       {
         id: 'achilles_bounce',
         chip: 'Achilles tightness / no calf burn',
-        keywords: ['achilles', 'tendon', 'ankle', 'foot', 'arch', 'slip'],
-        cause: 'Fast elastic rebound stores energy in Achilles tendon instead of muscle.',
+        keywords: ['achilles', 'tendon', 'ankle', 'bounce', 'burn'],
+        cause: 'Fast elastic rebound at the bottom stores energy in the Achilles tendon instead of loading the calves.',
         fixes: [
-          'Hold a dead 2-second pause at the bottom of every rep',
-          'Push deliberately over the big-toe joint at top',
+          'Hold a dead 2-second pause in the deep heel stretch on every rep',
+          'Drive deliberately over the big-toe joint at the top for 1s',
         ],
-        pinCue: '2s dead pause at bottom · Big-toe drive',
+        pinCue: '2s dead pause at bottom · 1s big-toe squeeze',
+        suggestDropLoad: true,
+      },
+      {
+        id: 'calf_foot_slip',
+        chip: 'Shoes feeling slippery on bottom edge',
+        keywords: ['slip', 'slippery', 'edge', 'foot', 'feet', 'shoe', 'toes'],
+        cause: 'Placing only the tips of the toes on the rim instead of the full ball of the foot.',
+        fixes: [
+          'Keep the entire ball of each foot (4–5 cm behind toes) planted firmly on the textured bottom rubber strip',
+          'Step full feet back up onto the middle of the MATRIX plate before letting the sled return to rest',
+        ],
+        pinCue: 'Full ball of foot on bottom strip · Full feet to rack',
+        suggestDropLoad: false,
+      },
+      {
+        id: 'calf_knee_lock',
+        chip: 'Back of knee tension',
+        keywords: ['knee', 'knees', 'hyperextend', 'lock', 'joint'],
+        cause: 'Snapping knees into full hyperextension under stack load.',
+        fixes: [
+          'Keep a tiny ~5° soft micro-bend in your knees throughout the entire set',
+          'Move sled 1 click closer if legs feel overstretched at full toe extension',
+        ],
+        pinCue: 'Keep 5° soft knee bend — never snap knees locked',
         suggestDropLoad: true,
       },
     ],
@@ -929,12 +953,13 @@ export function renderFormDiagramSvg(machine) {
 
     case 'm_calf':
       art = `
-        <path d="M40 16 L40 92 M40 34 L86 34 M68 88 L108 82" fill="none" stroke="var(--border-strong)" stroke-width="4.5" stroke-linecap="round"/>
-        <line x1="72" y1="34" x2="96" y2="34" stroke="var(--warning)" stroke-width="6" stroke-linecap="round"/>
-        <path d="M84 36 L84 62 L84 82 L98 84" fill="none" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="84" cy="21" r="7.5" fill="var(--text)"/>
-        <circle cx="84" cy="82" r="4.5" fill="var(--accent)"/>
-        <path d="M122 80 L122 44 M117 50 L122 43 L127 50" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="22" y="22" width="18" height="66" rx="3" fill="none" stroke="var(--border-strong)" stroke-width="3.5"/>
+        <line x1="56" y1="36" x2="56" y2="74" stroke="var(--warning)" stroke-width="6" stroke-linecap="round"/>
+        <path d="M138 38 L122 76 L100 76" fill="none" stroke="var(--border-strong)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M128 46 L114 72 L84 71 L58 72 L68 82" fill="none" stroke="var(--text)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="131" cy="33" r="7.5" fill="var(--text)"/>
+        <circle cx="58" cy="72" r="4.5" fill="var(--accent)"/>
+        <path d="M52 56 L36 56 M41 51 L35 56 L41 61" fill="none" stroke="var(--success)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
       `;
       break;
 
