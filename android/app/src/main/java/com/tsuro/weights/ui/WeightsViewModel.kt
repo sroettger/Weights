@@ -106,9 +106,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Record 1 Hz live BPM samples into active workout session
+        // Record 1 Hz live BPM samples into active workout session & auto-sync Garmin profile
         viewModelScope.launch {
             bleHr.live.collect { snap ->
+                if (snap.status == "connected" &&
+                    BleHeartRateManager.isLikelyGarminName(snap.deviceName) &&
+                    _state.value.wearable.deviceType != "garmin_venu_4s"
+                ) {
+                    val cur = _state.value
+                    commit(cur.copy(wearable = cur.wearable.copy(deviceType = "garmin_venu_4s")), touchUpdatedAt = false)
+                }
                 val bpm = snap.bpm ?: return@collect
                 val s = _state.value
                 val sess = s.activeSession ?: return@collect
@@ -144,6 +151,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         _inspectedTab.value = initialTab
         _activeModal.value = name
         if (name == "wearable") {
+            bleHr.seedKnownDevicesIfPermitted(_state.value.wearable.deviceType)
             refreshHealthConnectState(autoSyncIfStale = false)
         } else if (name == "partner") {
             refreshPartnerSnapshots()

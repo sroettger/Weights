@@ -57,6 +57,7 @@ class HealthConnectManager(private val context: Context) {
     companion object {
         const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
 
+        val PERM_READ_HR: String = HealthPermission.getReadPermission(HeartRateRecord::class)
         val PERM_READ_RHR: String = HealthPermission.getReadPermission(RestingHeartRateRecord::class)
         val PERM_READ_HRV: String = HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class)
         val PERM_READ_SLEEP: String = HealthPermission.getReadPermission(SleepSessionRecord::class)
@@ -68,6 +69,7 @@ class HealthConnectManager(private val context: Context) {
         val PERM_WRITE_KCAL: String = HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class)
 
         val READ_PERMISSIONS: Set<String> = setOf(
+            PERM_READ_HR,
             PERM_READ_RHR,
             PERM_READ_HRV,
             PERM_READ_SLEEP,
@@ -144,6 +146,18 @@ class HealthConnectManager(private val context: Context) {
             }
             return (round(median * 10.0) / 10.0) to sd?.let { round(it * 10.0) / 10.0 }
         }
+
+        /**
+         * Estimates daily resting HR from continuous HeartRateRecord samples (e.g. Garmin Connect,
+         * which syncs HeartRateRecord to Health Connect without RestingHeartRateRecord) using the
+         * 5th-percentile calm/overnight BPM when at least 8 calm samples exist for a day.
+         */
+        fun computeCalmDailyRhr(bpms: List<Int>): Int? {
+            val calm = bpms.filter { it in 36..95 }.sorted()
+            if (calm.size < 8) return null
+            val idx = ((calm.size - 1) * 0.05).roundToInt().coerceIn(0, calm.lastIndex)
+            return calm[idx]
+        }
     }
 
     fun getSdkStatus(): Int = runCatching {
@@ -198,7 +212,7 @@ class HealthConnectManager(private val context: Context) {
             val start72h = nowInstant.minus(Duration.ofHours(72))
             val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant()
 
-            // 1. Resting Heart Rate (28d baseline + latest within 48h)
+            // 1. Resting Heart Rate (28d baseline + latest within 48h, with Garmin HeartRateRecord fallback)
             var todayRhr: Int? = null
             var baselineRhr: Int? = null
             if (granted.contains(PERM_READ_RHR)) {
@@ -224,6 +238,41 @@ class HealthConnectManager(private val context: Context) {
                         todayRhr = latestEntry.second
                     }
                     val sortedRhrs = byDay.values.map { it.second }.sorted()
+                    baselineRhr = sortedRhrs[sortedRhrs.size / 2]
+                }
+            }
+            if (todayRhr == null && baselineRhr == null && granted.contains(PERM_READ_HR)) {
+                val hrResp = client.readRecords(
+                    ReadRecordsRequest(
+                        recordType = HeartRateRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(start14d, nowInstant),
+                    ),
+                )
+                val byDayBpms = linkedMapOf<LocalDate, Pair<Instant, MutableList<Int>>>()
+                for (rec in hrResp.records) {
+                    if (rec.metadata.dataOrigin.packageName == context.packageName) continue
+                    for (sample in rec.samples) {
+                        val bpm = sample.beatsPerMinute.toInt()
+                        if (bpm !in 36..95) continue
+                        val day = sample.time.atZone(zone).toLocalDate()
+                        val entry = byDayBpms.getOrPut(day) { sample.time to mutableListOf() }
+                        entry.second.add(bpm)
+                        if (sample.time.isAfter(entry.first)) {
+                            byDayBpms[day] = sample.time to entry.second
+                        }
+                    }
+                }
+                val dailyRhrs = byDayBpms.entries
+                    .sortedBy { it.key }
+                    .mapNotNull { (_, pair) ->
+                        computeCalmDailyRhr(pair.second)?.let { pair.first to it }
+                    }
+                if (dailyRhrs.isNotEmpty()) {
+                    val latest = dailyRhrs.maxByOrNull { it.first }
+                    if (latest != null && Duration.between(latest.first, nowInstant).toHours() <= 48) {
+                        todayRhr = latest.second
+                    }
+                    val sortedRhrs = dailyRhrs.map { it.second }.sorted()
                     baselineRhr = sortedRhrs[sortedRhrs.size / 2]
                 }
             }

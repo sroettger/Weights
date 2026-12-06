@@ -26,7 +26,7 @@ export const WEARABLE_PRESETS = {
     disconnectHint: 'Venu 4s disconnected · Re-enable Broadcast Heart Rate on watch.',
     stepsTitle: 'Garmin Venu 4s Setup',
     steps: [
-      'Watch: <strong>Settings → Health &amp; Wellness → Wrist Heart Rate → Broadcast Heart Rate</strong> (or <strong>Controls</strong> menu)',
+      'Watch: <strong>Settings → Health &amp; Wellness → Wrist Heart Rate → Broadcast Heart Rate</strong> → press the <strong>top-right button</strong> to start broadcasting',
       'Auto option: <strong>Strength Settings → Broadcast Heart Rate → On</strong>',
       'Chrome (Android) or Bluefy (iOS) → <strong>Connect Venu 4s</strong>',
     ],

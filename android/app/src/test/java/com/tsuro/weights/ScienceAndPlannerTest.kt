@@ -256,4 +256,57 @@ class ScienceAndPlannerTest {
         assertEquals(t1, t2)
         assertEquals(t2, t3)
     }
+
+    @Test
+    fun garminVenu4sBleAdvertisementAndScoringHandleAllModes() {
+        // Incomplete 16-bit UUID list (0x02) containing 0x180D (little-endian 0x0D, 0x18)
+        val advIncomplete16 = byteArrayOf(0x02, 0x01, 0x06, 0x03, 0x02, 0x0D, 0x18)
+        assertTrue(BleHeartRateManager.rawAdvertisementContainsHeartRateUuid(advIncomplete16))
+
+        // Service data (0x16) for 0x180D
+        val advServiceData = byteArrayOf(0x04, 0x16, 0x0D, 0x18, 0x48)
+        assertTrue(BleHeartRateManager.rawAdvertisementContainsHeartRateUuid(advServiceData))
+
+        // GAP Appearance (0x19) = 0x0340 Generic Heart Rate Sensor
+        val advHrAppearance = byteArrayOf(0x03, 0x19, 0x40, 0x03)
+        assertTrue(BleHeartRateManager.rawAdvertisementContainsHeartRateUuid(advHrAppearance))
+
+        // Non-HR advertisement (Battery 0x180F only)
+        val advBatteryOnly = byteArrayOf(0x03, 0x03, 0x0F, 0x18)
+        assertFalse(BleHeartRateManager.rawAdvertisementContainsHeartRateUuid(advBatteryOnly))
+
+        // Venu 4S scores high (>= 90) even if user hasn't switched chip away from fitbit_air yet
+        val scoreWhenFitbitSelected = BleHeartRateManager.scoreWearableCandidate(
+            name = "Venu 4S",
+            preferredDeviceType = "fitbit_air",
+            advertisesHrService = false,
+            hasGarminMfgData = false,
+            isSavedWatchMac = false,
+        )
+        assertTrue(scoreWhenFitbitSelected >= 90)
+
+        val scoreWhenGarminSelected = BleHeartRateManager.scoreWearableCandidate(
+            name = "Venu 4s",
+            preferredDeviceType = "garmin_venu_4s",
+            advertisesHrService = true,
+            hasGarminMfgData = true,
+            isSavedWatchMac = false,
+        )
+        assertTrue(scoreWhenGarminSelected >= 350)
+
+        // Motherboard hangboard is strictly excluded from watch HR probing
+        assertTrue(
+            BleHeartRateManager.scoreWearableCandidate(
+                name = "Motherboard",
+                preferredDeviceType = "garmin_venu_4s",
+                advertisesHrService = false,
+                hasGarminMfgData = false,
+                isSavedWatchMac = false,
+            ) < 0,
+        )
+
+        // Garmin Connect HeartRateRecord calm 5th-percentile RHR derivation
+        val calmSamples = listOf(52, 53, 54, 55, 56, 58, 60, 62, 65, 70, 74, 82)
+        assertEquals(53, HealthConnectManager.computeCalmDailyRhr(calmSamples))
+    }
 }

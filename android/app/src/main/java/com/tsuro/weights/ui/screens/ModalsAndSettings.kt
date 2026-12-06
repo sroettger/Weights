@@ -1084,7 +1084,7 @@ private fun WearableAndHealthSheet(
                 if (hr.errorMessage.isNotBlank()) Text(hr.errorMessage, fontSize = 12.sp, color = c.warning)
 
                 val guideText = if (state.wearable.deviceType == "garmin_venu_4s") {
-                    "Garmin Venu 4s: Settings → Health & Wellness → Wrist Heart Rate → Broadcast Heart Rate."
+                    "Garmin Venu 4s: Settings → Health & Wellness → Wrist Heart Rate → Broadcast Heart Rate → press the top-right button so 'Broadcasting' is active."
                 } else {
                     "Fitbit Air: Fitbit / Health app → Fitbit Air → Share heart rate → Always visible."
                 }
@@ -1095,13 +1095,60 @@ private fun WearableAndHealthSheet(
                         onClick = onRequestBleWatchConnect,
                         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
                     ) {
-                        Text("Pair Watch BLE", fontWeight = FontWeight.Bold)
+                        Text(if (hr.status == "connecting") "Scanning…" else "Pair Watch BLE", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(onClick = { viewModel.bleHr.startSimulation(state.wearable.deviceType) }) {
                         Text("Simulate HR")
                     }
                     if (hr.status != "disconnected") {
                         TextButton(onClick = { viewModel.bleHr.disconnect() }) { Text("Stop", color = c.danger) }
+                    }
+                }
+
+                if (hr.bpm == null && hr.discoveredDevices.isNotEmpty()) {
+                    Text(
+                        text = "DETECTED WATCHES (TAP TO CONNECT DIRECTLY)",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = c.textMuted,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        hr.discoveredDevices.take(5).forEach { dev ->
+                            val sourceBadge = when {
+                                dev.advertisesHrService -> "Broadcasting HR ✓"
+                                dev.source == "connected_gatt" -> "Connected to phone"
+                                dev.source == "bonded" -> "Paired watch"
+                                dev.rssi != null -> "BLE ${dev.rssi} dBm"
+                                else -> "BLE"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = c.surface2,
+                                border = BorderStroke(1.dp, if (dev.advertisesHrService) c.success else c.borderStrong),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.bleHr.connectToAddress(dev.address) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "⌚ ${dev.name}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.text,
+                                    )
+                                    Text(
+                                        text = sourceBadge,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (dev.advertisesHrService) c.success else c.accent,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

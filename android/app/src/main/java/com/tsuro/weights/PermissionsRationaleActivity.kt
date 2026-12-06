@@ -80,7 +80,7 @@ class PermissionsRationaleActivity : ComponentActivity() {
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text("READ PERMISSIONS (ON-DEVICE READINESS)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accent)
-                                    Text("• Resting Heart Rate & HRV (RMSSD): Computes your 28-day baseline vs. today's recovery to adjust working sets and Karvonen HR zones.", fontSize = 12.sp, color = c.textSecondary)
+                                    Text("• Heart Rate, Resting Heart Rate & HRV (RMSSD): Computes your 28-day baseline vs. today's recovery (including calm overnight HR for Garmin Connect) to adjust working sets and Karvonen HR zones.", fontSize = 12.sp, color = c.textSecondary)
                                     Text("• Sleep Sessions: Factors overnight sleep duration & efficiency into daily readiness.", fontSize = 12.sp, color = c.textSecondary)
                                     Text("• Exercise & Steps: Detects recent bouldering/climbing and cardio volume over the last 72h to protect finger tendons and avoid leg/pull fatigue overlap.", fontSize = 12.sp, color = c.textSecondary)
                                 }
