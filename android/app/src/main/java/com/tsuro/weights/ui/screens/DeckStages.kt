@@ -163,7 +163,7 @@ fun DeckTopChrome(
             val hrBorder = when {
                 liveHr.bpm != null && (hrZone?.zone ?: 1) >= 4 -> c.warning
                 liveHr.bpm != null -> c.success
-                liveHr.status == "connecting" -> c.warning
+                liveHr.status == "connecting" || liveHr.status == "connected" -> c.warning
                 else -> c.borderStrong
             }
             Surface(
@@ -180,6 +180,7 @@ fun DeckTopChrome(
                     val pillText = when {
                         liveHr.bpm != null -> "♥ ${liveHr.bpm} bpm · Z${hrZone?.zone ?: 1}"
                         liveHr.status == "connecting" -> "♥ Pairing…"
+                        liveHr.status == "connected" -> "♥ Locking…"
                         else -> "♥ Watch HR"
                     }
                     Text(

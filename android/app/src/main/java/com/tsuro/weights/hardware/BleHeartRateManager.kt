@@ -79,6 +79,7 @@ class BleHeartRateManager(private val context: Context) {
 
         // Garmin International Bluetooth SIG Company Identifier (0x0087)
         const val GARMIN_MANUFACTURER_ID = 0x0087
+        const val VERIFIED_WATCH_MAC_KEY = "verified_hr_watch_mac_v2"
 
         private val HR_UUID_128_LE = byteArrayOf(
             0xFB.toByte(), 0x34.toByte(), 0x9B.toByte(), 0x5F.toByte(),
@@ -86,6 +87,13 @@ class BleHeartRateManager(private val context: Context) {
             0x00.toByte(), 0x10.toByte(), 0x00.toByte(), 0x00.toByte(),
             0x0D.toByte(), 0x18.toByte(), 0x00.toByte(), 0x00.toByte(),
         )
+
+        fun isHeartRateMeasurementUuid(uuid: UUID?): Boolean {
+            if (uuid == null) return false
+            if (uuid == HR_MEASUREMENT_UUID) return true
+            val short16 = (uuid.mostSignificantBits ushr 32) and 0xFFFFL
+            return short16 == 0x2A37L
+        }
 
         /**
          * Inspects raw BLE Advertisement + Scan Response AD structures directly so 16-bit `0x180D`
@@ -165,6 +173,14 @@ class BleHeartRateManager(private val context: Context) {
                 lower.contains("hrm")
         }
 
+        fun candidateSourcePriority(info: DiscoveredHrDevice): Int = when {
+            info.source == "live_ble" && info.advertisesHrService -> 4
+            info.source == "live_ble" && info.score >= 60 -> 3
+            info.source == "connected_gatt" -> 2
+            info.source == "bonded" -> 1
+            else -> 0
+        }
+
         fun scoreWearableCandidate(
             name: String?,
             preferredDeviceType: String,
@@ -215,7 +231,12 @@ class BleHeartRateManager(private val context: Context) {
         }
 
         fun parseHeartRateMeasurement(bytes: ByteArray): ParsedHeartRatePacket? {
-            if (bytes.size < 2) return null
+            if (bytes.isEmpty()) return null
+            if (bytes.size == 1) {
+                // Tolerate non-standard 1-byte raw BPM notifications from quirky optical firmwares
+                val singleBpm = bytes[0].toInt() and 0xFF
+                return ParsedHeartRatePacket(singleBpm, singleBpm > 0, emptyList())
+            }
             val flags = bytes[0].toInt() and 0xFF
             val is16Bit = (flags and 0x01) != 0
             val contactSupported = (flags and 0x04) != 0
@@ -253,10 +274,12 @@ class BleHeartRateManager(private val context: Context) {
     val live: StateFlow<LiveHrSnapshot> = _live.asStateFlow()
 
     private var activeGatt: BluetoothGatt? = null
+    private var activeCallback: BluetoothGattCallback? = null
     private var connectWorkflowJob: Job? = null
     private var simJob: Job? = null
     private var watchdogJob: Job? = null
     private var activeScanCallback: ScanCallback? = null
+    private var lastPreferredDeviceType: String = "garmin_venu_4s"
 
     private val candidateDevices = ConcurrentHashMap<String, Pair<BluetoothDevice, DiscoveredHrDevice>>()
     private val rrWindow = ArrayDeque<Double>()
@@ -276,17 +299,26 @@ class BleHeartRateManager(private val context: Context) {
         }
     }
 
+    fun hasBluetoothScanPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     /**
      * Populates already-paired / Garmin-Connect-attached watches into `discoveredDevices` when opening
      * the Watch & Health sheet (if permission is already granted) so the user can tap their watch directly.
      */
     @SuppressLint("MissingPermission")
     fun seedKnownDevicesIfPermitted(preferredDeviceType: String = "garmin_venu_4s") {
+        lastPreferredDeviceType = preferredDeviceType
         if (_live.value.status != "disconnected" || !hasBluetoothConnectPermission()) return
         val mgr = bluetoothManager() ?: return
         val adapter = mgr.adapter ?: return
         if (!adapter.isEnabled) return
-        val savedWatchMac = blePrefs.getString("watch_mac", null)?.trim().orEmpty()
+        val savedWatchMac = blePrefs.getString(VERIFIED_WATCH_MAC_KEY, null)?.trim().orEmpty()
         runCatching {
             mgr.getConnectedDevices(BluetoothProfile.GATT).forEach { dev ->
                 registerSystemDevice(dev, "connected_gatt", preferredDeviceType, savedWatchMac)
@@ -304,7 +336,7 @@ class BleHeartRateManager(private val context: Context) {
 
     /**
      * Clears Android's cached GATT service table on bonded watches (e.g. Garmin Venu 4s paired to
-     * Garmin Connect) so dynamically enabled `0x180D` Heart Rate Broadcast services are discovered.
+     * Garmin Connect) so dynamically enabled `0x180D` Heart Rate Broadcast handles are fresh.
      */
     private fun refreshGattCache(gatt: BluetoothGatt): Boolean {
         return runCatching {
@@ -313,62 +345,37 @@ class BleHeartRateManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    private fun findHeartRateCharacteristics(gatt: BluetoothGatt): List<BluetoothGattCharacteristic> {
+        val result = mutableListOf<BluetoothGattCharacteristic>()
+        gatt.getService(HR_SERVICE_UUID)?.getCharacteristic(HR_MEASUREMENT_UUID)?.let { result += it }
+        gatt.services.orEmpty().forEach { svc ->
+            svc.characteristics.orEmpty().forEach { ch ->
+                if (isHeartRateMeasurementUuid(ch.uuid) && result.none { it === ch }) {
+                    result += ch
+                }
+            }
+        }
+        return result
+    }
+
     private fun sortedDiscoveredList(): List<DiscoveredHrDevice> =
         candidateDevices.values
             .map { it.second }
             .sortedWith(
-                compareByDescending<DiscoveredHrDevice> { it.advertisesHrService }
+                compareByDescending<DiscoveredHrDevice> { candidateSourcePriority(it) }
                     .thenByDescending { it.score }
                     .thenByDescending { it.rssi ?: -100 },
             )
 
     @SuppressLint("MissingPermission")
-    fun startConnect(preferredDeviceType: String = "garmin_venu_4s") {
-        val prevDiscovered = _live.value.discoveredDevices
-        disconnectInternal(keepDiscovered = false)
-
-        val mgr = bluetoothManager()
-        val adapter = mgr?.adapter
-        if (adapter == null || !adapter.isEnabled) {
-            _live.value = LiveHrSnapshot(
-                status = "disconnected",
-                errorMessage = "Turn on Bluetooth first, or tap Simulate HR to preview live zones.",
-                discoveredDevices = prevDiscovered,
-            )
-            return
-        }
-
-        val savedWatchMac = blePrefs.getString("watch_mac", null)?.trim().orEmpty()
-        val label = if (preferredDeviceType == "garmin_venu_4s") "Garmin Venu 4s" else "Fitbit Air"
-        candidateDevices.clear()
-
-        // 1. Seed already-connected GATT peripherals & OS-bonded watches (critical when Garmin Connect
-        //    already holds an active BLE link to Venu 4s on the same phone, suppressing advertisements!)
-        runCatching {
-            mgr.getConnectedDevices(BluetoothProfile.GATT).forEach { dev ->
-                registerSystemDevice(dev, "connected_gatt", preferredDeviceType, savedWatchMac)
-            }
-        }
-        runCatching {
-            adapter.bondedDevices?.forEach { dev ->
-                if (!candidateDevices.containsKey(dev.address)) {
-                    registerSystemDevice(dev, "bonded", preferredDeviceType, savedWatchMac)
-                }
-            }
-        }
-
-        val hasStrongSystemCandidate = candidateDevices.values.any { it.second.score >= 60 }
-        _live.value = LiveHrSnapshot(
-            status = "connecting",
-            stageHint = "Scanning for $label BLE broadcast & paired watches…",
-            discoveredDevices = sortedDiscoveredList(),
-        )
-
-        // 2. Run a SINGLE uninterrupted unfiltered BLE scan (avoids OEM UUID filter bugs AND avoids
-        //    Android's silent 5-scans-per-30-seconds AppScanStats throttle!)
+    private fun runBleScanWindow(
+        preferredDeviceType: String,
+        savedWatchMac: String,
+        maxDurationMs: Long,
+    ): suspend () -> Boolean = {
         val firstHrAdvDetected = CompletableDeferred<Unit>()
-        val scanner = adapter.bluetoothLeScanner
-        if (scanner != null) {
+        val scanner = bluetoothAdapter()?.bluetoothLeScanner
+        if (scanner != null && hasBluetoothScanPermission()) {
             val callback = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     val device = result.device ?: return
@@ -391,7 +398,7 @@ class BleHeartRateManager(private val context: Context) {
                     if (score <= 0 && !hasHrService) return
 
                     val prevEntry = candidateDevices[device.address]?.second
-                    val mergedHr = hasHrService || (prevEntry?.advertisesHrService == true)
+                    val mergedHr = hasHrService || (prevEntry?.source == "live_ble" && prevEntry.advertisesHrService)
                     val displayName = advName
                         ?: prevEntry?.name?.takeIf { !it.startsWith("HR Sensor") && !it.startsWith("BLE ") }
                         ?: if (hasGarminMfg) "Garmin Watch (${device.address.takeLast(5)})" else "HR Sensor (${device.address.takeLast(5)})"
@@ -413,7 +420,6 @@ class BleHeartRateManager(private val context: Context) {
                 }
 
                 override fun onScanFailed(errorCode: Int) {
-                    // Proceed with connected_gatt / bonded candidates even if scanner reports busy
                     firstHrAdvDetected.complete(Unit)
                 }
             }
@@ -427,39 +433,124 @@ class BleHeartRateManager(private val context: Context) {
                 .onFailure {
                     runCatching { scanner.startScan(emptyList(), settings, callback) }
                 }
+        } else {
+            firstHrAdvDetected.complete(Unit)
         }
 
-        // 3. Wait for live 0x180D advertisement (or full scan window), stop scan cleanly, then probe ranked GATT candidates
-        connectWorkflowJob = scope.launch {
-            val scanWindowMs = if (hasStrongSystemCandidate) 4500L else 8500L
-            val sawLiveHr = withTimeoutOrNull(scanWindowMs) { firstHrAdvDetected.await() } != null
-            if (sawLiveHr && activeScanCallback != null) {
-                // Allow 450ms for SCAN_RSP device name & multi-sensor RSSI comparison
-                delay(450L)
+        val sawLiveHr = withTimeoutOrNull(maxDurationMs) { firstHrAdvDetected.await() } != null
+        if (sawLiveHr && activeScanCallback != null) {
+            // Allow 450ms for SCAN_RSP device name & multi-sensor RSSI comparison
+            delay(450L)
+        }
+        stopScanningInternal()
+        sawLiveHr
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startConnect(preferredDeviceType: String = "garmin_venu_4s") {
+        lastPreferredDeviceType = preferredDeviceType
+        val prevDiscovered = _live.value.discoveredDevices
+        disconnectInternal(keepDiscovered = false)
+
+        val mgr = bluetoothManager()
+        val adapter = mgr?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            _live.value = LiveHrSnapshot(
+                status = "disconnected",
+                errorMessage = "Turn on Bluetooth first, or tap Simulate HR to preview live zones.",
+                discoveredDevices = prevDiscovered,
+            )
+            return
+        }
+
+        val savedWatchMac = blePrefs.getString(VERIFIED_WATCH_MAC_KEY, null)?.trim().orEmpty()
+        val label = if (preferredDeviceType == "garmin_venu_4s") "Garmin Venu 4s" else "Fitbit Air"
+        candidateDevices.clear()
+
+        // 1. Seed already-connected GATT peripherals & OS-bonded watches
+        runCatching {
+            mgr.getConnectedDevices(BluetoothProfile.GATT).forEach { dev ->
+                registerSystemDevice(dev, "connected_gatt", preferredDeviceType, savedWatchMac)
             }
-            stopScanningInternal()
-
-            val ranked = candidateDevices.values
-                .sortedWith(
-                    compareByDescending<Pair<BluetoothDevice, DiscoveredHrDevice>> { it.second.advertisesHrService }
-                        .thenByDescending { it.second.score }
-                        .thenByDescending { it.second.rssi ?: -100 },
-                )
-                .filter { (_, info) ->
-                    info.advertisesHrService || info.score >= 60 || info.source == "connected_gatt"
+        }
+        runCatching {
+            adapter.bondedDevices?.forEach { dev ->
+                if (!candidateDevices.containsKey(dev.address)) {
+                    registerSystemDevice(dev, "bonded", preferredDeviceType, savedWatchMac)
                 }
-                .take(4)
+            }
+        }
 
+        val hasStrongSystemCandidate = candidateDevices.values.any { it.second.score >= 60 }
+        _live.value = LiveHrSnapshot(
+            status = "connecting",
+            stageHint = "Scanning for $label BLE broadcast…",
+            discoveredDevices = sortedDiscoveredList(),
+        )
+
+        connectWorkflowJob = scope.launch {
+            val scanWindowMs = if (hasStrongSystemCandidate) 5000L else 8500L
+            runBleScanWindow(preferredDeviceType, savedWatchMac, scanWindowMs).invoke()
+
+            val probedAddresses = mutableSetOf<String>()
             var watchWithoutHrBroadcastName: String? = null
-            for ((candidateDev, info) in ranked) {
-                if (!isActive) return@launch
-                val outcome = probeCandidateWithRetries(candidateDev, info.name)
-                if (outcome == ProbeOutcome.CONNECTED) {
-                    return@launch
-                } else if (outcome == ProbeOutcome.MISSING_HR_SERVICE) {
-                    if (watchWithoutHrBroadcastName == null || info.score >= 60) {
-                        watchWithoutHrBroadcastName = info.name
+            var silentHrWatchPair: Pair<BluetoothDevice, String>? = null
+
+            fun nextRankedBatch(): List<Pair<BluetoothDevice, DiscoveredHrDevice>> =
+                candidateDevices.values
+                    .sortedWith(
+                        compareByDescending<Pair<BluetoothDevice, DiscoveredHrDevice>> { candidateSourcePriority(it.second) }
+                            .thenByDescending { it.second.score }
+                            .thenByDescending { it.second.rssi ?: -100 },
+                    )
+                    .filter { (dev, info) ->
+                        !probedAddresses.contains(dev.address) &&
+                            (info.advertisesHrService || info.score >= 60 || info.source == "connected_gatt")
                     }
+                    .take(5)
+
+            // Pass 1: Probe all discovered candidates (live_ble 0x180D first, then connected_gatt / bonded),
+            // requiring actual 0x2A37 packet delivery before accepting a candidate as STREAMING!
+            for ((candidateDev, info) in nextRankedBatch()) {
+                if (!isActive) return@launch
+                probedAddresses += candidateDev.address
+                val outcome = probeCandidateForLiveStream(candidateDev, info.name, keepOpenIfSilent = false)
+                when (outcome) {
+                    ProbeOutcome.STREAMING -> return@launch
+                    ProbeOutcome.SILENT_HR_SERVICE -> {
+                        if (silentHrWatchPair == null || info.score >= 60) {
+                            silentHrWatchPair = candidateDev to info.name
+                        }
+                    }
+                    ProbeOutcome.MISSING_HR_SERVICE -> {
+                        if (watchWithoutHrBroadcastName == null || info.score >= 60) {
+                            watchWithoutHrBroadcastName = info.name
+                        }
+                    }
+                    ProbeOutcome.FAILED -> Unit
+                }
+            }
+
+            // Pass 2: If we saw a silent 0x180D service (e.g. Garmin Connect's GATT handle while Venu 4s
+            // broadcasts live HR on a secondary BLE MAC), run one 4s follow-up scan for any newly advertised MAC!
+            if (isActive && silentHrWatchPair != null) {
+                _live.value = _live.value.copy(
+                    status = "connecting",
+                    stageHint = "Checking for secondary BLE HR broadcast channel…",
+                )
+                runBleScanWindow(preferredDeviceType, savedWatchMac, 4000L).invoke()
+                for ((candidateDev, info) in nextRankedBatch()) {
+                    if (!isActive) return@launch
+                    probedAddresses += candidateDev.address
+                    val outcome = probeCandidateForLiveStream(candidateDev, info.name, keepOpenIfSilent = false)
+                    if (outcome == ProbeOutcome.STREAMING) return@launch
+                }
+
+                // Keep the best 0x180D watch link open & actively listening in case optical lock or toggle completes
+                val (silentDev, silentName) = silentHrWatchPair
+                val finalTry = probeCandidateForLiveStream(silentDev, silentName, keepOpenIfSilent = true)
+                if (finalTry == ProbeOutcome.STREAMING || activeGatt != null) {
+                    return@launch
                 }
             }
 
@@ -489,6 +580,7 @@ class BleHeartRateManager(private val context: Context) {
         val name = pair?.second?.name
             ?: runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: "BLE Watch"
+        val source = pair?.second?.source ?: "bonded"
 
         val currentDiscovered = sortedDiscoveredList()
         disconnectInternal(keepDiscovered = true)
@@ -500,19 +592,31 @@ class BleHeartRateManager(private val context: Context) {
         )
 
         connectWorkflowJob = scope.launch {
-            val outcome = probeCandidateWithRetries(dev, name)
-            if (outcome != ProbeOutcome.CONNECTED) {
-                val msg = if (outcome == ProbeOutcome.MISSING_HR_SERVICE) {
-                    "$name reached via Bluetooth, but Heart Rate Broadcast (0x180D) is OFF — press the top-right button inside Broadcast Heart Rate on the watch first."
-                } else {
-                    "Could not open live HR stream on $name — ensure Broadcast Heart Rate is active on the watch."
-                }
-                _live.value = LiveHrSnapshot(
-                    status = "disconnected",
-                    errorMessage = msg,
-                    discoveredDevices = sortedDiscoveredList(),
-                )
+            val outcome = probeCandidateForLiveStream(dev, name, keepOpenIfSilent = false)
+            if (outcome == ProbeOutcome.STREAMING) return@launch
+
+            // If user tapped the paired/Garmin-Connect entry ("connected_gatt" / "bonded") while Venu 4s
+            // actually broadcasts 0x180D on a secondary BLE MAC, automatically scan & connect to that broadcast!
+            if (source != "live_ble" && hasBluetoothScanPermission()) {
+                startConnect(lastPreferredDeviceType)
+                return@launch
             }
+
+            if (outcome == ProbeOutcome.SILENT_HR_SERVICE) {
+                val kept = probeCandidateForLiveStream(dev, name, keepOpenIfSilent = true)
+                if (kept == ProbeOutcome.STREAMING || activeGatt != null) return@launch
+            }
+
+            val msg = if (outcome == ProbeOutcome.MISSING_HR_SERVICE) {
+                "$name reached via Bluetooth, but Heart Rate Broadcast (0x180D) is OFF — press the top-right button inside Broadcast Heart Rate on the watch first."
+            } else {
+                "Could not open live HR stream on $name — toggle Broadcast Heart Rate Off → On on the watch and try again."
+            }
+            _live.value = LiveHrSnapshot(
+                status = "disconnected",
+                errorMessage = msg,
+                discoveredDevices = sortedDiscoveredList(),
+            )
         }
     }
 
@@ -537,23 +641,28 @@ class BleHeartRateManager(private val context: Context) {
             majorClass == BluetoothClass.Device.Major.IMAGING ||
             majorClass == BluetoothClass.Device.Major.PERIPHERAL
 
+        // Never pass advertisesHrService = true for OS-cached system devices — only live BLE 0x180D
+        // packets should get advertisesHrService = true so Garmin's active BLE broadcast always wins!
         var score = scoreWearableCandidate(
             name = name,
             preferredDeviceType = preferredDeviceType,
-            advertisesHrService = hasCachedHr,
+            advertisesHrService = false,
             hasGarminMfgData = false,
             isSavedWatchMac = isSaved,
         )
         if (score < 0) return
         if (isNonWearableClass && !hasCachedHr && score < 65) return
 
+        if (hasCachedHr) {
+            score += 35
+        }
         val isWearableOrHealthClass = majorClass == BluetoothClass.Device.Major.WEARABLE ||
             majorClass == BluetoothClass.Device.Major.HEALTH
         if (isWearableOrHealthClass) {
-            score += 75
+            score += 55
         }
         if (source == "connected_gatt") {
-            score += 25
+            score += 20
         }
 
         if (devType == BluetoothDevice.DEVICE_TYPE_CLASSIC && score < 65) return
@@ -563,27 +672,84 @@ class BleHeartRateManager(private val context: Context) {
             address = dev.address,
             name = name.ifBlank { "Paired Watch (${dev.address.takeLast(5)})" },
             source = source,
-            advertisesHrService = hasCachedHr,
+            advertisesHrService = false,
             score = score,
         )
         candidateDevices[dev.address] = dev to info
     }
 
     private enum class ProbeOutcome {
-        CONNECTED,
+        STREAMING,
+        SILENT_HR_SERVICE,
         MISSING_HR_SERVICE,
         FAILED,
     }
 
-    private suspend fun probeCandidateWithRetries(device: BluetoothDevice, devName: String): ProbeOutcome {
+    private suspend fun probeCandidateForLiveStream(
+        device: BluetoothDevice,
+        devName: String,
+        keepOpenIfSilent: Boolean,
+    ): ProbeOutcome {
         for (attempt in 1..2) {
-            val res = probeSingleAttempt(device, devName, useAutoTransport = attempt == 2)
-            if (res == ProbeOutcome.CONNECTED || res == ProbeOutcome.MISSING_HR_SERVICE) {
+            val res = probeSingleAttempt(
+                device = device,
+                devName = devName,
+                useAutoTransport = attempt == 2,
+                keepOpenIfSilent = keepOpenIfSilent,
+            )
+            if (res == ProbeOutcome.STREAMING ||
+                res == ProbeOutcome.SILENT_HR_SERVICE ||
+                res == ProbeOutcome.MISSING_HR_SERVICE
+            ) {
                 return res
             }
-            delay(550L)
+            delay(500L)
         }
         return ProbeOutcome.FAILED
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private suspend fun writeCccdDescriptor(
+        gatt: BluetoothGatt,
+        hrChar: BluetoothGattCharacteristic,
+        preferIndication: Boolean,
+        awaitDescriptorStatus: suspend () -> Int,
+    ): Boolean {
+        hrChar.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        gatt.setCharacteristicNotification(hrChar, true)
+        delay(60L) // Ensure Binder registerForNotification finishes before ATT CCCD Write Request
+
+        val cccd = hrChar.getDescriptor(CCCD_UUID) ?: return true
+        val supportsNotify = (hrChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+        val supportsIndicate = (hrChar.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+        val enableValue = when {
+            preferIndication && supportsIndicate -> BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            !supportsNotify && supportsIndicate -> BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            else -> BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        }
+
+        for (subTry in 1..2) {
+            cccd.value = enableValue
+            val wrote = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeDescriptor(cccd, enableValue) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                gatt.writeDescriptor(cccd)
+            }
+            if (wrote) {
+                val status = awaitDescriptorStatus()
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    return true
+                }
+                // Status 5 / 8 / 15 / 137 = bond encryption in progress; give Android time to finish link encryption
+                if (status == 5 || status == 8 || status == 15 || status == 137) {
+                    delay(1400L)
+                    continue
+                }
+            }
+            delay(450L)
+        }
+        return false
     }
 
     @SuppressLint("MissingPermission")
@@ -592,6 +758,7 @@ class BleHeartRateManager(private val context: Context) {
         device: BluetoothDevice,
         devName: String,
         useAutoTransport: Boolean,
+        keepOpenIfSilent: Boolean,
     ): ProbeOutcome {
         _live.value = _live.value.copy(
             status = "connecting",
@@ -604,6 +771,13 @@ class BleHeartRateManager(private val context: Context) {
         var servicesDef = CompletableDeferred<Boolean>()
         var descriptorDef = CompletableDeferred<Int>()
         val firstPacketDef = CompletableDeferred<Boolean>()
+        var serviceChangedDef = CompletableDeferred<Boolean>()
+        var serviceChangedCount = 0
+
+        fun onIncomingHrBytes(gatt: BluetoothGatt, rawValue: ByteArray) {
+            firstPacketDef.complete(true)
+            handleHrPacket(rawValue, gatt.device?.address.orEmpty())
+        }
 
         val gattCallback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -616,6 +790,7 @@ class BleHeartRateManager(private val context: Context) {
                     runCatching { gatt.close() }
                     if (activeGatt === gatt) {
                         activeGatt = null
+                        activeCallback = null
                         scope.launch {
                             if (_live.value.status == "connected") {
                                 _live.value = LiveHrSnapshot(
@@ -633,6 +808,32 @@ class BleHeartRateManager(private val context: Context) {
                 servicesDef.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
+            override fun onServiceChanged(gatt: BluetoothGatt) {
+                // Android API 31+ wipes all setCharacteristicNotification registrations in bta_gattc_act.cc
+                // when a bonded Garmin watch sends a Service Changed (0x2A05) indication!
+                serviceChangedCount++
+                serviceChangedDef.complete(true)
+                if (activeGatt === gatt) {
+                    scope.launch {
+                        delay(350L)
+                        if (activeGatt === gatt) {
+                            servicesDef = CompletableDeferred()
+                            if (runCatching { gatt.discoverServices() }.getOrDefault(false)) {
+                                val ok = withTimeoutOrNull(4500L) { servicesDef.await() } ?: false
+                                if (ok && activeGatt === gatt) {
+                                    findHeartRateCharacteristics(gatt).forEach { ch ->
+                                        descriptorDef = CompletableDeferred()
+                                        writeCccdDescriptor(gatt, ch, preferIndication = false) {
+                                            withTimeoutOrNull(3000L) { descriptorDef.await() } ?: -1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             override fun onDescriptorWrite(
                 gatt: BluetoothGatt,
                 descriptor: BluetoothGattDescriptor,
@@ -646,9 +847,8 @@ class BleHeartRateManager(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
                 value: ByteArray,
             ) {
-                if (characteristic.uuid == HR_MEASUREMENT_UUID) {
-                    firstPacketDef.complete(true)
-                    handleHrPacket(value)
+                if (isHeartRateMeasurementUuid(characteristic.uuid)) {
+                    onIncomingHrBytes(gatt, value.clone())
                 }
             }
 
@@ -657,9 +857,11 @@ class BleHeartRateManager(private val context: Context) {
                 gatt: BluetoothGatt,
                 characteristic: BluetoothGattCharacteristic,
             ) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && characteristic.uuid == HR_MEASUREMENT_UUID) {
-                    firstPacketDef.complete(true)
-                    characteristic.value?.let { handleHrPacket(it) }
+                // Do NOT gate on SDK_INT < TIRAMISU: AOSP never double-calls because 3-arg doesn't call super,
+                // while custom OEM Android 13+ Bluetooth stacks may still invoke this 2-arg callback!
+                if (isHeartRateMeasurementUuid(characteristic.uuid)) {
+                    val copy = characteristic.value?.clone() ?: return
+                    onIncomingHrBytes(gatt, copy)
                 }
             }
 
@@ -669,9 +871,12 @@ class BleHeartRateManager(private val context: Context) {
                 value: ByteArray,
                 status: Int,
             ) {
-                if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == BATTERY_LEVEL_UUID && value.isNotEmpty()) {
+                if (status != BluetoothGatt.GATT_SUCCESS || value.isEmpty()) return
+                if (characteristic.uuid == BATTERY_LEVEL_UUID) {
                     val pct = (value[0].toInt() and 0xFF).coerceIn(0, 100)
                     scope.launch { _live.value = _live.value.copy(batteryPct = pct) }
+                } else if (isHeartRateMeasurementUuid(characteristic.uuid)) {
+                    onIncomingHrBytes(gatt, value.clone())
                 }
             }
 
@@ -681,19 +886,19 @@ class BleHeartRateManager(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int,
             ) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
-                    status == BluetoothGatt.GATT_SUCCESS &&
-                    characteristic.uuid == BATTERY_LEVEL_UUID
-                ) {
-                    val v = characteristic.value
-                    if (v != null && v.isNotEmpty()) {
-                        val pct = (v[0].toInt() and 0xFF).coerceIn(0, 100)
-                        scope.launch { _live.value = _live.value.copy(batteryPct = pct) }
-                    }
+                if (status != BluetoothGatt.GATT_SUCCESS) return
+                val v = characteristic.value?.clone() ?: return
+                if (v.isEmpty()) return
+                if (characteristic.uuid == BATTERY_LEVEL_UUID) {
+                    val pct = (v[0].toInt() and 0xFF).coerceIn(0, 100)
+                    scope.launch { _live.value = _live.value.copy(batteryPct = pct) }
+                } else if (isHeartRateMeasurementUuid(characteristic.uuid)) {
+                    onIncomingHrBytes(gatt, v)
                 }
             }
         }
 
+        activeCallback = gattCallback
         val gatt = runCatching {
             val transport = if (useAutoTransport) BluetoothDevice.TRANSPORT_AUTO else BluetoothDevice.TRANSPORT_LE
             device.connectGatt(context, false, gattCallback, transport)
@@ -706,131 +911,198 @@ class BleHeartRateManager(private val context: Context) {
             return ProbeOutcome.FAILED
         }
 
-        // Allow bonded Garmin watches ~350ms to finish link encryption before service discovery
-        val isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
-        if (isBonded) {
-            delay(350L)
+        runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
+
+        // Allow bonded Garmin watches time to complete link encryption & Service Changed indication
+        var waitBondTicks = 0
+        while (runCatching { device.bondState == BluetoothDevice.BOND_BONDING }.getOrDefault(false) && waitBondTicks < 12) {
+            delay(400L)
+            waitBondTicks++
+        }
+        if (runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)) {
+            delay(450L)
         }
 
-        _live.value = _live.value.copy(stageHint = "Discovering Heart Rate service (0x180D)…")
-        if (!gatt.discoverServices()) {
-            runCatching { gatt.disconnect() }
-            runCatching { gatt.close() }
-            return ProbeOutcome.FAILED
-        }
-        val discoveredOk = withTimeoutOrNull(5500L) { servicesDef.await() } ?: false
-        var hrChar = if (discoveredOk) {
-            gatt.getService(HR_SERVICE_UUID)?.getCharacteristic(HR_MEASUREMENT_UUID)
-        } else {
-            null
-        }
+        val resolvedName = runCatching { gatt.device?.name?.trim() }.getOrNull()
+            ?.takeIf { it.isNotBlank() && (devName.startsWith("HR Sensor") || devName.startsWith("Garmin Watch") || devName.startsWith("BLE ")) }
+            ?: devName
 
-        // If bonded watch GATT cache was stale (from before Broadcast Heart Rate was enabled),
-        // force a GATT cache refresh and discover services a second time!
-        if (hrChar == null) {
-            val refreshed = refreshGattCache(gatt)
-            if (refreshed) {
-                delay(650L)
+        suspend fun discoverHrChars(): List<BluetoothGattCharacteristic> {
+            servicesDef = CompletableDeferred()
+            val seqBefore = serviceChangedCount
+            if (!gatt.discoverServices()) return emptyList()
+            val ok = withTimeoutOrNull(5500L) { servicesDef.await() } ?: false
+            if (!ok) return emptyList()
+            if (serviceChangedCount != seqBefore) {
+                delay(350L)
                 servicesDef = CompletableDeferred()
                 if (gatt.discoverServices()) {
-                    val secondOk = withTimeoutOrNull(5000L) { servicesDef.await() } ?: false
-                    if (secondOk) {
-                        hrChar = gatt.getService(HR_SERVICE_UUID)?.getCharacteristic(HR_MEASUREMENT_UUID)
-                    }
+                    withTimeoutOrNull(5000L) { servicesDef.await() }
                 }
+            }
+            return findHeartRateCharacteristics(gatt)
+        }
+
+        _live.value = _live.value.copy(
+            deviceName = resolvedName,
+            stageHint = "Discovering Heart Rate service (0x180D) on $resolvedName…",
+        )
+        var didRefreshCache = false
+        var hrChars = discoverHrChars()
+
+        if (hrChars.isEmpty()) {
+            didRefreshCache = refreshGattCache(gatt)
+            if (didRefreshCache) {
+                delay(700L)
+                hrChars = discoverHrChars()
             }
         }
 
-        if (hrChar == null) {
+        if (hrChars.isEmpty()) {
             runCatching { gatt.disconnect() }
             runCatching { gatt.close() }
             return ProbeOutcome.MISSING_HR_SERVICE
         }
 
-        _live.value = _live.value.copy(stageHint = "Subscribing to live BPM (0x2A37)…")
-        gatt.setCharacteristicNotification(hrChar, true)
-        val cccd = hrChar.getDescriptor(CCCD_UUID)
-        if (cccd != null) {
-            val enableValue = if (
-                (hrChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0 &&
-                (hrChar.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
-            ) {
-                BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-            } else {
-                BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            }
-
-            var subOk = false
-            for (subTry in 1..2) {
+        suspend fun subscribeAll(chars: List<BluetoothGattCharacteristic>, preferInd: Boolean): Boolean {
+            var anySubscribed = false
+            for (ch in chars) {
                 descriptorDef = CompletableDeferred()
-                val wrote = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(cccd, enableValue) == BluetoothGatt.GATT_SUCCESS
-                } else {
-                    cccd.value = enableValue
-                    gatt.writeDescriptor(cccd)
+                val ok = writeCccdDescriptor(gatt, ch, preferIndication = preferInd) {
+                    withTimeoutOrNull(3200L) { descriptorDef.await() } ?: -1
                 }
-                if (wrote) {
-                    val descStatus = withTimeoutOrNull(3500L) { descriptorDef.await() } ?: -1
-                    if (descStatus == BluetoothGatt.GATT_SUCCESS || firstPacketDef.isCompleted) {
-                        subOk = true
-                        break
+                if (ok || firstPacketDef.isCompleted) anySubscribed = true
+            }
+            return anySubscribed
+        }
+
+        _live.value = _live.value.copy(stageHint = "Subscribing to live BPM (0x2A37) on $resolvedName…")
+        serviceChangedDef = CompletableDeferred()
+        val initialSubOk = subscribeAll(hrChars, preferInd = false)
+
+        if (initialSubOk || firstPacketDef.isCompleted) {
+            _live.value = _live.value.copy(stageHint = "Connected to $resolvedName · Verifying live BPM stream…")
+            // Wait up to 3.8s for an actual 0x2A37 notification packet (or Service Changed event!)
+            var waitedMs = 0L
+            while (!firstPacketDef.isCompleted && waitedMs < 3800L) {
+                if (serviceChangedDef.isCompleted) {
+                    serviceChangedDef = CompletableDeferred()
+                    delay(350L)
+                    hrChars = discoverHrChars()
+                    if (hrChars.isNotEmpty()) {
+                        subscribeAll(hrChars, preferInd = false)
                     }
                 }
-                if (firstPacketDef.isCompleted) {
-                    subOk = true
-                    break
-                }
-                delay(500L)
-            }
-            if (!subOk && !firstPacketDef.isCompleted) {
-                runCatching { gatt.disconnect() }
-                runCatching { gatt.close() }
-                return ProbeOutcome.FAILED
+                delay(200L)
+                waitedMs += 200L
             }
         }
 
-        // Verified 0x180D subscription! Persist watch MAC for fast priority on future workouts.
+        // CRITICAL FIX: If 0 packets arrived even though 0x180D/0x2A37 was found, Android's bonded GATT
+        // handle cache was likely stale (since hrChars wasn't empty, refreshGattCache hadn't run yet!).
+        // Force a GATT cache refresh & fresh handle re-subscription right now!
+        if (!firstPacketDef.isCompleted && !didRefreshCache) {
+            _live.value = _live.value.copy(stageHint = "Refreshing $resolvedName GATT handles & re-subscribing…")
+            val refreshed = refreshGattCache(gatt)
+            if (refreshed) {
+                delay(750L)
+                hrChars = discoverHrChars()
+                if (hrChars.isEmpty()) {
+                    // 0x180D was a ghost cached service from an earlier session!
+                    runCatching { gatt.disconnect() }
+                    runCatching { gatt.close() }
+                    return ProbeOutcome.MISSING_HR_SERVICE
+                }
+                subscribeAll(hrChars, preferInd = false)
+                withTimeoutOrNull(3600L) { firstPacketDef.await() }
+            }
+        }
+
+        // Fallback: try Indication / direct Read if characteristic supports it and notifications were quiet
+        if (!firstPacketDef.isCompleted && hrChars.isNotEmpty()) {
+            val anyIndicate = hrChars.any { (it.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0 }
+            if (anyIndicate) {
+                subscribeAll(hrChars, preferInd = true)
+                withTimeoutOrNull(2200L) { firstPacketDef.await() }
+            }
+            if (!firstPacketDef.isCompleted) {
+                hrChars.firstOrNull { (it.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0 }?.let { ch ->
+                    runCatching { gatt.readCharacteristic(ch) }
+                    withTimeoutOrNull(1000L) { firstPacketDef.await() }
+                }
+            }
+        }
+
+        if (!firstPacketDef.isCompleted) {
+            if (!keepOpenIfSilent) {
+                runCatching { gatt.disconnect() }
+                runCatching { gatt.close() }
+                return ProbeOutcome.SILENT_HR_SERVICE
+            }
+            // Keep open as last-resort listener & periodically re-kick CCCD until packets arrive
+            activeGatt = gatt
+            _live.value = _live.value.copy(
+                status = "connected",
+                deviceName = resolvedName,
+                stageHint = "Subscribed to 0x2A37 on $resolvedName (0 packets yet) — toggle Broadcast Heart Rate Off → On on your watch & wear snug.",
+                errorMessage = "",
+                discoveredDevices = sortedDiscoveredList(),
+            )
+            armActiveWatchdogAndBatteryRead(gatt, hrChars)
+            return ProbeOutcome.SILENT_HR_SERVICE
+        }
+
+        // Verified live 0x2A37 packets are actively arriving!
         activeGatt = gatt
-        blePrefs.edit().putString("watch_mac", device.address).apply()
-        val resolvedName = runCatching { gatt.device?.name?.trim() }.getOrNull()
-            ?.takeIf { it.isNotBlank() && (devName.startsWith("HR Sensor") || devName.startsWith("Garmin Watch") || devName.startsWith("BLE ")) }
-            ?: devName
         _live.value = _live.value.copy(
             status = "connected",
             deviceName = resolvedName,
-            stageHint = "",
             errorMessage = "",
             discoveredDevices = sortedDiscoveredList(),
         )
+        armActiveWatchdogAndBatteryRead(gatt, hrChars)
+        return ProbeOutcome.STREAMING
+    }
 
-        // Arm silent-stream watchdog & delayed battery read so we never contend with initial BPM stream
-        val targetHrChar = hrChar
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun armActiveWatchdogAndBatteryRead(
+        gatt: BluetoothGatt,
+        initialHrChars: List<BluetoothGattCharacteristic>,
+    ) {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
-            val gotFirst = withTimeoutOrNull(4500L) { firstPacketDef.await() } ?: false
-            if (!gotFirst && activeGatt === gatt && _live.value.bpm == null) {
-                // Re-kick CCCD once if watch needed an extra beat after subscribing
-                targetHrChar.getDescriptor(CCCD_UUID)?.let { d ->
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            gatt.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                        } else {
-                            d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                            gatt.writeDescriptor(d)
-                        }
-                    }
-                }
-            }
-            delay(1500L)
+            delay(1600L)
             if (activeGatt === gatt) {
                 runCatching {
                     val battChar = gatt.getService(BATTERY_SERVICE_UUID)?.getCharacteristic(BATTERY_LEVEL_UUID)
                     if (battChar != null) gatt.readCharacteristic(battChar)
                 }
             }
+            // If kept open while waiting for watch toggle / wrist lock, gently re-kick subscription every 6s
+            var retries = 0
+            while (isActive && activeGatt === gatt && _live.value.bpm == null && retries < 6) {
+                delay(6000L)
+                retries++
+                if (activeGatt === gatt && _live.value.bpm == null) {
+                    val chars = findHeartRateCharacteristics(gatt).ifEmpty { initialHrChars }
+                    chars.forEach { ch ->
+                        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        runCatching { gatt.setCharacteristicNotification(ch, true) }
+                        ch.getDescriptor(CCCD_UUID)?.let { d ->
+                            runCatching {
+                                d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    gatt.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                                } else {
+                                    gatt.writeDescriptor(d)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-
-        return ProbeOutcome.CONNECTED
     }
 
     @SuppressLint("MissingPermission")
@@ -840,10 +1112,24 @@ class BleHeartRateManager(private val context: Context) {
         runCatching { bluetoothAdapter()?.bluetoothLeScanner?.stopScan(cb) }
     }
 
-    private fun handleHrPacket(bytes: ByteArray) {
+    private fun handleHrPacket(bytes: ByteArray, deviceAddress: String) {
         val parsed = parseHeartRateMeasurement(bytes) ?: return
-        if (parsed.bpm <= 0) return
         scope.launch {
+            if (parsed.bpm <= 0) {
+                // Watch is transmitting 0x2A37 packets with 0 BPM while optical wrist lock warms up
+                if (_live.value.bpm == null) {
+                    val name = _live.value.deviceName.ifBlank { "Watch" }
+                    _live.value = _live.value.copy(
+                        status = if (_live.value.status == "simulating") "simulating" else "connected",
+                        contactDetected = false,
+                        stageHint = "Receiving BLE stream from $name (0 bpm) — wear watch snug & wait a few seconds for pulse lock…",
+                    )
+                }
+                return@launch
+            }
+            if (deviceAddress.isNotBlank()) {
+                blePrefs.edit().putString(VERIFIED_WATCH_MAC_KEY, deviceAddress).apply()
+            }
             recordSample(parsed.bpm, parsed.contactDetected, parsed.rrIntervalsMs)
         }
     }
@@ -919,6 +1205,7 @@ class BleHeartRateManager(private val context: Context) {
         simJob = null
         val g = activeGatt
         activeGatt = null
+        activeCallback = null
         g?.let {
             runCatching { it.disconnect() }
             runCatching { it.close() }

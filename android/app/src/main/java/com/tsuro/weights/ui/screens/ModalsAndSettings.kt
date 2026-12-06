@@ -1074,11 +1074,21 @@ private fun WearableAndHealthSheet(
         Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("LIVE BLE HEART RATE (0x180D)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                val statusHeadline = when {
+                    hr.bpm != null -> "♥ ${hr.bpm} bpm · ${hr.deviceName.ifBlank { "Live" }}"
+                    hr.status == "connecting" -> "Connecting · ${hr.deviceName.ifBlank { "Scanning…" }}"
+                    hr.status == "connected" -> "Connected · ${hr.deviceName.ifBlank { "Watch" }} (waiting for pulse…)"
+                    else -> "Status: disconnected"
+                }
                 Text(
-                    text = if (hr.bpm != null) "♥ ${hr.bpm} bpm · ${hr.deviceName.ifBlank { "Live" }}" else "Status: ${hr.status}",
+                    text = statusHeadline,
                     style = TabularMonoStyle,
                     fontSize = 18.sp,
-                    color = if (hr.bpm != null) c.success else c.text,
+                    color = when {
+                        hr.bpm != null -> c.success
+                        hr.status == "connected" || hr.status == "connecting" -> c.warning
+                        else -> c.text
+                    },
                 )
                 if (hr.stageHint.isNotBlank()) Text(hr.stageHint, fontSize = 12.sp, color = c.warning)
                 if (hr.errorMessage.isNotBlank()) Text(hr.errorMessage, fontSize = 12.sp, color = c.warning)
@@ -1114,9 +1124,10 @@ private fun WearableAndHealthSheet(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         hr.discoveredDevices.take(5).forEach { dev ->
+                            val isLiveHrAdv = dev.source == "live_ble" && dev.advertisesHrService
                             val sourceBadge = when {
-                                dev.advertisesHrService -> "Broadcasting HR ✓"
-                                dev.source == "connected_gatt" -> "Connected to phone"
+                                isLiveHrAdv -> "BLE HR Broadcast ✓"
+                                dev.source == "connected_gatt" -> "Phone GATT link"
                                 dev.source == "bonded" -> "Paired watch"
                                 dev.rssi != null -> "BLE ${dev.rssi} dBm"
                                 else -> "BLE"
@@ -1124,7 +1135,7 @@ private fun WearableAndHealthSheet(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = c.surface2,
-                                border = BorderStroke(1.dp, if (dev.advertisesHrService) c.success else c.borderStrong),
+                                border = BorderStroke(1.dp, if (isLiveHrAdv) c.success else c.borderStrong),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { viewModel.bleHr.connectToAddress(dev.address) },
@@ -1144,7 +1155,7 @@ private fun WearableAndHealthSheet(
                                         text = sourceBadge,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (dev.advertisesHrService) c.success else c.accent,
+                                        color = if (isLiveHrAdv) c.success else c.accent,
                                     )
                                 }
                             }

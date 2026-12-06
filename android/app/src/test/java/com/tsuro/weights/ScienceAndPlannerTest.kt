@@ -308,5 +308,31 @@ class ScienceAndPlannerTest {
         // Garmin Connect HeartRateRecord calm 5th-percentile RHR derivation
         val calmSamples = listOf(52, 53, 54, 55, 56, 58, 60, 62, 65, 70, 74, 82)
         assertEquals(53, HealthConnectManager.computeCalmDailyRhr(calmSamples))
+
+        // Active over-the-air 0x180D broadcast (even anonymous secondary MAC) MUST outrank cached connected_gatt link
+        val liveSecondaryHr = com.tsuro.weights.hardware.DiscoveredHrDevice(
+            address = "DD:EE:FF:11:22:33",
+            name = "HR Sensor (22:33)",
+            source = "live_ble",
+            advertisesHrService = true,
+            score = 160,
+        )
+        val cachedPhoneLink = com.tsuro.weights.hardware.DiscoveredHrDevice(
+            address = "AA:BB:CC:11:22:33",
+            name = "Venu 4S",
+            source = "connected_gatt",
+            advertisesHrService = false,
+            score = 245,
+        )
+        assertTrue(
+            BleHeartRateManager.candidateSourcePriority(liveSecondaryHr) >
+                BleHeartRateManager.candidateSourcePriority(cachedPhoneLink),
+        )
+        assertTrue(BleHeartRateManager.isHeartRateMeasurementUuid(BleHeartRateManager.HR_MEASUREMENT_UUID))
+
+        val parsed8Bit = BleHeartRateManager.parseHeartRateMeasurement(byteArrayOf(0x06, 74))
+        assertNotNull(parsed8Bit)
+        assertEquals(74, parsed8Bit!!.bpm)
+        assertTrue(parsed8Bit.contactDetected)
     }
 }
