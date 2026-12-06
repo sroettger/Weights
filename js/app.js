@@ -102,6 +102,17 @@ import {
   renderHangboardModalBody,
 } from './ui.js';
 
+// Bounce Android native OAuth callbacks (`state=andr_gc_*` / `state=andr_gh_*`) into `com.tsuro.weights`
+(function bounceAndroidNativeOAuth() {
+  const rawParams =
+    (window.location.hash || '').replace(/^#/, '') ||
+    (window.location.search || '').replace(/^\?/, '');
+  if (rawParams && /(?:^|&)state=andr_g[ch]_/.test(rawParams)) {
+    window.history.replaceState({}, document.title, window.location.pathname);
+    window.location.replace(`weights://auth-callback?${rawParams}`);
+  }
+})();
+
 const state = loadState();
 if (migrateMixedGoogleAuth(state)) {
   saveState(state, { touchUpdatedAt: false, skipCloudHook: true });

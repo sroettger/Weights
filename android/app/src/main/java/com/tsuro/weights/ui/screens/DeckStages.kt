@@ -1,0 +1,1506 @@
+package com.tsuro.weights.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tsuro.weights.domain.FloorCatalog
+import com.tsuro.weights.domain.HangboardEngine
+import com.tsuro.weights.domain.PlannerEngine
+import com.tsuro.weights.domain.ScienceEngine
+import com.tsuro.weights.hardware.LiveHrSnapshot
+import com.tsuro.weights.model.LiftSet
+import com.tsuro.weights.model.WeightsState
+import com.tsuro.weights.model.WorkoutSession
+import com.tsuro.weights.model.WorkoutStep
+import com.tsuro.weights.ui.WeightsViewModel
+import com.tsuro.weights.ui.theme.LocalDeckColors
+import com.tsuro.weights.ui.theme.TabularMonoStyle
+import java.util.Locale
+
+@Composable
+fun DeckTopChrome(
+    state: WeightsState,
+    liveHr: LiveHrSnapshot,
+    onBackToOverview: () -> Unit,
+    onOpenWearable: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession
+    val inActiveDeck = sess != null && (sess.phase == "active" || sess.phase == "resting")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Segmented top progress bar (#deck-segments)
+        if (sess != null && sess.steps.isNotEmpty() && state.athlete.onboarded) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                sess.steps.forEachIndexed { idx, step ->
+                    val segColor = when {
+                        step.done -> c.success
+                        inActiveDeck && idx == sess.currentStepIndex -> c.warning
+                        else -> c.surface3
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(segColor),
+                    )
+                }
+            }
+        }
+
+        // Minimal 36dp header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (inActiveDeck) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier.clickable { onBackToOverview() },
+                ) {
+                    Text(
+                        text = "‹ Overview",
+                        color = c.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    )
+                }
+            } else {
+                val synced = !state.cloudSync.email.isBlank() || liveHr.bpm != null
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (synced) c.success else c.textMuted.copy(alpha = 0.5f)),
+                    )
+                    val titleSuffix = state.athlete.name.takeIf { state.athlete.onboarded && it.isNotBlank() && it != "You" }
+                    Text(
+                        text = if (titleSuffix != null) "Weights · $titleSuffix" else "Weights",
+                        color = c.text,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                    )
+                }
+            }
+
+            // Center Live HR Pill
+            val hrZone = liveHr.bpm?.let {
+                ScienceEngine.computeHrZone(it, state.athlete.baselineRhr, state.athlete.maxHr)
+            }
+            val hrBorder = when {
+                liveHr.bpm != null && (hrZone?.zone ?: 1) >= 4 -> c.warning
+                liveHr.bpm != null -> c.success
+                liveHr.status == "connecting" -> c.warning
+                else -> c.borderStrong
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (liveHr.bpm != null) c.successSoft else c.surface1,
+                border = BorderStroke(1.dp, hrBorder),
+                modifier = Modifier.clickable { onOpenWearable() },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val pillText = when {
+                        liveHr.bpm != null -> "♥ ${liveHr.bpm} bpm · Z${hrZone?.zone ?: 1}"
+                        liveHr.status == "connecting" -> "♥ Pairing…"
+                        else -> "♥ Watch HR"
+                    }
+                    Text(
+                        text = pillText,
+                        style = TabularMonoStyle,
+                        fontSize = 12.sp,
+                        color = if (liveHr.bpm != null) c.success else c.textSecondary,
+                    )
+                }
+            }
+
+            // Settings Gear Button
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = c.surface1,
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable { onOpenSettings() },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OnboardingStage(
+    state: WeightsState,
+    onStartGoogleRestore: () -> Unit,
+    onComplete: (
+        name: String,
+        bw: Double,
+        age: Int,
+        goals: List<String>,
+        focus: List<String>,
+        climber: Boolean,
+        cardioGoal: String,
+        days: Int,
+        mins: Int,
+        exp: String,
+    ) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    var name by remember { mutableStateOf(state.athlete.name.takeIf { it != "You" }.orEmpty()) }
+    var bwText by remember { mutableStateOf(ScienceEngine.formatKgNumber(state.athlete.bodyweightKg)) }
+    var ageText by remember { mutableStateOf(state.athlete.age.toString()) }
+    val selectedGoals = remember { mutableStateListOf("max_strength") }
+    val selectedFocus = remember { mutableStateListOf("pull", "core") }
+    var climberMode by remember { mutableStateOf(true) }
+    var cardioGoal by remember { mutableStateOf("cardio_health") }
+    var daysPerWeek by remember { mutableIntStateOf(3) }
+    var targetMinutes by remember { mutableIntStateOf(45) }
+    var experience by remember { mutableStateOf("moderate") }
+
+    val previewAthlete = state.athlete.copy(goals = selectedGoals.toList(), climberMode = climberMode)
+    val goalDesc = ScienceEngine.describeAthleteGoals(previewAthlete)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(15.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Calibrate Your AI Coach", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = c.text)
+                        Text("Manegg Motion · Matrix Stack & Periodization", fontSize = 12.sp, color = c.textSecondary)
+                    }
+                    TextButton(onClick = onStartGoogleRestore) {
+                        Text("☁️ Restore Cloud", color = c.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("First Name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.3f),
+                    )
+                    OutlinedTextField(
+                        value = bwText,
+                        onValueChange = { bwText = it },
+                        label = { Text("BW (kg)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(0.85f),
+                    )
+                    OutlinedTextField(
+                        value = ageText,
+                        onValueChange = { ageText = it },
+                        label = { Text("Age") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.7f),
+                    )
+                }
+
+                // Multi-Select Goals
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("PRIMARY GOALS", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Text(goalDesc.badge, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (gid in ScienceEngine.SELECTABLE_GOAL_IDS) {
+                        val gp = ScienceEngine.GOAL_PROFILES.getValue(gid)
+                        val active = selectedGoals.contains(gid)
+                        DeckChip(
+                            label = "${gp.short} · ${gp.tagline.substringAfter("· ").ifEmpty { gp.tagline }}",
+                            selected = active,
+                            onClick = {
+                                if (active && selectedGoals.size > 1) selectedGoals.remove(gid)
+                                else if (!active) selectedGoals.add(gid)
+                            },
+                        )
+                    }
+                }
+
+                // Climber Mode Toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surface2)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("🧗 Climber / Bouldering Mode", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+                        Text("8-wk neural block · lean leg volume cap · Beastmaker coach", fontSize = 11.sp, color = c.textSecondary)
+                    }
+                    Switch(checked = climberMode, onCheckedChange = { climberMode = it })
+                }
+
+                // Priority Muscle Focus
+                Text("PRIORITY FOCUS AREAS (EMPTY = FULL BODY)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    DeckChip(
+                        label = "Balanced Full Body",
+                        selected = selectedFocus.isEmpty(),
+                        onClick = { selectedFocus.clear() },
+                    )
+                    for (fa in ScienceEngine.FOCUS_AREAS) {
+                        val on = selectedFocus.contains(fa.id)
+                        DeckChip(
+                            label = fa.label,
+                            selected = on,
+                            onClick = {
+                                if (on) selectedFocus.remove(fa.id) else selectedFocus.add(fa.id)
+                            },
+                        )
+                    }
+                }
+
+                // Days/Week, Session Minutes, Experience
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("DAYS / WK", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(2, 3, 4).forEach { d ->
+                                DeckChip(label = "${d}d", selected = daysPerWeek == d, onClick = { daysPerWeek = d })
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("DURATION", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(30, 45, 60).forEach { m ->
+                                DeckChip(label = "${m}m", selected = targetMinutes == m, onClick = { targetMinutes = m })
+                            }
+                        }
+                    }
+                }
+
+                Text("EXPERIENCE (SCALES STARTING WEIGHTS)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("beginner" to "New", "moderate" to "Moderate", "experienced" to "Experienced").forEach { (id, lbl) ->
+                        DeckChip(label = lbl, selected = experience == id, onClick = { experience = id })
+                    }
+                }
+
+                Text("CARDIO FINISHER", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("cardio_health" to "VO₂ + Zone 2", "fat_burn" to "Zone 2 Burn", "minimal" to "Warm-up Only").forEach { (id, lbl) ->
+                        DeckChip(label = lbl, selected = cardioGoal == id, onClick = { cardioGoal = id })
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onComplete(
+                            name.ifBlank { "Stephen" },
+                            bwText.toDoubleOrNull() ?: 70.0,
+                            ageText.toIntOrNull() ?: 34,
+                            selectedGoals.toList(),
+                            selectedFocus.toList(),
+                            climberMode,
+                            cardioGoal,
+                            daysPerWeek,
+                            targetMinutes,
+                            experience,
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    shape = RoundedCornerShape(13.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text("Build My Manegg Motion Plan →", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BriefingStage(
+    state: WeightsState,
+    viewModel: WeightsViewModel,
+) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession ?: return
+    val readiness = sess.readiness
+    val isClimber = ScienceEngine.isClimberAthlete(state.athlete)
+    val fingerRec = remember(state.athlete) { HangboardEngine.recommendFingerProtocol(state.athlete) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Readiness & Split Header Card
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val pillBg = when (readiness.status) {
+                        "prime", "ready" -> c.successSoft
+                        "fatigued" -> c.warningSoft
+                        else -> c.dangerSoft
+                    }
+                    val pillFg = when (readiness.status) {
+                        "prime", "ready" -> c.success
+                        "fatigued" -> c.warning
+                        else -> c.danger
+                    }
+                    Surface(shape = CircleShape, color = pillBg) {
+                        Text(
+                            text = "● ${readiness.label} (${readiness.score}) · ${readiness.summary.ifBlank { "Ready" }}",
+                            color = pillFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    Text(
+                        text = "~${sess.estimatedMin} min · ${sess.mesoHeaderTag}",
+                        style = TabularMonoStyle,
+                        fontSize = 11.sp,
+                        color = c.textSecondary,
+                    )
+                }
+
+                Text(
+                    text = "${sess.splitCode} · ${sess.splitName}",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 20.sp,
+                    color = c.text,
+                )
+                Text(
+                    text = "${sess.splitReason} · ${sess.mesoSummary}",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
+                )
+
+                if (sess.adaptations.isNotEmpty()) {
+                    Text(
+                        text = "✓ ${sess.adaptations.last()}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.accent,
+                    )
+                }
+            }
+        }
+
+        // Scrollable Station Preview List
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            LazyColumn(
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(sess.steps) { idx, step ->
+                    BriefingStepRow(
+                        index = idx + 1,
+                        step = step,
+                        unit = state.settings.unit,
+                        onClick = { viewModel.openModal("form", stepIndex = idx, initialTab = "setup") },
+                    )
+                }
+            }
+        }
+
+        // Quick Shortcut Pills (Partner, Beastmaker Morning Fingers, Floor Map)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = if (state.partner.enabled) c.tealSoft else c.surface1,
+                border = BorderStroke(1.dp, if (state.partner.enabled) c.teal else c.borderStrong),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { viewModel.openModal("partner") },
+            ) {
+                Text(
+                    text = if (state.partner.enabled) "👥 w/ ${state.partner.name}" else "👥 Partner",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (state.partner.enabled) c.teal else c.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                )
+            }
+
+            if (isClimber) {
+                val doneToday = fingerRec.collagen.doneToday
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (doneToday) c.successSoft else c.surface1,
+                    border = BorderStroke(1.dp, if (doneToday) c.success else c.borderStrong),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .clickable { viewModel.openModal("hangboard") },
+                ) {
+                    Text(
+                        text = if (doneToday) "✓ Fingers Done" else "🧗 5.5m Fingers",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (doneToday) c.success else c.textSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = c.surface1,
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier
+                    .weight(0.95f)
+                    .clickable { viewModel.openModal("floor") },
+            ) {
+                Text(
+                    text = "🗺️ Gym Map",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                )
+            }
+        }
+
+        // Bottom Dock CTA Bar (Tweak + Start / Resume Workout)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = { viewModel.openModal("tweak") },
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier
+                    .weight(0.36f)
+                    .height(50.dp),
+            ) {
+                Text("Tweak", color = c.text, fontWeight = FontWeight.Bold)
+            }
+
+            Button(
+                onClick = { viewModel.startOrResumeWorkout() },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(0.64f)
+                    .height(50.dp),
+            ) {
+                val hasProgress = sess.startedAt != null || sess.steps.any { it.done || it.sets.any { s -> s.done } }
+                Text(
+                    text = if (hasProgress) "Resume Workout →" else "Start Workout →",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BriefingStepRow(
+    index: Int,
+    step: WorkoutStep,
+    unit: String,
+    onClick: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val machine = FloorCatalog.getMachineById(step.stationId)
+    val workSets = step.sets.filter { it.kind == "work" }
+    val firstWork = workSets.firstOrNull()
+
+    val prescription = when (step.type) {
+        "warmup", "cardio" -> "${(step.durationSec / 60).coerceAtLeast(1)} min · ${step.targetHrZone}"
+        else -> {
+            if (machine?.loadType == "bodyweight") {
+                "${workSets.size} × ${firstWork?.targetReps ?: 12} BW"
+            } else {
+                val repStr = if (firstWork != null && firstWork.repMin != firstWork.repMax) {
+                    "${firstWork.repMin}–${firstWork.repMax}"
+                } else {
+                    "${firstWork?.targetReps ?: 8}"
+                }
+                val suffix = if (machine?.loadType == "plate_per_side") "/side" else ""
+                "${workSets.size} × $repStr @ ${ScienceEngine.formatLoadWithUnit(firstWork?.weightKg ?: 0.0, unit)}$suffix"
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (step.done) c.successSoft else c.surface2)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (step.done) c.success else c.surface3),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (step.done) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = c.accentFg, modifier = Modifier.size(15.dp))
+                } else {
+                    Text(index.toString(), style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                }
+            }
+            Column {
+                Text(step.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                Text(
+                    text = "Zone ${step.zoneCode} · ${step.gymLabel}",
+                    fontSize = 11.sp,
+                    color = c.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = prescription,
+            style = TabularMonoStyle,
+            fontSize = 12.sp,
+            color = if (step.done) c.success else c.accent,
+        )
+    }
+}
+
+@Composable
+fun ActiveDeckStage(
+    state: WeightsState,
+    timerRemainingSec: Int,
+    viewModel: WeightsViewModel,
+) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession ?: return
+    val step = sess.steps.getOrNull(sess.currentStepIndex) ?: return
+    val prevStep = sess.steps.getOrNull(sess.currentStepIndex - 1)
+    val machine = FloorCatalog.getMachineById(step.stationId)
+    val walkMeters = FloorCatalog.walkingDistanceMeters(prevStep?.stationId, step.stationId, state.floorOverrides)
+
+    val nextSetIndex = step.sets.indexOfFirst { !it.done }
+    val activeSet = step.sets.getOrNull(nextSetIndex)
+    val isResting = state.timer.running && state.timer.mode == "rest"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Main Station Deck Card
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                // Title + German Matrix Sticker + Load Pin Instruction
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "STEP ${sess.currentStepIndex + 1}/${sess.steps.size} · ZONE ${step.zoneCode}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.warning,
+                        )
+                        Text(
+                            text = step.stationName,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 21.sp,
+                            color = c.text,
+                        )
+                        Text(
+                            text = step.gymLabel,
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                        )
+                    }
+
+                    // Physical Pin/Plate Step Nudgers (- / +)
+                    if (step.type == "lift" && machine != null && machine.loadType != "bodyweight" && activeSet != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = c.surface2,
+                                border = BorderStroke(1.dp, c.borderStrong),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clickable { viewModel.nudgeCurrentStationWeight(-1) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Remove, contentDescription = "Lighter", tint = c.text, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = c.surface2,
+                                border = BorderStroke(1.dp, c.borderStrong),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clickable { viewModel.nudgeCurrentStationWeight(+1) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Add, contentDescription = "Heavier", tint = c.text, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Exact Matrix Stack Pin + Dial / Plate Breakdown Banner
+                if (step.type == "lift" && machine != null && activeSet != null) {
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = c.surface2,
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "🎯 ${ScienceEngine.describeMachineSetupLoad(machine, activeSet.weightKg, state.settings.unit)}",
+                            style = TabularMonoStyle,
+                            fontSize = 13.sp,
+                            color = c.accent,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                // Coach Cue or Live Adaptation Banner
+                val bannerText = step.adaptationBanner.ifBlank { step.cue }
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (step.adaptationBanner.isNotBlank()) c.accentSoft else c.surface2.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = bannerText,
+                        fontSize = 12.sp,
+                        color = if (step.adaptationBanner.isNotBlank()) c.accent else c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                    )
+                }
+
+                // Co-Located Partner Strip
+                step.partner?.let { p ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.tealSoft,
+                        border = BorderStroke(1.dp, c.teal.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val pText = if (p.shared) {
+                            "🔄 Share w/ ${p.name} · ${p.prescription}"
+                        } else {
+                            "👥 ${p.name}: ${p.stationName} (${p.distanceM.toInt()}m away) · ${p.prescription}"
+                        }
+                        Text(
+                            text = pText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.teal,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
+                // Sets Checklist or Timed Block Info
+                if (step.type == "lift") {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        itemsIndexed(step.sets) { sIdx, set ->
+                            DeckSetRow(
+                                set = set,
+                                isCurrent = sIdx == nextSetIndex,
+                                isPlatePerSide = machine?.loadType == "plate_per_side",
+                                isBodyweight = machine?.loadType == "bodyweight",
+                                unit = state.settings.unit,
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(c.surface2)
+                            .padding(14.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("MACHINE SETUP", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                            Text(step.setup, fontSize = 13.sp, color = c.text)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text("TARGET ZONE: ${step.targetHrZone}", style = TabularMonoStyle, fontSize = 13.sp, color = c.accent)
+                        }
+                    }
+                }
+
+                // Station Card Footer Links (Walk Map & Setup | Busy / Swap)
+                HorizontalDivider(color = c.border)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (walkMeters > 0) "📍 Walk ${walkMeters}m · Setup & Map" else "📍 Setup, Form Fix & Map",
+                        color = c.teal,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.openModal(
+                                    name = "form",
+                                    stepIndex = sess.currentStepIndex,
+                                    initialTab = if (walkMeters > 0) "map" else "setup",
+                                )
+                            }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                    )
+                    Text(
+                        text = "Busy / Swap ⋯",
+                        color = c.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { viewModel.openModal("options", stepIndex = sess.currentStepIndex) }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // Contextual Bottom Action Dock (.deck-dock)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, if (isResting) c.success else c.borderStrong),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+        ) {
+            when {
+                isResting -> {
+                    RestingDockContent(
+                        state = state,
+                        step = step,
+                        remainingSec = timerRemainingSec,
+                        onMinus15 = { viewModel.adjustRunningTimer(-15) },
+                        onPlus30 = { viewModel.adjustRunningTimer(+30) },
+                        onNextSet = { viewModel.skipRestTimer() },
+                        onCalibrate = { delta -> viewModel.applyFirstExposureCalibration(delta) },
+                    )
+                }
+                step.type == "warmup" || step.type == "cardio" -> {
+                    TimedBlockDockContent(
+                        step = step,
+                        timer = state.timer,
+                        remainingSec = timerRemainingSec,
+                        onStart = { viewModel.startTimedStepClock() },
+                        onAdjustMin = { deltaSec -> viewModel.adjustRunningTimer(deltaSec) },
+                        onFinishStep = { viewModel.completeTimedOrSkippedStep() },
+                    )
+                }
+                activeSet != null && activeSet.kind == "warmup" -> {
+                    WarmupSetDockContent(
+                        set = activeSet,
+                        unit = state.settings.unit,
+                        isPlatePerSide = machine?.loadType == "plate_per_side",
+                        onLogWarmup = { viewModel.logSetReps(activeSet.targetReps) },
+                    )
+                }
+                activeSet != null -> {
+                    val isLastSet = nextSetIndex == step.sets.lastIndex
+                    WorkingRepPickerDockContent(
+                        set = activeSet,
+                        isLastSet = isLastSet,
+                        onPickReps = { reps -> viewModel.logSetReps(reps) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeckSetRow(
+    set: LiftSet,
+    isCurrent: Boolean,
+    isPlatePerSide: Boolean,
+    isBodyweight: Boolean,
+    unit: String,
+) {
+    val c = LocalDeckColors.current
+    val bg = when {
+        set.done -> c.successSoft
+        isCurrent -> c.surface3
+        else -> c.surface2
+    }
+    val borderColor = when {
+        isCurrent -> c.warning
+        set.done -> c.success.copy(alpha = 0.45f)
+        else -> Color.Transparent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(11.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val badgeText = if (set.kind == "warmup") "WU ${set.warmupIndex}" else "SET ${set.setIndex}"
+            val badgeBg = if (set.kind == "warmup") c.warningSoft else c.surface1
+            val badgeFg = if (set.kind == "warmup") c.warning else c.textSecondary
+            Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
+                Text(
+                    text = badgeText,
+                    style = TabularMonoStyle,
+                    fontSize = 10.sp,
+                    color = badgeFg,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
+            val loadStr = if (isBodyweight) {
+                "Bodyweight"
+            } else {
+                val suffix = if (isPlatePerSide) "/side" else ""
+                "${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$suffix"
+            }
+            Text(loadStr, style = TabularMonoStyle, fontSize = 14.sp, color = c.text)
+        }
+
+        val rightLabel = when {
+            set.done -> "✓ ${set.actualReps ?: set.targetReps} reps"
+            set.kind == "warmup" -> "${set.targetReps} reps"
+            set.repMin != set.repMax -> "${set.repMin}–${set.repMax} reps · RIR ${set.rir}"
+            else -> "${set.targetReps} reps · RIR ${set.rir}"
+        }
+        val rightColor = when {
+            set.done -> c.success
+            isCurrent -> c.warning
+            else -> c.textSecondary
+        }
+        Text(rightLabel, style = TabularMonoStyle, fontSize = 12.sp, color = rightColor)
+    }
+}
+
+@Composable
+private fun RestingDockContent(
+    state: WeightsState,
+    step: WorkoutStep,
+    remainingSec: Int,
+    onMinus15: () -> Unit,
+    onPlus30: () -> Unit,
+    onNextSet: () -> Unit,
+    onCalibrate: (Int) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val totalDur = state.timer.durationSec.coerceAtLeast(1)
+    val progress = (1f - (remainingSec.toFloat() / totalDur.toFloat())).coerceIn(0f, 1f)
+    val mins = remainingSec / 60
+    val secs = remainingSec % 60
+    val clock = String.format(Locale.US, "%d:%02d", mins, secs)
+
+    val machine = FloorCatalog.getMachineById(step.stationId)
+    val rec = state.athlete.lifts[step.stationId]
+    val doneWorkSets = step.sets.count { it.kind == "work" && it.done }
+    val showFirstExposureCalibration =
+        machine != null && machine.loadType != "bodyweight" && doneWorkSets == 1 &&
+            rec?.calibrated != true && !step.calibrationShown
+
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text("ATP-PCr RECOVERY REST", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.success)
+                Text(clock, style = TabularMonoStyle, fontSize = 28.sp, color = c.text)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = onMinus15,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("-15s", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                }
+                OutlinedButton(
+                    onClick = onPlus30,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("+30s", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                }
+                Button(
+                    onClick = onNextSet,
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Next Set →", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                }
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { progress },
+            color = c.success,
+            trackColor = c.surface3,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(CircleShape),
+        )
+
+        if (state.timer.hrReason.isNotBlank()) {
+            Text(state.timer.hrReason, fontSize = 11.sp, color = c.warning, fontWeight = FontWeight.SemiBold)
+        }
+
+        if (showFirstExposureCalibration) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = c.surface2,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("FIRST-SET CALIBRATION · HOW DID THAT WEIGHT FEEL?", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(onClick = { onCalibrate(+2) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                            Text("Too Light (+2)", fontSize = 11.sp, color = c.accent)
+                        }
+                        OutlinedButton(onClick = { onCalibrate(0) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                            Text("Spot On ✓", fontSize = 11.sp, color = c.text)
+                        }
+                        OutlinedButton(onClick = { onCalibrate(-2) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                            Text("Too Heavy (-2)", fontSize = 11.sp, color = c.warning)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimedBlockDockContent(
+    step: WorkoutStep,
+    timer: com.tsuro.weights.model.TimerState,
+    remainingSec: Int,
+    onStart: () -> Unit,
+    onAdjustMin: (Int) -> Unit,
+    onFinishStep: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (timer.running && (timer.mode == "warmup" || timer.mode == "cardio")) {
+            val clock = String.format(Locale.US, "%02d:%02d", remainingSec / 60, remainingSec % 60)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(clock, style = TabularMonoStyle, fontSize = 28.sp, color = c.accent)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { onAdjustMin(-60) }, shape = RoundedCornerShape(10.dp)) {
+                        Text("-1m", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                    }
+                    OutlinedButton(onClick = { onAdjustMin(+60) }, shape = RoundedCornerShape(10.dp)) {
+                        Text("+1m", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                    }
+                    Button(
+                        onClick = onFinishStep,
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Next →", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        } else if (timer.notifiedComplete) {
+            Button(
+                onClick = onFinishStep,
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text("Timer Complete · Next Station →", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+            }
+        } else {
+            val mins = (step.durationSec / 60).coerceAtLeast(1)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onFinishStep,
+                    shape = RoundedCornerShape(13.dp),
+                    modifier = Modifier
+                        .weight(0.32f)
+                        .height(48.dp),
+                ) {
+                    Text("Skip ›", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onStart,
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    shape = RoundedCornerShape(13.dp),
+                    modifier = Modifier
+                        .weight(0.68f)
+                        .height(48.dp),
+                ) {
+                    Text("Start ${String.format(Locale.US, "%02d:00", mins)} Timer", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WarmupSetDockContent(
+    set: LiftSet,
+    unit: String,
+    isPlatePerSide: Boolean,
+    onLogWarmup: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val suffix = if (isPlatePerSide) "/side" else ""
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "WARM-UP SET ${set.warmupIndex}/${set.warmupTotal} · GROOVE & JOINT PREP",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = c.warning,
+        )
+        Button(
+            onClick = onLogWarmup,
+            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+            shape = RoundedCornerShape(13.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+        ) {
+            Text(
+                text = "Log ${set.targetReps} Warm-up Reps @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$suffix",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkingRepPickerDockContent(
+    set: LiftSet,
+    isLastSet: Boolean,
+    onPickReps: (Int) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val choices = remember(set) { PlannerEngine.buildRepChoices(set) }
+    val effortCue = remember(set, isLastSet) { PlannerEngine.describeSetEffortTarget(set, isLastSet) }
+
+    Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "TAP COMPLETED REPS · SET ${set.setIndex}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = c.textMuted,
+            )
+            Text(
+                text = effortCue,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (set.rir == 0 && isLastSet) c.warning else c.textSecondary,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            choices.forEach { (label, repValue) ->
+                val isTargetMid = repValue == set.targetReps
+                val inWindow = repValue in set.repMin..set.repMax
+                val bg = when {
+                    isTargetMid -> c.accent
+                    inWindow -> c.surface3
+                    else -> c.surface2
+                }
+                val fg = if (isTargetMid) c.accentFg else c.text
+                val border = if (isTargetMid) c.accent else c.borderStrong
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = bg,
+                    border = BorderStroke(1.dp, border),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clickable { onPickReps(repValue) },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(label, style = TabularMonoStyle, fontSize = 15.sp, color = fg)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SummaryStage(
+    state: WeightsState,
+    onExtend: () -> Unit,
+    onSaveFinish: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val sess: WorkoutSession = state.activeSession ?: return
+    val totalWorkingSets = sess.steps.sumOf { st -> st.sets.count { it.kind == "work" && it.done } }
+    val cardioMin = sess.steps.filter { it.type == "cardio" && it.done }.sumOf { it.durationSec } / 60
+    val avgBpm = sess.bpmSamples.takeIf { it.isNotEmpty() }?.average()?.toInt()
+    val peakBpm = sess.bpmSamples.maxOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("SESSION COMPLETE · ${sess.mesoHeaderTag.uppercase()}", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.success)
+                Text(sess.splitName, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp, color = c.text)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatBox("WORKING SETS", totalWorkingSets.toString(), Modifier.weight(1f))
+                    StatBox("CARDIO MIN", "${cardioMin}m", Modifier.weight(1f))
+                    StatBox("AVG / PEAK HR", if (avgBpm != null) "$avgBpm / $peakBpm" else "—", Modifier.weight(1f))
+                }
+
+                HorizontalDivider(color = c.border)
+                Text("LOGGED STATIONS", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val loggedLifts = sess.steps.filter { st -> st.type == "lift" && st.sets.any { it.kind == "work" && it.done } }
+                    itemsIndexed(loggedLifts) { _, st ->
+                        val doneSets = st.sets.filter { it.kind == "work" && it.done }
+                        val reps = doneSets.map { it.actualReps ?: it.targetReps }
+                        val w = doneSets.last().weightKg
+                        val allTop = doneSets.all { (it.actualReps ?: 0) >= it.repMax }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(c.surface2)
+                                .padding(11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(st.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
+                            Text(
+                                text = "${ScienceEngine.formatLoadWithUnit(w, state.settings.unit)} · [${reps.joinToString(",")}]${if (allTop) " ↑" else ""}",
+                                style = TabularMonoStyle,
+                                fontSize = 12.sp,
+                                color = if (allTop) c.success else c.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onExtend,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier
+                    .weight(0.36f)
+                    .height(50.dp),
+            ) {
+                Text("+ Extend", color = c.text, fontWeight = FontWeight.Bold)
+            }
+            Button(
+                onClick = onSaveFinish,
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(0.64f)
+                    .height(50.dp),
+            ) {
+                Text("Save & Finish ✓", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatBox(label: String, value: String, modifier: Modifier = Modifier) {
+    val c = LocalDeckColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surface2)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(label, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        Text(value, style = TabularMonoStyle, fontSize = 16.sp, color = c.text)
+    }
+}
+
+@Composable
+fun DeckChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) c.accentSoft else c.surface2,
+        border = BorderStroke(1.dp, if (selected) c.accent else c.borderStrong),
+        modifier = Modifier.clickable { onClick() },
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) c.accent else c.textSecondary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        )
+    }
+}

@@ -1,0 +1,954 @@
+package com.tsuro.weights.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.tsuro.weights.data.GoogleCloudSyncClient
+import com.tsuro.weights.data.WeightsRepository
+import com.tsuro.weights.domain.FloorCatalog
+import com.tsuro.weights.domain.FormCoachEngine
+import com.tsuro.weights.domain.HangboardEngine
+import com.tsuro.weights.domain.HangboardInterval
+import com.tsuro.weights.domain.PlannerEngine
+import com.tsuro.weights.domain.ScienceEngine
+import com.tsuro.weights.hardware.BleHeartRateManager
+import com.tsuro.weights.hardware.LiveHrSnapshot
+import com.tsuro.weights.hardware.MotherboardBleManager
+import com.tsuro.weights.hardware.MotherboardSnapshot
+import com.tsuro.weights.hardware.SoundAndHaptics
+import com.tsuro.weights.model.FloorOverride
+import com.tsuro.weights.model.FormNote
+import com.tsuro.weights.model.FriendEntry
+import com.tsuro.weights.model.OAuthTokenState
+import com.tsuro.weights.model.TimerState
+import com.tsuro.weights.model.WeightsJson
+import com.tsuro.weights.model.WeightsState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+class WeightsViewModel(application: Application) : AndroidViewModel(application) {
+    val repository = WeightsRepository(application.applicationContext)
+    val bleHr = BleHeartRateManager(application.applicationContext)
+    val motherboardBle = MotherboardBleManager(application.applicationContext)
+    val soundAndHaptics = SoundAndHaptics(application.applicationContext)
+
+    private val _state = MutableStateFlow(repository.createDefaultWeightsState())
+    val state: StateFlow<WeightsState> = _state.asStateFlow()
+
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private val _activeModal = MutableStateFlow<String?>(null)
+    val activeModal: StateFlow<String?> = _activeModal.asStateFlow()
+
+    private val _modalFromSettings = MutableStateFlow(false)
+    val modalFromSettings: StateFlow<Boolean> = _modalFromSettings.asStateFlow()
+
+    private val _inspectedStepIndex = MutableStateFlow<Int?>(null)
+    val inspectedStepIndex: StateFlow<Int?> = _inspectedStepIndex.asStateFlow()
+
+    private val _inspectedTab = MutableStateFlow("setup")
+    val inspectedTab: StateFlow<String> = _inspectedTab.asStateFlow()
+
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast.asStateFlow()
+
+    private val _syncBusy = MutableStateFlow(false)
+    val syncBusy: StateFlow<Boolean> = _syncBusy.asStateFlow()
+
+    private val _timerRemainingSec = MutableStateFlow(0)
+    val timerRemainingSec: StateFlow<Int> = _timerRemainingSec.asStateFlow()
+
+    val liveHr: StateFlow<LiveHrSnapshot> = bleHr.live
+    val motherboard: StateFlow<MotherboardSnapshot> = motherboardBle.live
+
+    var isAppForegrounded: Boolean = true
+    private var toastJob: Job? = null
+    private var lastTickedSecond: Int = -1
+
+    init {
+        bleHr.isRestingProvider = {
+            _state.value.timer.running && _state.value.timer.mode == "rest"
+        }
+
+        viewModelScope.launch {
+            val initial = repository.loadInitialState()
+            _state.value = initial
+            _loaded.value = true
+            refreshTimerDisplay()
+            // Auto-pull cloud backup on boot if signed in
+            if (!initial.cloudSync.auth?.accessToken.isNullOrBlank()) {
+                syncCloudNow(silent = true)
+            }
+        }
+
+        // Record 1 Hz live BPM samples into active workout session
+        viewModelScope.launch {
+            bleHr.live.collect { snap ->
+                val bpm = snap.bpm ?: return@collect
+                val s = _state.value
+                val sess = s.activeSession ?: return@collect
+                if (sess.phase == "active" || sess.phase == "resting") {
+                    val samples = (sess.bpmSamples + bpm).takeLast(600)
+                    _state.value = s.copy(activeSession = sess.copy(bpmSamples = samples))
+                }
+            }
+        }
+
+        // Drift-free 250ms wall-clock rest & cardio timer loop + asymmetric HR rest brake
+        viewModelScope.launch {
+            while (isActive) {
+                delay(250L)
+                tickWallClockTimer()
+            }
+        }
+    }
+
+    fun showToast(message: String) {
+        if (message.isBlank()) return
+        toastJob?.cancel()
+        _toast.value = message
+        toastJob = viewModelScope.launch {
+            delay(2600L)
+            _toast.value = null
+        }
+    }
+
+    fun openModal(name: String, fromSettings: Boolean = false, stepIndex: Int? = null, initialTab: String = "setup") {
+        _modalFromSettings.value = fromSettings
+        if (stepIndex != null) _inspectedStepIndex.value = stepIndex
+        _inspectedTab.value = initialTab
+        _activeModal.value = name
+    }
+
+    fun closeModal() {
+        if (_modalFromSettings.value && _activeModal.value != "settings") {
+            _modalFromSettings.value = false
+            _activeModal.value = "settings"
+        } else {
+            _modalFromSettings.value = false
+            _activeModal.value = null
+        }
+    }
+
+    fun dismissAllModals() {
+        _modalFromSettings.value = false
+        _activeModal.value = null
+    }
+
+    fun onAppForegrounded() {
+        isAppForegrounded = true
+        soundAndHaptics.cancelRestNotification()
+        refreshTimerDisplay()
+    }
+
+    fun onAppBackgrounded() {
+        isAppForegrounded = false
+    }
+
+    private fun commit(next: WeightsState, touchUpdatedAt: Boolean = true) {
+        _state.value = next
+        viewModelScope.launch {
+            val saved = repository.persistState(next, touchUpdatedAt = touchUpdatedAt)
+            _state.value = saved
+        }
+    }
+
+    private fun refreshTimerDisplay() {
+        val t = _state.value.timer
+        if (!t.running) {
+            _timerRemainingSec.value = 0
+            return
+        }
+        val remMs = if (t.paused) {
+            t.pausedRemainingMs ?: 0L
+        } else {
+            max(0L, (t.endTime ?: 0L) - System.currentTimeMillis())
+        }
+        _timerRemainingSec.value = ceil(remMs / 1000.0).toInt()
+    }
+
+    private fun tickWallClockTimer() {
+        val s = _state.value
+        val t = s.timer
+        if (!t.running || t.paused) return
+        val now = System.currentTimeMillis()
+        val end = t.endTime ?: return
+        val remMs = max(0L, end - now)
+        val remSec = ceil(remMs / 1000.0).toInt()
+        _timerRemainingSec.value = remSec
+
+        if (remSec in 1..3 && remSec != lastTickedSecond) {
+            lastTickedSecond = remSec
+            soundAndHaptics.playCountdownTick(s.settings.sound)
+        }
+
+        // Asymmetric HR Rest Brake at <= 1s remaining in rest mode
+        if (t.mode == "rest" && remSec <= 1) {
+            val elapsedSec = (((now - (t.startedAt ?: now)) / 1000.0).roundToInt()).coerceAtLeast(0)
+            val (shouldExtend, reason) = ScienceEngine.evaluateHrRestBrake(
+                liveBpm = bleHr.live.value.bpm,
+                elapsedRestSec = elapsedSec,
+                remainingRestSec = remSec,
+                hrExtensions = t.hrExtensions,
+                restingHr = s.athlete.baselineRhr,
+                maxHr = s.athlete.maxHr,
+                autoExtendEnabled = s.settings.hrAutoExtendRest,
+            )
+            if (shouldExtend) {
+                lastTickedSecond = -1
+                val extended = t.copy(
+                    durationSec = t.durationSec + 15,
+                    endTime = now + 15_000L,
+                    hrExtensions = t.hrExtensions + 1,
+                    hrReason = reason,
+                )
+                commit(s.copy(timer = extended), touchUpdatedAt = false)
+                showToast(reason)
+                return
+            }
+        }
+
+        if (remMs <= 0L && !t.notifiedComplete) {
+            lastTickedSecond = -1
+            val activeStep = s.activeSession?.steps?.getOrNull(s.activeSession.currentStepIndex)
+            soundAndHaptics.playRestComplete(
+                soundEnabled = s.settings.sound,
+                stationTitle = activeStep?.stationName ?: "Next Set Ready",
+                showBackgroundAlert = !isAppForegrounded,
+            )
+            if (t.mode == "rest") {
+                val cleared = TimerState(running = false)
+                val nextSession = s.activeSession?.copy(phase = "active")
+                commit(s.copy(timer = cleared, activeSession = nextSession), touchUpdatedAt = false)
+            } else {
+                // Warm-up or Cardio timer hit 0:00 -> keep complete state visible until user taps Next Station
+                val finishedTimer = t.copy(running = false, notifiedComplete = true)
+                commit(s.copy(timer = finishedTimer), touchUpdatedAt = false)
+            }
+        }
+    }
+
+    // =========================================================================
+    // Onboarding & Profile
+    // =========================================================================
+
+    fun completeOnboarding(
+        name: String,
+        bodyweightKg: Double,
+        age: Int,
+        goals: List<String>,
+        focusAreas: List<String>,
+        climberMode: Boolean,
+        cardioGoal: String,
+        daysPerWeek: Int,
+        targetMinutes: Int,
+        experience: String,
+    ) {
+        val cleanGoals = goals.filter { ScienceEngine.GOAL_PROFILES.containsKey(it) }.ifEmpty { listOf("max_strength") }
+        val primaryGoal = ScienceEngine.derivePrimaryGoalId(cleanGoals)
+        val maxHr = ScienceEngine.estimateMaxHrFromAge(age)
+        val lifts = ScienceEngine.buildPersonalizedInitialLifts(bodyweightKg, experience)
+        val cur = _state.value
+        val updatedAthlete = cur.athlete.copy(
+            onboarded = true,
+            name = name.trim().ifBlank { "Athlete" },
+            bodyweightKg = bodyweightKg.coerceIn(35.0, 180.0),
+            age = age.coerceIn(14, 90),
+            experience = experience,
+            goal = primaryGoal,
+            goals = cleanGoals,
+            climberMode = climberMode,
+            cardioGoal = cardioGoal,
+            focusAreas = focusAreas,
+            daysPerWeek = daysPerWeek.coerceIn(2, 6),
+            targetMinutes = targetMinutes.coerceIn(25, 75),
+            maxHr = maxHr,
+            fingerTraining = HangboardEngine.normalizeFingerTraining(cur.athlete.fingerTraining, bodyweightKg),
+            lifts = lifts,
+        )
+        val interim = cur.copy(
+            athlete = updatedAthlete,
+            wearable = cur.wearable.copy(maxHr = maxHr),
+        )
+        val session = PlannerEngine.createDynamicSession(interim)
+        commit(interim.copy(activeSession = session))
+        showToast("Program calibrated for ${updatedAthlete.name}")
+    }
+
+    fun updateProgramAndProfile(
+        name: String,
+        bodyweightKg: Double,
+        age: Int,
+        goals: List<String>,
+        focusAreas: List<String>,
+        climberMode: Boolean,
+        cardioGoal: String,
+        daysPerWeek: Int,
+        targetMinutes: Int,
+        mesoWeek: Int,
+        inSeasonNeuralOnly: Boolean,
+        todayRhr: Int,
+        todayHrv: Double?,
+    ) {
+        val cur = _state.value
+        val cleanGoals = goals.filter { ScienceEngine.GOAL_PROFILES.containsKey(it) }.ifEmpty { listOf("max_strength") }
+        val nextAth = cur.athlete.copy(
+            name = name.trim().ifBlank { cur.athlete.name },
+            bodyweightKg = bodyweightKg.coerceIn(35.0, 180.0),
+            age = age.coerceIn(14, 90),
+            goal = ScienceEngine.derivePrimaryGoalId(cleanGoals),
+            goals = cleanGoals,
+            climberMode = climberMode,
+            cardioGoal = cardioGoal,
+            focusAreas = focusAreas,
+            daysPerWeek = daysPerWeek.coerceIn(2, 6),
+            targetMinutes = targetMinutes.coerceIn(25, 75),
+            inSeasonNeuralOnly = inSeasonNeuralOnly,
+            todayRhr = todayRhr.coerceIn(35, 115),
+            todayHrv = todayHrv,
+            mesocycle = cur.athlete.mesocycle.copy(week = mesoWeek.coerceAtLeast(1)),
+        )
+        var nextState = cur.copy(athlete = nextAth)
+        val sess = nextState.activeSession
+        if (sess == null || (sess.phase == "briefing" && sess.startedAt == null)) {
+            nextState = nextState.copy(activeSession = PlannerEngine.createDynamicSession(nextState))
+        }
+        commit(nextState)
+        closeModal()
+        showToast("Updated training program")
+    }
+
+    fun rerunOnboardingWizard() {
+        val cur = _state.value
+        dismissAllModals()
+        commit(cur.copy(athlete = cur.athlete.copy(onboarded = false)))
+    }
+
+    // =========================================================================
+    // Briefing & Active Station Deck Flow
+    // =========================================================================
+
+    fun startOrResumeWorkout() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: PlannerEngine.createDynamicSession(cur)
+        val now = System.currentTimeMillis()
+        val nextPhase = if (cur.timer.running && cur.timer.mode == "rest") "resting" else "active"
+        commit(
+            cur.copy(
+                activeSession = sess.copy(
+                    startedAt = sess.startedAt ?: now,
+                    phase = nextPhase,
+                ),
+            ),
+        )
+    }
+
+    fun pauseBackToOverview() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        commit(cur.copy(activeSession = sess.copy(phase = "briefing")), touchUpdatedAt = false)
+    }
+
+    fun overrideSplitOrDuration(splitId: String?, durationMin: Int?) {
+        val cur = _state.value
+        val sess = PlannerEngine.createDynamicSession(
+            state = cur,
+            requestedSplitId = splitId ?: cur.activeSession?.splitId,
+            durationOverrideMin = durationMin ?: cur.activeSession?.durationTargetMin,
+        )
+        commit(cur.copy(activeSession = sess))
+    }
+
+    fun applyPreWorkoutFeeling(feedbackText: String) {
+        val next = PlannerEngine.applyPreWorkoutFeedback(_state.value, feedbackText)
+        commit(next)
+        showToast("Adapted today's plan")
+    }
+
+    fun removeStepAt(index: Int) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        if (sess.steps.size <= 1 || index !in sess.steps.indices) return
+        val nextSteps = sess.steps.toMutableList().also { it.removeAt(index) }
+        val nextIdx = sess.currentStepIndex.coerceIn(0, nextSteps.lastIndex)
+        commit(
+            cur.copy(
+                activeSession = sess.copy(
+                    steps = nextSteps,
+                    currentStepIndex = nextIdx,
+                    estimatedMin = PlannerEngine.estimateSessionMinutes(nextSteps),
+                ),
+            ),
+        )
+    }
+
+    fun jumpToStep(index: Int) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        if (index !in sess.steps.indices) return
+        dismissAllModals()
+        commit(
+            cur.copy(
+                timer = TimerState(running = false),
+                activeSession = sess.copy(
+                    currentStepIndex = index,
+                    startedAt = sess.startedAt ?: System.currentTimeMillis(),
+                    phase = "active",
+                ),
+            ),
+        )
+    }
+
+    fun nudgeCurrentStationWeight(stepsDelta: Int) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val idx = sess.currentStepIndex
+        val step = sess.steps.getOrNull(idx) ?: return
+        val machine = FloorCatalog.getMachineById(step.stationId) ?: return
+        if (machine.loadType == "bodyweight" || machine.loadType == "cardio") return
+
+        val firstUndoneIdx = step.sets.indexOfFirst { !it.done }
+        if (firstUndoneIdx < 0) return
+        val targetKind = step.sets[firstUndoneIdx].kind
+
+        val updatedSets = step.sets.mapIndexed { sIdx, s ->
+            if (!s.done && (s.kind == targetKind || sIdx == firstUndoneIdx)) {
+                s.copy(weightKg = ScienceEngine.nudgeWeightKg(machine, s.weightKg, stepsDelta))
+            } else {
+                s
+            }
+        }
+        val nextSteps = sess.steps.toMutableList().also { it[idx] = step.copy(sets = updatedSets) }
+        commit(cur.copy(activeSession = sess.copy(steps = nextSteps)))
+    }
+
+    fun logSetReps(actualReps: Int) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        soundAndHaptics.playSetLogged(cur.settings.sound)
+        val (updatedSession, loggedSet) = PlannerEngine.recordLiftSetAndAdapt(sess, actualReps)
+        val now = System.currentTimeMillis()
+
+        val nextTimer = if (loggedSet != null && updatedSession.phase == "resting") {
+            lastTickedSecond = -1
+            val partnerExtra = if (cur.partner.enabled && updatedSession.steps.getOrNull(updatedSession.currentStepIndex)?.partner?.shared == true) 20 else 0
+            val restDur = loggedSet.restSec + partnerExtra
+            TimerState(
+                running = true,
+                paused = false,
+                mode = "rest",
+                startedAt = now,
+                durationSec = restDur,
+                endTime = now + restDur * 1000L,
+                label = "Rest",
+            )
+        } else {
+            TimerState(running = false)
+        }
+
+        val nextState = cur.copy(activeSession = updatedSession, timer = nextTimer)
+        commit(nextState)
+        refreshTimerDisplay()
+
+        // Broadcast encrypted snapshot if paired with friends
+        cur.friends.forEach { fr ->
+            if (fr.pairSecret.isNotBlank()) {
+                viewModelScope.launch { repository.cloudClient.publishPartnerSnapshot(fr.pairSecret, nextState) }
+            }
+        }
+    }
+
+    fun applyFirstExposureCalibration(stepsDelta: Int) {
+        val next = PlannerEngine.applyFirstExposureCalibration(_state.value, stepsDelta)
+        commit(next)
+        showToast("Calibrated working weight")
+    }
+
+    fun startTimedStepClock() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val step = sess.steps.getOrNull(sess.currentStepIndex) ?: return
+        val now = System.currentTimeMillis()
+        lastTickedSecond = -1
+        val nextTimer = TimerState(
+            running = true,
+            paused = false,
+            mode = step.type,
+            startedAt = now,
+            durationSec = step.durationSec,
+            endTime = now + step.durationSec * 1000L,
+            label = step.stationName,
+        )
+        commit(cur.copy(timer = nextTimer), touchUpdatedAt = false)
+        refreshTimerDisplay()
+    }
+
+    fun adjustRunningTimer(deltaSec: Int) {
+        val cur = _state.value
+        val t = cur.timer
+        if (!t.running) return
+        val now = System.currentTimeMillis()
+        val nextEnd = max(now + 1000L, (t.endTime ?: now) + deltaSec * 1000L)
+        val nextDur = max(15, t.durationSec + deltaSec)
+        commit(cur.copy(timer = t.copy(endTime = nextEnd, durationSec = nextDur)), touchUpdatedAt = false)
+        refreshTimerDisplay()
+    }
+
+    fun skipRestTimer() {
+        val cur = _state.value
+        soundAndHaptics.cancelRestNotification()
+        commit(
+            cur.copy(
+                timer = TimerState(running = false),
+                activeSession = cur.activeSession?.copy(phase = "active"),
+            ),
+            touchUpdatedAt = false,
+        )
+        refreshTimerDisplay()
+    }
+
+    fun completeTimedOrSkippedStep() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        soundAndHaptics.cancelRestNotification()
+        val updated = PlannerEngine.completeCurrentStep(sess)
+        commit(cur.copy(activeSession = updated, timer = TimerState(running = false)))
+        refreshTimerDisplay()
+    }
+
+    fun rerouteBusyCurrentStation() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val (nextSess, msg) = PlannerEngine.rerouteBusyStation(sess)
+        dismissAllModals()
+        commit(cur.copy(activeSession = nextSess, timer = TimerState(running = false)))
+        showToast(msg)
+    }
+
+    fun swapStepStation(stepIndex: Int, newMachineId: String) {
+        val next = PlannerEngine.swapStepToMachine(_state.value, stepIndex, newMachineId)
+        dismissAllModals()
+        commit(next)
+        val name = FloorCatalog.getMachineById(newMachineId)?.name ?: newMachineId
+        showToast("Swapped to $name")
+    }
+
+    fun compressShortOnTime() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        dismissAllModals()
+        commit(cur.copy(activeSession = PlannerEngine.compressRemainingSession(sess)))
+        showToast("Trimmed sets & rest for quick finish")
+    }
+
+    fun extendWorkoutWith(stationId: String, customMinutes: Int? = null) {
+        val next = PlannerEngine.appendExtensionStep(_state.value, stationId, customMinutes)
+        dismissAllModals()
+        commit(next)
+        val m = FloorCatalog.getMachineById(stationId)
+        showToast("Added ${m?.shortName ?: stationId}")
+    }
+
+    fun saveAndFinishWorkout() {
+        val cur = _state.value
+        val finalized = PlannerEngine.finalizeSessionToPlan(cur)
+        commit(finalized)
+        showToast("Workout saved · next session ready!")
+
+        // Auto-write workout to Google Health if connected
+        val healthToken = finalized.wearable.googleHealthAuth?.accessToken
+        val latestEntry = finalized.history.firstOrNull()
+        if (!healthToken.isNullOrBlank() && finalized.wearable.googleHealthAutoWrite && latestEntry != null) {
+            viewModelScope.launch {
+                repository.cloudClient.pushWorkoutToGoogleHealth(healthToken, latestEntry)
+            }
+        }
+        // Trigger immediate Google Drive cloud push if signed in
+        if (!finalized.cloudSync.auth?.accessToken.isNullOrBlank()) {
+            syncCloudNow(silent = true)
+        }
+    }
+
+    fun resetTodaySession() {
+        val cur = _state.value
+        dismissAllModals()
+        commit(
+            cur.copy(
+                timer = TimerState(running = false),
+                activeSession = PlannerEngine.createDynamicSession(cur),
+            ),
+        )
+        showToast("Rebuilt today's workout briefing")
+    }
+
+    fun deleteHistoryItem(historyId: String) {
+        val cur = _state.value
+        val nextHist = cur.history.filterNot { it.id == historyId }
+        val nextDeleted = (cur.deletedHistoryIds + historyId).distinct().takeLast(120)
+        commit(cur.copy(history = nextHist, deletedHistoryIds = nextDeleted))
+        showToast("Removed workout from history")
+    }
+
+    // =========================================================================
+    // Form Fix, Joint Pain & Floor Layout Overrides
+    // =========================================================================
+
+    fun applyFormFix(machineId: String, pinCue: String, dropLoadOneStep: Boolean, preferSwapId: String? = null) {
+        val cur = _state.value
+        val prevNote = cur.athlete.formNotes[machineId] ?: FormNote()
+        val updatedNote = prevNote.copy(
+            seenGuide = true,
+            pinnedCue = pinCue,
+            preferSwapId = preferSwapId ?: prevNote.preferSwapId,
+        )
+        val nextNotes = cur.athlete.formNotes + (machineId to updatedNote)
+        var nextState = cur.copy(athlete = cur.athlete.copy(formNotes = nextNotes))
+
+        val sess = nextState.activeSession
+        if (sess != null) {
+            val stepIdx = sess.steps.indexOfFirst { it.stationId == machineId && !it.done }
+            if (stepIdx >= 0) {
+                if (!preferSwapId.isNullOrBlank()) {
+                    nextState = PlannerEngine.swapStepToMachine(nextState, stepIdx, preferSwapId)
+                } else {
+                    val m = FloorCatalog.getMachineById(machineId)
+                    val st = sess.steps[stepIdx]
+                    val nextSets = if (dropLoadOneStep && m != null && m.loadType != "bodyweight") {
+                        st.sets.map { s ->
+                            if (s.kind == "work" && !s.done) s.copy(weightKg = ScienceEngine.nudgeWeightKg(m, s.weightKg, -1))
+                            else s
+                        }
+                    } else {
+                        st.sets
+                    }
+                    val nextList = sess.steps.toMutableList().also {
+                        it[stepIdx] = st.copy(cue = pinCue, sets = nextSets, adaptationBanner = "Pinned cue: $pinCue")
+                    }
+                    nextState = nextState.copy(activeSession = sess.copy(steps = nextList))
+                }
+            }
+        }
+        commit(nextState)
+        showToast("Saved form cue")
+    }
+
+    fun toggleJointPainFlag(jointId: String) {
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        val currentlyActive = PlannerEngine.activePainJoints(cur.athlete, now).contains(jointId)
+        val nextFlags = if (currentlyActive) {
+            cur.athlete.jointFlags - jointId
+        } else {
+            cur.athlete.jointFlags + (jointId to now)
+        }
+        var nextState = cur.copy(athlete = cur.athlete.copy(jointFlags = nextFlags))
+
+        // Auto-swap unsafe remaining stations right away
+        val sess = nextState.activeSession
+        if (sess != null && !currentlyActive) {
+            val activePains = PlannerEngine.activePainJoints(nextState.athlete, now)
+            var mutated = nextState
+            sess.steps.forEachIndexed { idx, step ->
+                if (!step.done && step.type == "lift") {
+                    val m = FloorCatalog.getMachineById(step.stationId)
+                    if (m != null && !PlannerEngine.isJointSafe(m, activePains)) {
+                        val used = mutated.activeSession?.steps?.map { it.stationId }?.toSet().orEmpty()
+                        val alt = PlannerEngine.findSafeAlternative(m, used, activePains)
+                        if (alt != null) {
+                            mutated = PlannerEngine.swapStepToMachine(mutated, idx, alt.id)
+                        }
+                    }
+                }
+            }
+            nextState = mutated
+        }
+        commit(nextState)
+        showToast(if (currentlyActive) "Cleared $jointId protection" else "7-day $jointId protection active")
+    }
+
+    fun updateStationCoordinates(machineId: String, xMeters: Double, yMeters: Double) {
+        val cur = _state.value
+        val clampedX = (kotlin.math.round(xMeters * 20.0) / 20.0).coerceIn(0.9, 27.1)
+        val clampedY = (kotlin.math.round(yMeters * 20.0) / 20.0).coerceIn(0.9, 17.1)
+        val prev = cur.floorOverrides[machineId] ?: FloorOverride()
+        val nextOverrides = cur.floorOverrides + (machineId to prev.copy(x = clampedX, y = clampedY))
+        commit(cur.copy(floorOverrides = nextOverrides))
+    }
+
+    fun resetFloorLayout() {
+        commit(_state.value.copy(floorOverrides = emptyMap()))
+        showToast("Reset floor pins to verified Manegg Motion coordinates")
+    }
+
+    // =========================================================================
+    // Preferences, Cloud Sync, Google Health, Friends & Hangboard
+    // =========================================================================
+
+    fun toggleTheme() {
+        val cur = _state.value
+        val nextTheme = if (cur.settings.theme == "light") "dark" else "light"
+        commit(cur.copy(settings = cur.settings.copy(theme = nextTheme)))
+    }
+
+    fun toggleUnits() {
+        val cur = _state.value
+        val nextUnit = if (cur.settings.unit == "lb") "kg" else "lb"
+        commit(cur.copy(settings = cur.settings.copy(unit = nextUnit)))
+    }
+
+    fun toggleSound() {
+        val cur = _state.value
+        commit(cur.copy(settings = cur.settings.copy(sound = !cur.settings.sound)))
+    }
+
+    fun toggleWakeLock() {
+        val cur = _state.value
+        commit(cur.copy(settings = cur.settings.copy(wakeLock = !cur.settings.wakeLock)))
+    }
+
+    fun toggleHrAutoExtendRest() {
+        val cur = _state.value
+        commit(cur.copy(settings = cur.settings.copy(hrAutoExtendRest = !cur.settings.hrAutoExtendRest)))
+    }
+
+    fun setWearableDeviceType(type: String) {
+        val cur = _state.value
+        commit(cur.copy(wearable = cur.wearable.copy(deviceType = type)))
+    }
+
+    fun updateBiometrics(restingHr: Int, maxHr: Int, baselineHrv: Double) {
+        val cur = _state.value
+        commit(
+            cur.copy(
+                athlete = cur.athlete.copy(
+                    baselineRhr = restingHr.coerceIn(38, 105),
+                    todayRhr = restingHr.coerceIn(38, 105),
+                    maxHr = maxHr.coerceIn(130, 220),
+                    baselineHrv = baselineHrv.coerceIn(15.0, 180.0),
+                ),
+                wearable = cur.wearable.copy(
+                    restingHr = restingHr.coerceIn(38, 105),
+                    maxHr = maxHr.coerceIn(130, 220),
+                ),
+            ),
+        )
+        showToast("Saved heart-rate zones & HRV baseline")
+    }
+
+    fun onIncomingDeepLink(rawUri: String) {
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return
+        if (uri.scheme != "weights") return
+
+        when (uri.host) {
+            "friend" -> {
+                val frParam = uri.getQueryParameter("fr") ?: uri.fragment ?: return
+                addFriendFromInviteString(frParam)
+            }
+            "auth-callback" -> {
+                val mergedQuery = listOfNotNull(uri.encodedQuery, uri.encodedFragment).joinToString("&")
+                val helper = Uri.parse("weights://cb?$mergedQuery")
+                val accessToken = helper.getQueryParameter("access_token").orEmpty()
+                val stateParam = helper.getQueryParameter("state").orEmpty()
+                val scope = helper.getQueryParameter("scope").orEmpty()
+                val expiresIn = helper.getQueryParameter("expires_in")?.toLongOrNull() ?: 3590L
+                if (accessToken.isBlank()) {
+                    showToast("Google authorization canceled")
+                    return
+                }
+                val isHealth = stateParam.startsWith("andr_gh_") || GoogleCloudSyncClient.isPureHealthScope(scope)
+                val tok = OAuthTokenState(
+                    accessToken = accessToken,
+                    expiresAt = System.currentTimeMillis() + expiresIn * 1000L,
+                    scope = scope,
+                    purpose = if (isHealth) "health" else "cloud",
+                )
+                if (isHealth) {
+                    repository.saveOAuthToken("health", tok)
+                    val next = _state.value.copy(wearable = _state.value.wearable.copy(googleHealthAuth = tok))
+                    _state.value = next
+                    syncGoogleHealthNow()
+                } else {
+                    repository.saveOAuthToken("cloud", tok)
+                    val next = _state.value.copy(cloudSync = _state.value.cloudSync.copy(auth = tok))
+                    _state.value = next
+                    syncCloudNow(silent = false)
+                }
+            }
+        }
+    }
+
+    fun syncCloudNow(silent: Boolean = false) {
+        if (_syncBusy.value) return
+        viewModelScope.launch {
+            _syncBusy.value = true
+            val res = repository.syncWithGoogleDriveNow(_state.value)
+            _syncBusy.value = false
+            res.onSuccess { merged ->
+                _state.value = merged
+                if (!silent) showToast("Synced with Google Drive backup")
+            }.onFailure { err ->
+                if (!silent) showToast(err.message ?: "Cloud sync failed")
+            }
+        }
+    }
+
+    fun syncGoogleHealthNow() {
+        val token = _state.value.wearable.googleHealthAuth?.accessToken ?: return
+        viewModelScope.launch {
+            _syncBusy.value = true
+            val res = repository.cloudClient.pullGoogleHealthSummary(token)
+            _syncBusy.value = false
+            res.onSuccess { summary ->
+                val cur = _state.value
+                val nextAth = cur.athlete.copy(
+                    todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
+                    baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
+                )
+                commit(
+                    cur.copy(
+                        athlete = nextAth,
+                        wearable = cur.wearable.copy(googleHealthSummary = summary),
+                    ),
+                )
+                showToast("Synced RHR & readiness from Google Health")
+            }.onFailure { err ->
+                showToast(err.message ?: "Google Health sync failed")
+            }
+        }
+    }
+
+    fun signOutGoogleCloud() {
+        repository.saveOAuthToken("cloud", null)
+        val cur = _state.value
+        commit(
+            cur.copy(
+                cloudSync = cur.cloudSync.copy(
+                    auth = null,
+                    sub = "",
+                    email = "",
+                    name = "",
+                    driveFileId = "",
+                ),
+            ),
+        )
+        showToast("Signed out of Google Drive sync")
+    }
+
+    fun exportBackupJson(): String =
+        WeightsJson.encodeToString(repository.cloudClient.buildCloudPayloadFromState(_state.value))
+
+    fun importBackupJson(rawJson: String): Boolean {
+        return runCatching {
+            val payload = WeightsJson.decodeFromString<com.tsuro.weights.model.CloudPayload>(rawJson.trim())
+            val merged = repository.cloudClient.mergeCloudAndLocalState(_state.value, payload)
+            commit(merged)
+            showToast("Imported backup (${merged.history.size} workouts)")
+            true
+        }.getOrElse {
+            showToast("Invalid Weights JSON backup")
+            false
+        }
+    }
+
+    fun togglePartnerMode(enabled: Boolean, partnerName: String? = null) {
+        val cur = _state.value
+        val nextPartner = cur.partner.copy(
+            enabled = enabled,
+            name = partnerName?.trim()?.ifBlank { null } ?: cur.partner.name,
+        )
+        val interim = cur.copy(partner = nextPartner)
+        val rebuilt = if (cur.activeSession == null || cur.activeSession.phase == "briefing") {
+            PlannerEngine.createDynamicSession(interim, requestedSplitId = cur.activeSession?.splitId)
+        } else {
+            cur.activeSession
+        }
+        commit(interim.copy(activeSession = rebuilt))
+        showToast(if (enabled) "Co-located Partner Mode ON (${nextPartner.name})" else "Solo mode active")
+    }
+
+    fun addFriendFromInviteString(rawInvite: String) {
+        val parsed = GoogleCloudSyncClient.decodeFriendInvite(rawInvite)
+        if (parsed == null) {
+            showToast("Could not parse friend invite link/code")
+            return
+        }
+        val cur = _state.value
+        val updated = (cur.friends.filterNot { it.pairSecret == parsed.pairSecret } + parsed)
+        commit(cur.copy(friends = updated))
+        showToast("Paired with ${parsed.name}!")
+    }
+
+    fun addFriendByEmail(myEmail: String, friendName: String, friendEmail: String) {
+        if (myEmail.isBlank() || friendEmail.isBlank()) {
+            showToast("Enter both your email and friend's email")
+            return
+        }
+        val secret = GoogleCloudSyncClient.deriveEmailPairSecret(myEmail, friendEmail)
+        val entry = FriendEntry(
+            id = "fr_${secret.take(10)}",
+            name = friendName.trim().ifBlank { friendEmail.substringBefore("@") },
+            email = friendEmail.trim().lowercase(),
+            pairSecret = secret,
+            addedAt = System.currentTimeMillis(),
+        )
+        val cur = _state.value
+        commit(
+            cur.copy(
+                partnerSync = cur.partnerSync.copy(localEmail = myEmail.trim().lowercase()),
+                friends = cur.friends.filterNot { it.pairSecret == secret } + entry,
+            ),
+        )
+        showToast("Paired with ${entry.name} via E2EE channel")
+    }
+
+    fun removeFriend(pairSecret: String) {
+        val cur = _state.value
+        commit(cur.copy(friends = cur.friends.filterNot { it.pairSecret == pairSecret }))
+    }
+
+    fun nudgeHangboardTargetOffset(deltaKg: Double) {
+        val cur = _state.value
+        val ft = cur.athlete.fingerTraining
+        val nextFt = HangboardEngine.normalizeFingerTraining(
+            ft.copy(targetOffsetKg = ft.targetOffsetKg + deltaKg),
+            cur.athlete.bodyweightKg,
+        )
+        commit(cur.copy(athlete = cur.athlete.copy(fingerTraining = nextFt)))
+    }
+
+    fun saveHangboardSession(protocolId: String, intervals: List<HangboardInterval>) {
+        val finalized = HangboardEngine.finalizeHangboardWorkout(_state.value, protocolId, intervals)
+        dismissAllModals()
+        commit(finalized)
+        showToast("Saved Beastmaker finger session!")
+    }
+
+    fun deleteAllAccountAndLocalData() {
+        viewModelScope.launch {
+            bleHr.disconnect()
+            motherboardBle.disconnect()
+            soundAndHaptics.cancelRestNotification()
+            val fresh = repository.wipeAllLocalAndAccountData()
+            _state.value = fresh
+            dismissAllModals()
+            showToast("All local & synced session data deleted")
+        }
+    }
+
+    override fun onCleared() {
+        bleHr.disconnect()
+        motherboardBle.disconnect()
+        super.onCleared()
+    }
+}

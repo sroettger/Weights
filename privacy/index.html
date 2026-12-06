@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Weights — Privacy Policy &amp; Data Deletion</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      padding: 40px 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0d1115;
+      color: #eef2f6;
+      line-height: 1.65;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: #141a21;
+      border: 1px solid #2b3542;
+      border-radius: 18px;
+      padding: 32px;
+    }
+    h1, h2 { color: #ffffff; margin-top: 1.4em; }
+    h1 { margin-top: 0; font-size: 1.75rem; }
+    h2 { font-size: 1.15rem; }
+    p, li { color: #94a3b8; }
+    code { background: #1a222b; color: #10b981; padding: 2px 6px; border-radius: 6px; }
+    a { color: #10b981; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Weights Privacy Policy</h1>
+    <p><strong>Package:</strong> <code>com.tsuro.weights</code> · <strong>Last updated:</strong> December 6, 2026</p>
+
+    <h2>1. Local-First Data Storage</h2>
+    <p>
+      <strong>Weights</strong> is a local-first strength, cardiovascular, and climbing training coach. By default, your workout logs,
+      calibrated machine loads, mesocycle schedule, and preferences are stored locally on your device inside an on-device SQLite database
+      and require no account to use.
+    </p>
+
+    <h2>2. Optional Sensors &amp; Cloud Integrations</h2>
+    <ul>
+      <li><strong>Bluetooth Low Energy (BLE) Sensors:</strong> When you initiate pairing with a heart-rate watch (standard BLE Heart Rate Service <code>0x180D</code>) or a Griptonite Motherboard hangboard force sensor, Bluetooth permissions are used strictly to stream live heart rate and hangboard force locally on your device. Location data is never collected or tracked.</li>
+      <li><strong>Optional Google Drive Cloud Backup:</strong> If you choose to sign in with Google, Weights stores a private backup file (<code>weights_coach_state_v1.json</code>) inside your own hidden Google Drive <code>appDataFolder</code> so your training history syncs across your own devices. The developer has no server database and cannot view your Google Drive files.</li>
+      <li><strong>Optional Google Health Sync:</strong> If you explicitly connect Google Health, resting heart rate / readiness metrics are read to calibrate daily training volume and completed workouts are written back to your own Google Health account.</li>
+      <li><strong>Optional Partner Sync:</strong> When you explicitly pair with a training partner via invite link, ephemeral workout step updates are end-to-end encrypted (AES-256-GCM) using your pairwise key before transmission.</li>
+    </ul>
+
+    <h2>3. Third-Party Sharing &amp; Advertising</h2>
+    <p>Weights contains zero third-party advertising SDKs, zero analytics trackers, and never sells or shares personal or health data.</p>
+
+    <h2 id="delete-data">4. Data Retention &amp; Account / Data Deletion</h2>
+    <p>
+      You have complete control over your data at all times:
+    </p>
+    <ul>
+      <li><strong>In-App Instant Deletion:</strong> Open <strong>Settings (⚙) → Privacy &amp; Data Control → Delete Account &amp; All Local Data</strong> to revoke local OAuth tokens and permanently erase all workout logs, lift records, and profile data on your device.</li>
+      <li><strong>Google Drive App Data Removal:</strong> You can delete the hidden cloud backup anytime via <strong>Google Drive → Settings → Manage Apps → Weights → Options → Delete hidden app data</strong>, or revoke OAuth access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+    </ul>
+
+    <h2>5. Contact</h2>
+    <p>For privacy questions or support requests, open an issue on the official GitHub repository: <a href="https://github.com/sroettger/Weights/issues">github.com/sroettger/Weights/issues</a>.</p>
+  </main>
+</body>
+</html>

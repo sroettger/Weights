@@ -1,0 +1,7 @@
+{
+  "appName": "Weights",
+  "packageName": "com.tsuro.weights",
+  "scheme": "weights",
+  "backend": "local",
+  "androidDir": "android"
+}

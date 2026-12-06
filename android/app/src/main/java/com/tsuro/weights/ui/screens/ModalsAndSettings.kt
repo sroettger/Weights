@@ -1,0 +1,1270 @@
+package com.tsuro.weights.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tsuro.weights.data.GoogleCloudSyncClient
+import com.tsuro.weights.domain.FloorCatalog
+import com.tsuro.weights.domain.FormCoachEngine
+import com.tsuro.weights.domain.PlannerEngine
+import com.tsuro.weights.domain.ScienceEngine
+import com.tsuro.weights.model.WeightsState
+import com.tsuro.weights.ui.WeightsViewModel
+import com.tsuro.weights.ui.components.FormPostureDiagramCanvas
+import com.tsuro.weights.ui.components.ManeggFloorMapCanvas
+import com.tsuro.weights.ui.theme.LocalDeckColors
+import com.tsuro.weights.ui.theme.TabularMonoStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+fun launchBrowserOrCustomTab(context: Context, url: String) {
+    runCatching {
+        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+    }.onFailure {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+fun sharePlainText(context: Context, title: String, text: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching { context.startActivity(Intent.createChooser(send, title)) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WeightsModalRouter(
+    modalName: String,
+    fromSettings: Boolean,
+    state: WeightsState,
+    viewModel: WeightsViewModel,
+    onRequestBleWatchConnect: () -> Unit,
+    onRequestBleMotherboardConnect: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val title = when (modalName) {
+        "settings" -> "Settings & Cloud Sync"
+        "tweak" -> "Customize Today's Session"
+        "options" -> "Busy / Swap / Time Options"
+        "extend" -> "Extend Workout"
+        "form" -> "Station Setup, Map & Form Fix"
+        "goal" -> "Training Program & Profile"
+        "plan" -> "Workout Queue & History"
+        "floor" -> "Manegg Motion 2D Floor Map"
+        "pain" -> "7-Day Joint Pain Protection"
+        "wearable" -> "Watch BLE HR & Google Health"
+        "partner" -> "Friends & Partner Co-Location"
+        "hangboard" -> "Beastmaker 2000 · Finger Coach"
+        else -> "Weights"
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { viewModel.dismissAllModals() },
+        sheetState = sheetState,
+        containerColor = c.bg,
+        contentColor = c.text,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (fromSettings && modalName != "settings") {
+                        TextButton(onClick = { viewModel.closeModal() }) {
+                            Text("‹ Settings", color = c.accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(title, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = c.text)
+                }
+                TextButton(onClick = { viewModel.dismissAllModals() }) {
+                    Text("Done", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                }
+            }
+            HorizontalDivider(color = c.border)
+
+            when (modalName) {
+                "settings" -> SettingsHubSheet(state, viewModel)
+                "tweak" -> TweakTodaySheet(state, viewModel)
+                "options" -> StationOptionsSheet(state, viewModel)
+                "extend" -> ExtendWorkoutSheet(viewModel)
+                "form" -> StationFormAndMapSheet(state, viewModel)
+                "goal" -> ProgramAndProfileSheet(state, viewModel)
+                "plan" -> QueueAndHistorySheet(state, viewModel)
+                "floor" -> FullFloorMapSheet(state, viewModel)
+                "pain" -> JointPainSheet(state, viewModel)
+                "wearable" -> WearableAndHealthSheet(state, viewModel, onRequestBleWatchConnect)
+                "partner" -> PartnerAndFriendsSheet(state, viewModel)
+                "hangboard" -> HangboardCoachSheet(state, viewModel, onRequestBleMotherboardConnect)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val context = LocalContext.current
+    val syncBusy by viewModel.syncBusy.collectAsState()
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Google Account & Drive appDataFolder Cloud Sync Card
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("GOOGLE DRIVE APPDATA CLOUD SYNC", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                val signedIn = !state.cloudSync.auth?.accessToken.isNullOrBlank()
+                if (signedIn) {
+                    Text(
+                        text = "✓ ${state.cloudSync.email.ifBlank { "Google Account Connected" }}",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = c.success,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.syncCloudNow(silent = false) },
+                            enabled = !syncBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(if (syncBusy) "Syncing…" else "Sync Now", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(onClick = { viewModel.signOutGoogleCloud() }, shape = RoundedCornerShape(10.dp)) {
+                            Text("Sign Out", color = c.textSecondary)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Sync workouts, calibrated Matrix pin loads, and 8-wk mesocycle with sroettger.github.io/Weights via private Google Drive appDataFolder.",
+                        fontSize = 12.sp,
+                        color = c.textSecondary,
+                    )
+                    Button(
+                        onClick = {
+                            val url = GoogleCloudSyncClient.buildOAuthUrl(
+                                purpose = "cloud",
+                                clientId = state.wearable.googleHealthClientId,
+                            )
+                            launchBrowserOrCustomTab(context, url)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("☁️ Sign in with Google", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { sharePlainText(context, "Weights Backup JSON", viewModel.exportBackupJson()) },
+                        shape = RoundedCornerShape(9.dp),
+                    ) {
+                        Text("Export JSON", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showImportDialog = true },
+                        shape = RoundedCornerShape(9.dp),
+                    ) {
+                        Text("Import JSON", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Menu Navigation Rows
+        SettingsNavGroup(
+            items = listOf(
+                "🎯 Training Program & Profile" to { viewModel.openModal("goal", fromSettings = true) },
+                "⌚ Watch BLE HR & Google Health" to { viewModel.openModal("wearable", fromSettings = true) },
+                "👥 Friends & Partner Co-Location" to { viewModel.openModal("partner", fromSettings = true) },
+                "🩹 7-Day Joint Pain Protection" to { viewModel.openModal("pain", fromSettings = true) },
+                "🧗 Beastmaker 2000 · Morning Fingers" to { viewModel.openModal("hangboard", fromSettings = true) },
+                "📋 Workout Queue & History (${state.history.size})" to { viewModel.openModal("plan", fromSettings = true) },
+                "🗺️ Manegg Motion 2D Floor Editor" to { viewModel.openModal("floor", fromSettings = true) },
+            ),
+        )
+
+        // Quick Preferences
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("PREFERENCES", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                PrefToggleRow("Dark Theme", state.settings.theme == "dark") { viewModel.toggleTheme() }
+                PrefToggleRow("Display Units in Pounds (lb)", state.settings.unit == "lb") { viewModel.toggleUnits() }
+                PrefToggleRow("Audio Chimes & Countdown Ticks", state.settings.sound) { viewModel.toggleSound() }
+                PrefToggleRow("Keep Gym Screen Awake", state.settings.wakeLock) { viewModel.toggleWakeLock() }
+                PrefToggleRow("Smart HR Rest Brake (+15s > 60% HRR)", state.settings.hrAutoExtendRest) { viewModel.toggleHrAutoExtendRest() }
+            }
+        }
+
+        // Privacy Policy & Mandatory In-App Account/Data Deletion
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("PRIVACY & DATA CONTROL", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                TextButton(
+                    onClick = { launchBrowserOrCustomTab(context, "https://sroettger.github.io/Weights/privacy/") },
+                ) {
+                    Text("Privacy Policy & Data Safety →", color = c.teal, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = { showDeleteConfirm = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.dangerSoft, contentColor = c.danger),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Delete Account & All Local Data", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Account & Local Data?") },
+            text = { Text("This clears your Google OAuth tokens, workout history, calibrated lift 1RMs, and local SQLite state on this device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteAllAccountAndLocalData()
+                    },
+                ) {
+                    Text("Delete Everything", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import Weights JSON Backup") },
+            text = {
+                OutlinedTextField(
+                    value = importText,
+                    onValueChange = { importText = it },
+                    placeholder = { Text("Paste exported JSON payload…") },
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (viewModel.importBackupJson(importText)) {
+                            showImportDialog = false
+                        }
+                    },
+                ) { Text("Import", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsNavGroup(items: List<Pair<String, () -> Unit>>) {
+    val c = LocalDeckColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = c.surface1,
+        border = BorderStroke(1.dp, c.borderStrong),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            items.forEachIndexed { idx, (label, action) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { action() }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.text)
+                    Text("›", fontSize = 18.sp, color = c.textMuted)
+                }
+                if (idx < items.lastIndex) {
+                    HorizontalDivider(color = c.border)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrefToggleRow(label: String, checked: Boolean, onToggle: () -> Unit) {
+    val c = LocalDeckColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 13.sp, color = c.text, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = { onToggle() })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession ?: return
+    var noteInput by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("SESSION DURATION", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(30, 45, 60).forEach { mins ->
+                DeckChip(
+                    label = "${mins} min",
+                    selected = sess.durationTargetMin == mins,
+                    onClick = { viewModel.overrideSplitOrDuration(null, mins) },
+                )
+            }
+        }
+
+        Text("SWITCH TODAY'S SPLIT", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            PlannerEngine.SPLIT_TEMPLATES.values.forEach { tpl ->
+                DeckChip(
+                    label = "${tpl.code} · ${tpl.name.substringBefore(" ·")}",
+                    selected = sess.splitId == tpl.id,
+                    onClick = { viewModel.overrideSplitOrDuration(tpl.id, null) },
+                )
+            }
+        }
+
+        Text("HOW ARE YOU FEELING TODAY?", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("Tired today", "Feel strong", "Grip / wrists tired", "+ Glutes", "+ Core", "Skip cardio").forEach { chip ->
+                DeckChip(label = chip, selected = false, onClick = { viewModel.applyPreWorkoutFeeling(chip) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = noteInput,
+                onValueChange = { noteInput = it },
+                placeholder = { Text("e.g. climbed yesterday, knee tight…") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    viewModel.applyPreWorkoutFeeling(noteInput)
+                    noteInput = ""
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+            ) {
+                Text("Adapt", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Text("STATIONS IN QUEUE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        sess.steps.forEachIndexed { idx, st ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surface2)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${idx + 1}. ${st.stationName}", fontSize = 13.sp, color = c.text, modifier = Modifier.weight(1f))
+                if (sess.steps.size > 1) {
+                    TextButton(onClick = { viewModel.removeStepAt(idx) }) {
+                        Text("Remove", color = c.danger, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = { viewModel.openModal("extend") },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("+ Add Bonus Station or Cardio…", color = c.accent, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession ?: return
+    val idx = viewModel.inspectedStepIndex.collectAsState().value ?: sess.currentStepIndex
+    val step = sess.steps.getOrNull(idx) ?: return
+    val proposals = remember(state, idx) { PlannerEngine.buildStationSwapProposals(state, idx) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("MACHINE OCCUPIED? SWAP ${step.stationName.uppercase()}", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.warning)
+        Button(
+            onClick = { viewModel.rerouteBusyCurrentStation() },
+            colors = ButtonDefaults.buttonColors(containerColor = c.warning, contentColor = c.bg),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save ${step.stationName} for Later & Route Next →", fontWeight = FontWeight.ExtraBold)
+        }
+
+        if (proposals.isNotEmpty()) {
+            Text("TOP COMPATIBLE OPEN ALTERNATIVES", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            proposals.forEach { prop ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.swapStepStation(idx, prop.machine.id) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(prop.machine.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                            Text("Walk ${prop.walkMeters}m · ${prop.machine.gymLabel}", fontSize = 11.sp, color = c.textSecondary)
+                        }
+                        Text(prop.prescriptionPreview, style = TabularMonoStyle, fontSize = 12.sp, color = c.accent)
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = c.border)
+        OutlinedButton(
+            onClick = { viewModel.openModal("form", stepIndex = idx, initialTab = "fix") },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Feels Awkward / Wrong Muscle (Form Fix)", color = c.text)
+        }
+        OutlinedButton(
+            onClick = { viewModel.openModal("pain") },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Joint or Tendon Pain Protection", color = c.warning)
+        }
+        OutlinedButton(
+            onClick = { viewModel.compressShortOnTime() },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("⏱️ Short on Time (Trim Remaining Sets & Rest)", color = c.teal)
+        }
+        OutlinedButton(
+            onClick = { viewModel.openModal("extend") },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("+ Add Station / Extend Workout", color = c.accent)
+        }
+        TextButton(
+            onClick = {
+                viewModel.dismissAllModals()
+                viewModel.completeTimedOrSkippedStep()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Skip ${step.stationName}", color = c.danger)
+        }
+    }
+}
+
+@Composable
+private fun ExtendWorkoutSheet(viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Text("CARDIO FINISHERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_bike", 10) }, modifier = Modifier.weight(1f)) {
+                Text("+10m Zone 2 Bike", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_treadmill", 12) }, modifier = Modifier.weight(1f)) {
+                Text("+12m VO₂ Run", fontSize = 12.sp)
+            }
+        }
+
+        Text("ALL MANEGG MOTION STATIONS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FloorCatalog.GYM_MACHINES.filter { it.loadType != "cardio" }.forEach { m ->
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = c.surface1,
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.extendWorkoutWith(m.id) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(m.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                        Text("Zone ${m.zoneCode} · ${m.muscleTag}", fontSize = 11.sp, color = c.textSecondary)
+                    }
+                    Text("+ Add", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.accent)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StationFormAndMapSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession
+    val stepIdx = viewModel.inspectedStepIndex.collectAsState().value ?: sess?.currentStepIndex ?: 0
+    val initialTab by viewModel.inspectedTab.collectAsState()
+    var tab by remember(initialTab) { mutableStateOf(initialTab) } // "setup" | "map" | "fix" | "pain"
+
+    val step = sess?.steps?.getOrNull(stepIdx)
+    val prevStep = sess?.steps?.getOrNull(stepIdx - 1)
+    val machineId = step?.stationId ?: "m_lat_pull"
+    val machine = FloorCatalog.getMachineById(machineId)
+    val guide = remember(machineId) { FormCoachEngine.getGuideForMachine(machineId) }
+    var selectedIssueId by remember(machineId) { mutableStateOf(guide.issues.first().id) }
+    var customSymptom by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Text(machine?.name ?: "Station Guide", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, color = c.text)
+        Text("Zone ${machine?.zoneCode ?: ""} · ${machine?.gymLabel ?: ""}", fontSize = 12.sp, color = c.textSecondary)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("setup" to "Setup", "map" to "Gym Map", "fix" to "Form Fix", "pain" to "Joint Pain").forEach { (id, lbl) ->
+                DeckChip(label = lbl, selected = tab == id, onClick = { tab = id })
+            }
+        }
+
+        when (tab) {
+            "setup" -> {
+                FormPostureDiagramCanvas(pattern = guide.diagramPattern)
+                Surface(shape = RoundedCornerShape(12.dp), color = c.surface2, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("SEAT & PIVOT RULE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.warning)
+                        Text(guide.pivot, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.text)
+                        guide.steps.forEachIndexed { i, s ->
+                            Text("${i + 1}. $s", fontSize = 12.sp, color = c.textSecondary)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(shape = RoundedCornerShape(11.dp), color = c.successSoft, modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("SHOULD FEEL", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.success)
+                            Text(guide.feel, fontSize = 12.sp, color = c.text)
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(11.dp), color = c.warningSoft, modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("AVOID", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.warning)
+                            Text(guide.avoid, fontSize = 12.sp, color = c.text)
+                        }
+                    }
+                }
+            }
+            "map" -> {
+                val dist = FloorCatalog.walkingDistanceMeters(prevStep?.stationId, machineId, state.floorOverrides)
+                if (dist > 0) {
+                    Text("📍 Corridor Walk Route: ${dist}m from ${prevStep?.stationName ?: "entrance"}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                }
+                ManeggFloorMapCanvas(
+                    activeStationId = machineId,
+                    previousStationId = prevStep?.stationId,
+                    partnerStationId = step?.partner?.stationId,
+                    busyStationIds = sess?.busyIds?.toSet().orEmpty(),
+                    floorOverrides = state.floorOverrides,
+                )
+            }
+            "fix" -> {
+                Text("TAP SYMPTOM OR DESCRIBE WHAT FEELS OFF", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    guide.issues.forEach { iss ->
+                        DeckChip(
+                            label = iss.chip,
+                            selected = selectedIssueId == iss.id && customSymptom.isBlank(),
+                            onClick = {
+                                customSymptom = ""
+                                selectedIssueId = iss.id
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = customSymptom,
+                    onValueChange = { customSymptom = it },
+                    placeholder = { Text("Or describe sensation (e.g. forearms burning, knee pinch)…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val activeIssue = remember(machineId, selectedIssueId, customSymptom) {
+                    FormCoachEngine.diagnoseIssue(machineId, customSymptom.ifBlank { selectedIssueId })
+                }
+                Surface(shape = RoundedCornerShape(13.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("WHY THAT HAPPENS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.warning)
+                        Text(activeIssue.cause, fontSize = 13.sp, color = c.text)
+                        Text("HOW TO FIX IT NOW", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accent)
+                        activeIssue.fixes.forEachIndexed { i, fx ->
+                            Text("${i + 1}. $fx", fontSize = 12.sp, color = c.textSecondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    viewModel.applyFormFix(machineId, activeIssue.pinCue, activeIssue.suggestDropLoad)
+                                    viewModel.dismissAllModals()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (activeIssue.suggestDropLoad) "Pin Cue & −1 Step" else "Pin Cue", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            activeIssue.swapId?.let { swapId ->
+                                val altName = FloorCatalog.getMachineById(swapId)?.shortName ?: "Alternative"
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.applyFormFix(machineId, activeIssue.pinCue, false, preferSwapId = swapId)
+                                        viewModel.dismissAllModals()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Swap → $altName", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "pain" -> {
+                JointPainControls(state, viewModel)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val ath = state.athlete
+    var name by remember { mutableStateOf(ath.name) }
+    var bwText by remember { mutableStateOf(ScienceEngine.formatKgNumber(ath.bodyweightKg)) }
+    var ageText by remember { mutableStateOf(ath.age.toString()) }
+    val goals = remember { mutableStateListOf<String>().also { it.addAll(ScienceEngine.normalizeAthleteGoals(ath)) } }
+    val focus = remember { mutableStateListOf<String>().also { it.addAll(ath.focusAreas) } }
+    var climber by remember { mutableStateOf(ScienceEngine.isClimberAthlete(ath)) }
+    var cardioGoal by remember { mutableStateOf(ath.cardioGoal) }
+    var days by remember { mutableIntStateOf(ath.daysPerWeek) }
+    var mins by remember { mutableIntStateOf(ath.targetMinutes) }
+    var mesoWeek by remember { mutableIntStateOf(ath.mesocycle.week) }
+    var neuralOnly by remember { mutableStateOf(ath.inSeasonNeuralOnly) }
+    var rhrText by remember { mutableStateOf(ath.todayRhr.toString()) }
+    var hrvText by remember { mutableStateOf(ath.todayHrv?.toInt()?.toString().orEmpty()) }
+
+    val uses8Week = goals.contains("max_strength")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(1.2f))
+            OutlinedTextField(value = bwText, onValueChange = { bwText = it }, label = { Text("BW kg") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(0.8f))
+            OutlinedTextField(value = ageText, onValueChange = { ageText = it }, label = { Text("Age") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
+        }
+
+        Text("ACTIVE GOALS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            ScienceEngine.SELECTABLE_GOAL_IDS.forEach { gid ->
+                val gp = ScienceEngine.GOAL_PROFILES.getValue(gid)
+                val on = goals.contains(gid)
+                DeckChip(
+                    label = gp.short,
+                    selected = on,
+                    onClick = {
+                        if (on && goals.size > 1) goals.remove(gid)
+                        else if (!on) goals.add(gid)
+                    },
+                )
+            }
+        }
+
+        PrefToggleRow("🧗 Climber / Grip-Sport Periodization", climber) { climber = !climber }
+
+        Text(if (uses8Week) "8-WEEK STRENGTH MACROCYCLE (BLOCK 1 BASE → BLOCK 2 NEURAL)" else "5-WEEK MESOCYCLE (4:1 WORK:DELOAD)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val maxW = if (uses8Week) 8 else 5
+            for (w in 1..maxW) {
+                val ph = if (uses8Week) ScienceEngine.MESOCYCLE_WEEKS.getValue(w) else ScienceEngine.STANDARD_MESO_WEEKS.getValue(w)
+                DeckChip(label = ph.name, selected = ((mesoWeek - 1) % maxW) + 1 == w, onClick = { mesoWeek = w })
+            }
+        }
+        if (uses8Week) {
+            PrefToggleRow("In-Season Neural Maintenance Only (W5–W8)", neuralOnly) { neuralOnly = !neuralOnly }
+        }
+
+        Text("PRIORITY FOCUS AREAS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DeckChip("Full Body", focus.isEmpty()) { focus.clear() }
+            ScienceEngine.FOCUS_AREAS.forEach { fa ->
+                val on = focus.contains(fa.id)
+                DeckChip(fa.label, on) { if (on) focus.remove(fa.id) else focus.add(fa.id) }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = rhrText, onValueChange = { rhrText = it }, label = { Text("Today RHR (bpm)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Today HRV (ms)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+        }
+
+        Button(
+            onClick = {
+                viewModel.updateProgramAndProfile(
+                    name = name,
+                    bodyweightKg = bwText.toDoubleOrNull() ?: ath.bodyweightKg,
+                    age = ageText.toIntOrNull() ?: ath.age,
+                    goals = goals.toList(),
+                    focusAreas = focus.toList(),
+                    climberMode = climber,
+                    cardioGoal = cardioGoal,
+                    daysPerWeek = days,
+                    targetMinutes = mins,
+                    mesoWeek = mesoWeek,
+                    inSeasonNeuralOnly = neuralOnly,
+                    todayRhr = rhrText.toIntOrNull() ?: ath.todayRhr,
+                    todayHrv = hrvText.toDoubleOrNull(),
+                )
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save Program & Rebuild Plan", fontWeight = FontWeight.ExtraBold)
+        }
+
+        TextButton(onClick = { viewModel.rerunOnboardingWizard() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Re-run Initial Setup Wizard", color = c.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val fmt = remember { SimpleDateFormat("MMM d · HH:mm", Locale.US) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        state.activeSession?.let { sess ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("TODAY'S WORKOUT QUEUE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                TextButton(onClick = { viewModel.resetTodaySession() }) {
+                    Text("Reset Today", color = c.warning, fontSize = 12.sp)
+                }
+            }
+            sess.steps.forEachIndexed { idx, st ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (idx == sess.currentStepIndex) c.surface3 else c.surface2)
+                        .clickable { viewModel.jumpToStep(idx) }
+                        .padding(11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("${idx + 1}. ${st.stationName}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+                    Text(if (st.done) "✓ Done" else "Jump →", fontSize = 12.sp, color = if (st.done) c.success else c.accent)
+                }
+            }
+        }
+
+        HorizontalDivider(color = c.border)
+        Text("RECENT WORKOUT HISTORY", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        if (state.history.isEmpty()) {
+            Text("Completed workouts will appear here.", fontSize = 13.sp, color = c.textSecondary)
+        } else {
+            state.history.take(30).forEach { h ->
+                Surface(shape = RoundedCornerShape(12.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(h.splitName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
+                            Text(
+                                text = "×",
+                                fontSize = 16.sp,
+                                color = c.textMuted,
+                                modifier = Modifier.clickable { viewModel.deleteHistoryItem(h.id) },
+                            )
+                        }
+                        Text(
+                            text = "${fmt.format(Date(h.date))} · ${h.mesoName} · ${h.durationMin}m · ${h.totalSets} sets",
+                            style = TabularMonoStyle,
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                        )
+                        h.highlights.take(3).forEach { hl ->
+                            Text("• ${hl.name}: ${hl.summary}", fontSize = 12.sp, color = c.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullFloorMapSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    var editPins by remember { mutableStateOf(false) }
+    var selectedId by remember {
+        mutableStateOf(
+            state.activeSession?.steps?.getOrNull(state.activeSession.currentStepIndex)?.stationId ?: "m_lat_pull",
+        )
+    }
+    val selectedMachine = FloorCatalog.getMachineById(selectedId)
+    val pos = FloorCatalog.getEffectivePos(selectedId, state.floorOverrides)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("28m × 18m U-Shaped Floor Plan", fontSize = 12.sp, color = c.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DeckChip(label = if (editPins) "✓ Dragging Pins" else "Edit Layout", selected = editPins, onClick = { editPins = !editPins })
+                if (state.floorOverrides.isNotEmpty()) {
+                    TextButton(onClick = { viewModel.resetFloorLayout() }) { Text("Reset", color = c.warning, fontSize = 12.sp) }
+                }
+            }
+        }
+
+        ManeggFloorMapCanvas(
+            activeStationId = state.activeSession?.steps?.getOrNull(state.activeSession.currentStepIndex)?.stationId,
+            selectedStationId = selectedId,
+            floorOverrides = state.floorOverrides,
+            editMode = editPins,
+            onSelectStation = { selectedId = it },
+            onDragStationMeters = { id, x, y -> viewModel.updateStationCoordinates(id, x, y) },
+        )
+
+        selectedMachine?.let { m ->
+            Surface(shape = RoundedCornerShape(12.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(m.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = c.text)
+                        Text("(${ScienceEngine.formatKgNumber(pos.x)}m, ${ScienceEngine.formatKgNumber(pos.y)}m)", style = TabularMonoStyle, fontSize = 11.sp, color = c.accent)
+                    }
+                    Text("Zone ${m.zoneCode} · ${m.gymLabel}", fontSize = 12.sp, color = c.textSecondary)
+                    Text(m.setup, fontSize = 12.sp, color = c.textSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JointPainSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    Column(modifier = Modifier.padding(16.dp)) {
+        JointPainControls(state, viewModel)
+    }
+}
+
+@Composable
+private fun JointPainControls(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val active = PlannerEngine.activePainJoints(state.athlete)
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text(
+            text = "Toggling a joint activates 7-day protection and automatically swaps high-stress stations (>0.30 stress) across your workout.",
+            fontSize = 12.sp,
+            color = c.textSecondary,
+        )
+        ScienceEngine.PAIN_LOCATIONS.forEach { (id, label) ->
+            val on = active.contains(id)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (on) c.warningSoft else c.surface1,
+                border = BorderStroke(1.dp, if (on) c.warning else c.borderStrong),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.toggleJointPainFlag(id) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(13.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (on) c.warning else c.text)
+                    Text(if (on) "Protected (7d) ✓" else "Normal", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) c.warning else c.textMuted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WearableAndHealthSheet(
+    state: WeightsState,
+    viewModel: WeightsViewModel,
+    onRequestBleWatchConnect: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val context = LocalContext.current
+    val hr by viewModel.liveHr.collectAsState()
+    var rhrText by remember { mutableStateOf(state.athlete.baselineRhr.toString()) }
+    var maxHrText by remember { mutableStateOf(state.athlete.maxHr.toString()) }
+    var hrvText by remember { mutableStateOf(state.athlete.baselineHrv.toInt().toString()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DeckChip("Fitbit Air", state.wearable.deviceType == "fitbit_air") { viewModel.setWearableDeviceType("fitbit_air") }
+            DeckChip("Garmin Venu 4s", state.wearable.deviceType == "garmin_venu_4s") { viewModel.setWearableDeviceType("garmin_venu_4s") }
+        }
+
+        Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("LIVE BLE HEART RATE (0x180D)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Text(
+                    text = if (hr.bpm != null) "♥ ${hr.bpm} bpm · ${hr.deviceName.ifBlank { "Live" }}" else "Status: ${hr.status}",
+                    style = TabularMonoStyle,
+                    fontSize = 18.sp,
+                    color = if (hr.bpm != null) c.success else c.text,
+                )
+                if (hr.stageHint.isNotBlank()) Text(hr.stageHint, fontSize = 12.sp, color = c.warning)
+                if (hr.errorMessage.isNotBlank()) Text(hr.errorMessage, fontSize = 12.sp, color = c.warning)
+
+                val guideText = if (state.wearable.deviceType == "garmin_venu_4s") {
+                    "Garmin Venu 4s: Settings → Health & Wellness → Wrist Heart Rate → Broadcast Heart Rate."
+                } else {
+                    "Fitbit Air: Google Health app → Fitbit Air → Share heart rate → Always visible."
+                }
+                Text(guideText, fontSize = 12.sp, color = c.textSecondary)
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onRequestBleWatchConnect,
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    ) {
+                        Text("Pair Watch BLE", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(onClick = { viewModel.bleHr.startSimulation(state.wearable.deviceType) }) {
+                        Text("Simulate HR")
+                    }
+                    if (hr.status != "disconnected") {
+                        TextButton(onClick = { viewModel.bleHr.disconnect() }) { Text("Stop", color = c.danger) }
+                    }
+                }
+            }
+        }
+
+        // Biometrics & HR Zones
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = rhrText, onValueChange = { rhrText = it }, label = { Text("Resting HR") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = maxHrText, onValueChange = { maxHrText = it }, label = { Text("Max HR") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Base HRV") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+        }
+        OutlinedButton(
+            onClick = {
+                viewModel.updateBiometrics(
+                    restingHr = rhrText.toIntOrNull() ?: 58,
+                    maxHr = maxHrText.toIntOrNull() ?: 188,
+                    baselineHrv = hrvText.toDoubleOrNull() ?: 58.0,
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save Karvonen HR Reserve Zones")
+        }
+
+        // Google Health API v4 Isolated Pure-Scope OAuth
+        Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("GOOGLE HEALTH API v4 TWO-WAY SYNC", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                val healthConnected = !state.wearable.googleHealthAuth?.accessToken.isNullOrBlank()
+                if (healthConnected) {
+                    Text("✓ Google Health Connected (auto-writes completed workouts)", fontSize = 13.sp, color = c.success, fontWeight = FontWeight.SemiBold)
+                    Button(
+                        onClick = { viewModel.syncGoogleHealthNow() },
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    ) {
+                        Text("Pull RHR & Readiness Now", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Text("Pull 28-day RHR/HRV readiness and auto-write Strength & Cardio sessions to Google Health.", fontSize = 12.sp, color = c.textSecondary)
+                    OutlinedButton(
+                        onClick = {
+                            val url = GoogleCloudSyncClient.buildOAuthUrl(
+                                purpose = "health",
+                                clientId = state.wearable.googleHealthClientId,
+                            )
+                            launchBrowserOrCustomTab(context, url)
+                        },
+                    ) {
+                        Text("Connect Google Health →", color = c.teal, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val context = LocalContext.current
+    var partnerName by remember { mutableStateOf(state.partner.name) }
+    var invitePaste by remember { mutableStateOf("") }
+    var myEmail by remember { mutableStateOf(state.partnerSync.localEmail.ifBlank { state.cloudSync.email }) }
+    var friendName by remember { mutableStateOf("") }
+    var friendEmail by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("CO-LOCATED GYM PARTNER MODE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.teal)
+                Text("Pairs two athletes onto shared selectorized stacks or nearby stations (~3–7m apart) with matched rest timing.", fontSize = 12.sp, color = c.textSecondary)
+                OutlinedTextField(
+                    value = partnerName,
+                    onValueChange = { partnerName = it },
+                    label = { Text("Partner Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.togglePartnerMode(!state.partner.enabled, partnerName) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.partner.enabled) c.warning else c.accent,
+                            contentColor = c.accentFg,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (state.partner.enabled) "Disable Co-Location Mode" else "Enable Partner Co-Location →", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        }
+
+        // E2EE Online Friend Pairing (AES-GCM-256 over ntfy.sh)
+        Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("E2EE LIVE FRIEND SYNC (WEB & ANDROID COMPATIBLE)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                OutlinedButton(
+                    onClick = {
+                        val link = GoogleCloudSyncClient.encodeFriendInvite(
+                            name = state.athlete.name,
+                            pairSecret = state.partnerSync.myInviteSecret,
+                            email = state.cloudSync.email,
+                        )
+                        sharePlainText(context, "Train together on Weights", link)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Share My Invite Link", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = invitePaste,
+                        onValueChange = { invitePaste = it },
+                        placeholder = { Text("Paste friend's #fr=... invite link") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = {
+                            viewModel.addFriendFromInviteString(invitePaste)
+                            invitePaste = ""
+                        },
+                    ) { Text("Pair") }
+                }
+
+                HorizontalDivider(color = c.border)
+                Text("OR PAIR DETERMINISTICALLY BY EMAIL", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                OutlinedTextField(value = myEmail, onValueChange = { myEmail = it }, label = { Text("Your Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = friendName, onValueChange = { friendName = it }, label = { Text("Friend Name") }, singleLine = true, modifier = Modifier.weight(0.9f))
+                    OutlinedTextField(value = friendEmail, onValueChange = { friendEmail = it }, label = { Text("Friend Email") }, singleLine = true, modifier = Modifier.weight(1.1f))
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.addFriendByEmail(myEmail, friendName, friendEmail)
+                        friendName = ""
+                        friendEmail = ""
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Pair by Email") }
+
+                state.friends.forEach { fr ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface2)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("👥 ${fr.name}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+                            if (fr.email.isNotBlank()) Text(fr.email, fontSize = 11.sp, color = c.textSecondary)
+                        }
+                        Row {
+                            TextButton(onClick = { viewModel.togglePartnerMode(true, fr.name) }) {
+                                Text("Train →", color = c.accent, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = { viewModel.removeFriend(fr.pairSecret) }) {
+                                Text("×", color = c.danger)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

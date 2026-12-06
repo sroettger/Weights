@@ -1,0 +1,421 @@
+package com.tsuro.weights.domain
+
+import com.tsuro.weights.model.AthleteProfile
+import com.tsuro.weights.model.FingerTrainingState
+import com.tsuro.weights.model.HangboardLog
+import com.tsuro.weights.model.WeightsState
+import com.tsuro.weights.model.WorkoutHighlight
+import com.tsuro.weights.model.WorkoutHistoryEntry
+import java.util.Calendar
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.round
+import kotlin.math.roundToInt
+
+data class HangboardProtocolSpec(
+    val id: String,
+    val shortLabel: String,
+    val name: String,
+    val badge: String,
+    val summary: String,
+    val scienceNote: String,
+    val isMax: Boolean,
+    val estMin: Double,
+)
+
+data class CollagenStatus(
+    val ready: Boolean,
+    val hoursSince: Double?,
+    val hoursRemaining: Double,
+    val doneToday: Boolean,
+)
+
+data class FingerRecommendation(
+    val protocolId: String,
+    val reason: String,
+    val collagen: CollagenStatus,
+    val isDeload: Boolean,
+)
+
+data class HangboardInterval(
+    val index: Int,
+    val kind: String, // "warmup" | "work" | "test"
+    val blockLabel: String,
+    val gripLabel: String,
+    val edgeMm: Int,
+    val hand: String, // "both" | "left" | "right"
+    val hangSec: Int,
+    val restSec: Int,
+    val targetKg: Double,
+    val minKg: Double,
+    val maxKg: Double,
+    val uncappedTop: Boolean = false,
+    val cue: String,
+    val done: Boolean = false,
+    val peakKg: Double? = null,
+    val meanKg: Double? = null,
+)
+
+object HangboardEngine {
+    val PROTOCOLS: Map<String, HangboardProtocolSpec> = linkedMapOf(
+        "submax_daily" to HangboardProtocolSpec(
+            id = "submax_daily",
+            shortLabel = "Tendon 5.5m",
+            name = "Morning Tendon Submax (45%)",
+            badge = "Zero warm-up · Daily / 3–5× wk",
+            summary = "Feet on floor · 6×10s Half-Crimp + 5×10s 3-Finger Drag on BM2000 20mm @ 40–45% MVC",
+            scienceNote = "Stimulates epitenon collagen synthesis (Baar 2017; Gilmore et al. 2024) with zero CNS or evening climbing fatigue.",
+            isMax = false,
+            estMin = 5.5,
+        ),
+        "max_1arm" to HangboardProtocolSpec(
+            id = "max_1arm",
+            shortLabel = "Max 1-Arm 5.5m",
+            name = "1-Arm Recruitment Pulls (88%)",
+            badge = "1× / wk · L/R balance",
+            summary = "Feet on floor · 2 ramp pairs + 3×5s Left / Right on BM2000 20mm outer edge @ 88% MVC",
+            scienceNote = "Alternating L/R 5s pulls give each forearm 75s+ PCr recovery in 5.5m with zero weight belt.",
+            isMax = true,
+            estMin = 5.5,
+        ),
+        "max_2hand" to HangboardProtocolSpec(
+            id = "max_2hand",
+            shortLabel = "Max 2-Hand 6m",
+            name = "2-Hand Express Max Hangs (88%)",
+            badge = "1× / wk · High strain",
+            summary = "3 quick ramp pulls + 3×7s on BM2000 14mm / 20mm edge @ 88% 2-hand MVC (90s rest)",
+            scienceNote = "Hits ≥85% MVC strain threshold for tendon Young's modulus stiffness & motor-unit recruitment.",
+            isMax = true,
+            estMin = 6.0,
+        ),
+        "peak_test" to HangboardProtocolSpec(
+            id = "peak_test",
+            shortLabel = "Peak Test 2.5m",
+            name = "5s Peak Force Calibration",
+            badge = "Benchmark · Auto-sets % targets",
+            summary = "2 warm-up pulls + 5s Max 2-Hand, 5s Max Left & 5s Max Right on BM2000 20mm Half-Crimp",
+            scienceNote = "Locks in exact 2-hand and unilateral L/R 20mm MVC so 45% Tendon and 88% Max targets match your real strength.",
+            isMax = true,
+            estMin = 2.5,
+        ),
+    )
+
+    private fun roundHalf(v: Double): Double = round(v * 2.0) / 2.0
+
+    fun normalizeFingerTraining(ft: FingerTrainingState, bodyweightKg: Double = 70.0): FingerTrainingState {
+        val bw = bodyweightKg.coerceIn(40.0, 150.0)
+        return ft.copy(
+            mvc2Hand20mmKg = roundHalf(ft.mvc2Hand20mmKg.takeIf { it > 10.0 } ?: (bw * 1.12)).coerceIn(20.0, 220.0),
+            mvcLeft20mmKg = roundHalf(ft.mvcLeft20mmKg.takeIf { it > 5.0 } ?: (bw * 0.58)).coerceIn(10.0, 130.0),
+            mvcRight20mmKg = roundHalf(ft.mvcRight20mmKg.takeIf { it > 5.0 } ?: (bw * 0.58)).coerceIn(10.0, 130.0),
+            targetOffsetKg = roundHalf(ft.targetOffsetKg).coerceIn(-25.0, 25.0),
+        )
+    }
+
+    fun getCollagenWindowStatus(athlete: AthleteProfile, nowMs: Long = System.currentTimeMillis()): CollagenStatus {
+        val ft = normalizeFingerTraining(athlete.fingerTraining, athlete.bodyweightKg)
+        val lastFingerOnly = max(ft.lastSubmaxAt ?: 0L, ft.lastMaxAt ?: 0L)
+        val lastAny = max(lastFingerOnly, athlete.recentClimbingAt ?: 0L)
+        if (lastAny <= 0L || nowMs < lastAny) {
+            return CollagenStatus(ready = true, hoursSince = null, hoursRemaining = 0.0, doneToday = false)
+        }
+        val hoursSince = (nowMs - lastAny) / 3_600_000.0
+        val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val calLast = Calendar.getInstance().apply { timeInMillis = lastFingerOnly }
+        val doneToday = lastFingerOnly > 0L &&
+            calNow.get(Calendar.YEAR) == calLast.get(Calendar.YEAR) &&
+            calNow.get(Calendar.DAY_OF_YEAR) == calLast.get(Calendar.DAY_OF_YEAR)
+        val rem = max(0.0, 6.0 - hoursSince)
+        return CollagenStatus(
+            ready = hoursSince >= 6.0,
+            hoursSince = round(hoursSince * 10.0) / 10.0,
+            hoursRemaining = ceil(rem * 10.0) / 10.0,
+            doneToday = doneToday,
+        )
+    }
+
+    fun recommendFingerProtocol(athlete: AthleteProfile, nowMs: Long = System.currentTimeMillis()): FingerRecommendation {
+        val ft = normalizeFingerTraining(athlete.fingerTraining, athlete.bodyweightKg)
+        val meso = ScienceEngine.getMesocyclePhase(athlete)
+        val fingerPain = athlete.jointFlags["fingers"]?.let { nowMs - it < 48 * 3_600_000L } == true
+        val climbed18h = athlete.recentClimbingAt?.let { nowMs in it..(it + 18 * 3_600_000L) } == true
+        val daysSinceMax = ft.lastMaxAt?.let { (nowMs - it) / 86_400_000.0 } ?: 99.0
+        val collagen = getCollagenWindowStatus(athlete, nowMs)
+
+        if (ft.preferredProtocol != "auto" && PROTOCOLS.containsKey(ft.preferredProtocol)) {
+            return FingerRecommendation(ft.preferredProtocol, "Pinned protocol preference", collagen, meso.deload)
+        }
+        if (fingerPain) {
+            return FingerRecommendation("submax_daily", "Finger protection active · gentle 40–45% collagen pulse", collagen, meso.deload)
+        }
+        if (meso.deload) {
+            return FingerRecommendation("submax_daily", "${meso.name} deload · submax tendon nourishment only", collagen, true)
+        }
+        if (!climbed18h && daysSinceMax >= 5.5) {
+            val maxId = if (ft.lastMaxVariant == "max_2hand") "max_2hand" else "max_1arm"
+            val reason = if (ft.lastMaxAt == null) {
+                "1×/wk neural peak slot open · Max Recruitment"
+            } else {
+                "${daysSinceMax.toInt()}d since last Max pull · 1×/wk peak stimulus ready"
+            }
+            return FingerRecommendation(maxId, reason, collagen, false)
+        }
+        return FingerRecommendation(
+            protocolId = "submax_daily",
+            reason = if (climbed18h) "Bouldered <18h ago · 5.5m submax tendon pulse" else "5.5m zero-fatigue morning tendon pulse (≥6h before gym)",
+            collagen = collagen,
+            isDeload = false,
+        )
+    }
+
+    fun buildHangboardPlan(
+        athlete: AthleteProfile,
+        requestedProtocolId: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<HangboardProtocolSpec, List<HangboardInterval>> {
+        val ft = normalizeFingerTraining(athlete.fingerTraining, athlete.bodyweightKg)
+        val rec = recommendFingerProtocol(athlete, nowMs)
+        val pid = requestedProtocolId?.takeIf { PROTOCOLS.containsKey(it) } ?: rec.protocolId
+        val proto = PROTOCOLS.getValue(pid)
+        val meso = ScienceEngine.getMesocyclePhase(athlete)
+        val offset = ft.targetOffsetKg
+        val list = mutableListOf<HangboardInterval>()
+
+        fun addStep(
+            kind: String,
+            blockLabel: String,
+            gripLabel: String,
+            edgeMm: Int,
+            hand: String,
+            hangSec: Int,
+            restSec: Int,
+            rawTargetKg: Double,
+            bandHalfKg: Double? = null,
+            uncappedTop: Boolean = false,
+            cue: String,
+        ) {
+            val tKg = max(6.0, roundHalf(rawTargetKg + offset))
+            val half = bandHalfKg ?: max(2.5, roundHalf(tKg * 0.08))
+            list += HangboardInterval(
+                index = list.size,
+                kind = kind,
+                blockLabel = blockLabel,
+                gripLabel = gripLabel,
+                edgeMm = edgeMm,
+                hand = hand,
+                hangSec = hangSec,
+                restSec = restSec,
+                targetKg = tKg,
+                minKg = max(4.0, roundHalf(tKg - half)),
+                maxKg = if (uncappedTop) 999.0 else roundHalf(tKg + half),
+                uncappedTop = uncappedTop,
+                cue = cue,
+            )
+        }
+
+        when (pid) {
+            "submax_daily" -> {
+                val mvc2 = ft.mvc2Hand20mmKg
+                for (r in 1..6) {
+                    addStep(
+                        kind = "work",
+                        blockLabel = "Half-Crimp $r/6",
+                        gripLabel = "BM2000 Lower Outer 20mm · 4-Finger Half-Crimp",
+                        edgeMm = 20,
+                        hand = "both",
+                        hangSec = 10,
+                        restSec = if (r == 6) 25 else 20,
+                        rawTargetKg = mvc2 * 0.45,
+                        bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
+                        cue = "Feet stay on floor · smooth 45% forearm tension (no pump!)",
+                    )
+                }
+                for (r in 1..5) {
+                    addStep(
+                        kind = "work",
+                        blockLabel = "3-Finger Drag $r/5",
+                        gripLabel = "BM2000 Lower Outer 20mm · Open 3-Finger Drag",
+                        edgeMm = 20,
+                        hand = "both",
+                        hangSec = 10,
+                        restSec = if (r == 5) 0 else 20,
+                        rawTargetKg = mvc2 * 0.40,
+                        bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
+                        cue = "Feet on floor · straight PIP joints, relax pinky & shoulders",
+                    )
+                }
+            }
+            "max_1arm" -> {
+                val workMult = if (meso.deload) 0.78 else 0.88
+                val pairs = if (meso.deload) 2 else 3
+                listOf(0.55, 0.75).forEachIndexed { idx, mult ->
+                    for (hand in listOf("left", "right")) {
+                        val mvc = if (hand == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
+                        addStep(
+                            kind = "warmup",
+                            blockLabel = "Warm-up ${idx + 1}/2 (${if (hand == "left") "L" else "R"})",
+                            gripLabel = "BM2000 20mm Outer · ${hand.replaceFirstChar { it.uppercase() }} Half-Crimp",
+                            edgeMm = 20,
+                            hand = hand,
+                            hangSec = 5,
+                            restSec = if (hand == "left") 15 else if (idx == 0) 25 else 35,
+                            rawTargetKg = mvc * mult,
+                            bandHalfKg = 3.0,
+                            cue = "Feet planted · ramp tension smoothly over 1.5s, engage scapula",
+                        )
+                    }
+                }
+                for (p in 1..pairs) {
+                    for (hand in listOf("left", "right")) {
+                        val mvc = if (hand == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
+                        val last = p == pairs && hand == "right"
+                        addStep(
+                            kind = "work",
+                            blockLabel = "Set $p/$pairs · ${hand.replaceFirstChar { it.uppercase() }}",
+                            gripLabel = "BM2000 20mm Outer · ${hand.replaceFirstChar { it.uppercase() }} Half-Crimp",
+                            edgeMm = 20,
+                            hand = hand,
+                            hangSec = 5,
+                            restSec = if (last) 0 else if (hand == "left") 30 else 40,
+                            rawTargetKg = mvc * workMult,
+                            bandHalfKg = 2.5,
+                            cue = "Feet on floor · 1s ramp into crisp 5s high-recruitment pull (90° PIP)",
+                        )
+                    }
+                }
+            }
+            "max_2hand" -> {
+                val mvc2 = ft.mvc2Hand20mmKg
+                val workTarget = mvc2 * (if (meso.deload) 0.78 else 0.88)
+                val edge = if (workTarget >= athlete.bodyweightKg * 0.96) 14 else 20
+                addStep("warmup", "Warm-up 1/3", "BM2000 35mm Jug/Edge", 35, "both", 10, 30, mvc2 * 0.50, 3.5, false, "Easy scapular engagement & blood flow")
+                addStep("warmup", "Warm-up 2/3", "BM2000 20mm Edge", 20, "both", 7, 45, mvc2 * 0.70, 3.0, false, "Half-crimp position check")
+                addStep("warmup", "Warm-up 3/3", "BM2000 ${edge}mm Edge", edge, "both", 5, 60, workTarget * 0.90, 2.5, false, "Neural primer pull")
+                val sets = if (meso.deload) 2 else 3
+                for (s in 1..sets) {
+                    addStep(
+                        kind = "work",
+                        blockLabel = "Max Hang $s/$sets",
+                        gripLabel = "BM2000 ${edge}mm · 2-Hand Half-Crimp",
+                        edgeMm = edge,
+                        hand = "both",
+                        hangSec = 7,
+                        restSec = if (s == sets) 0 else 90,
+                        rawTargetKg = workTarget,
+                        bandHalfKg = 2.5,
+                        cue = "Strict 90° PIP half-crimp · active shoulders down",
+                    )
+                }
+            }
+            else -> {
+                val bw = athlete.bodyweightKg
+                addStep("warmup", "Warm-up 1/2", "BM2000 20mm · 2-Hand", 20, "both", 7, 30, bw * 0.55, 4.0, false, "Smooth 55% BW warm-up pull")
+                addStep("warmup", "Warm-up 2/2", "BM2000 20mm · 2-Hand", 20, "both", 5, 45, bw * 0.78, 4.0, false, "Crisp 78% BW recruitment primer")
+                addStep("test", "Peak Test · 2-Hand", "BM2000 20mm · Max 2-Hand Pull", 20, "both", 5, 60, ft.mvc2Hand20mmKg, 4.0, true, "Ramp smoothly over 1s and pull MAX for 5s")
+                addStep("test", "Peak Test · Left", "BM2000 20mm · Max Left Hand", 20, "left", 5, 45, ft.mvcLeft20mmKg, 3.0, true, "Feet on floor · smooth max 5s Left pull")
+                addStep("test", "Peak Test · Right", "BM2000 20mm · Max Right Hand", 20, "right", 5, 0, ft.mvcRight20mmKg, 3.0, true, "Feet on floor · smooth max 5s Right pull")
+            }
+        }
+        return proto to list
+    }
+
+    fun finalizeHangboardWorkout(
+        state: WeightsState,
+        protocolId: String,
+        completedSteps: List<HangboardInterval>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WeightsState {
+        val done = completedSteps.filter { it.done }
+        if (done.isEmpty()) return state
+        val proto = PROTOCOLS[protocolId] ?: PROTOCOLS.getValue("submax_daily")
+        var ft = normalizeFingerTraining(state.athlete.fingerTraining, state.athlete.bodyweightKg)
+        val meso = ScienceEngine.getMesocyclePhase(state.athlete)
+
+        var steppedUp = false
+        val workDone = done.filter { it.kind == "work" || it.kind == "test" }
+
+        if (protocolId == "peak_test") {
+            done.firstOrNull { it.kind == "test" && it.hand == "both" }?.peakKg?.takeIf { it > 15.0 }?.let {
+                ft = ft.copy(mvc2Hand20mmKg = roundHalf(it), calibrated2Hand = true)
+            }
+            val lPeak = done.firstOrNull { it.kind == "test" && it.hand == "left" }?.peakKg
+            val rPeak = done.firstOrNull { it.kind == "test" && it.hand == "right" }?.peakKg
+            if (lPeak != null && lPeak > 8.0) ft = ft.copy(mvcLeft20mmKg = roundHalf(lPeak), calibrated1Arm = true)
+            if (rPeak != null && rPeak > 8.0) ft = ft.copy(mvcRight20mmKg = roundHalf(rPeak), calibrated1Arm = true)
+        } else if (protocolId == "max_1arm" && !meso.deload) {
+            val hitZone = workDone.isNotEmpty() && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
+            val nextStreak = if (hitZone) ft.streak1Arm + 1 else ft.streak1Arm
+            if (nextStreak >= 3) {
+                val diff = abs(ft.mvcLeft20mmKg - ft.mvcRight20mmKg)
+                val lGain = if (diff >= 4.0 && ft.mvcLeft20mmKg > ft.mvcRight20mmKg) 0.5 else 1.5
+                val rGain = if (diff >= 4.0 && ft.mvcRight20mmKg > ft.mvcLeft20mmKg) 0.5 else 1.5
+                ft = ft.copy(
+                    mvcLeft20mmKg = roundHalf(ft.mvcLeft20mmKg + lGain),
+                    mvcRight20mmKg = roundHalf(ft.mvcRight20mmKg + rGain),
+                    streak1Arm = 0,
+                )
+                steppedUp = true
+            } else {
+                ft = ft.copy(streak1Arm = nextStreak)
+            }
+            ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_2hand")
+        } else if (protocolId == "max_2hand" && !meso.deload) {
+            val hitZone = workDone.isNotEmpty() && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
+            val nextStreak = if (hitZone) ft.streak2Hand + 1 else ft.streak2Hand
+            if (nextStreak >= 3) {
+                ft = ft.copy(mvc2Hand20mmKg = roundHalf(ft.mvc2Hand20mmKg + 2.5), streak2Hand = 0)
+                steppedUp = true
+            } else {
+                ft = ft.copy(streak2Hand = nextStreak)
+            }
+            ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_1arm")
+        } else {
+            ft = ft.copy(lastSubmaxAt = nowMs)
+        }
+
+        val log = HangboardLog(
+            id = "hb_${nowMs}_${UUID.randomUUID().toString().take(5)}",
+            date = nowMs,
+            protocolId = protocolId,
+            protocolName = proto.name,
+            completedIntervals = done.size,
+            peak2HandKg = done.filter { it.hand == "both" }.mapNotNull { it.peakKg }.maxOrNull(),
+            peakLeftKg = done.filter { it.hand == "left" }.mapNotNull { it.peakKg }.maxOrNull(),
+            peakRightKg = done.filter { it.hand == "right" }.mapNotNull { it.peakKg }.maxOrNull(),
+            meanWorkKg = workDone.mapNotNull { it.meanKg ?: it.targetKg }.takeIf { it.isNotEmpty() }?.average(),
+            steppedUp = steppedUp,
+        )
+
+        ft = ft.copy(
+            totalSessions = ft.totalSessions + 1,
+            recentLogs = (listOf(log) + ft.recentLogs).take(20),
+        )
+
+        val histEntry = WorkoutHistoryEntry(
+            id = log.id,
+            startedAt = nowMs - (proto.estMin * 60_000).toLong(),
+            date = nowMs,
+            isFingerSession = true,
+            splitName = "🧗 ${proto.shortLabel} · Beastmaker 2000",
+            mesoWeek = state.athlete.mesocycle.week,
+            mesoName = meso.name,
+            durationMin = proto.estMin.roundToInt().coerceAtLeast(3),
+            totalSets = workDone.size,
+            highlights = listOf(
+                WorkoutHighlight(
+                    name = proto.name,
+                    summary = "${workDone.size} pulls · 2H MVC ${ScienceEngine.formatKgNumber(ft.mvc2Hand20mmKg)} kg",
+                    e1rmGain = if (steppedUp) 1.5 else 0.0,
+                ),
+            ),
+        )
+
+        return state.copy(
+            athlete = state.athlete.copy(fingerTraining = ft),
+            history = (listOf(histEntry) + state.history).take(80),
+            updatedAt = nowMs,
+        )
+    }
+}
