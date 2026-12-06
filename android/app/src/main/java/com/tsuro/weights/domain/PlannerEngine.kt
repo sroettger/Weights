@@ -516,8 +516,7 @@ object PlannerEngine {
                 )
             } else {
                 val myMachine = FloorCatalog.getMachineById(step.stationId)
-                val easyToShare = myMachine != null && myMachine.loadType != "plate_per_side"
-                if (easyToShare && myMachine != null) {
+                if (myMachine != null && myMachine.loadType != "plate_per_side") {
                     val pKg = ScienceEngine.snapMachineLoadKg(myMachine, myMachine.baselineWorkKg * 0.78)
                     step.copy(
                         partner = PartnerStepInfo(

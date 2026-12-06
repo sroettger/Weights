@@ -3,7 +3,7 @@
 Built and signed automatically via **`sroettger/android-publisher`**.
 
 - **Package Name:** `com.tsuro.weights`
-- **SDK Targets:** `minSdk = 24`, `targetSdk = 36`, `compileSdk = 36`
+- **SDK Targets:** `minSdk = 26`, `targetSdk = 36`, `compileSdk = 36` (Android Health Connect `1.1.0`)
 - **Store Graphics in This Folder:**
   - App Icon (`512 × 512` PNG): `play-store/icon-512.png`
   - Feature Graphic (`1024 × 500` 24-bit PNG): `play-store/feature-graphic-1024x500.png`

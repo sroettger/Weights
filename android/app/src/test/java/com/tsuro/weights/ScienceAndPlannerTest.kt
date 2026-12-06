@@ -1,13 +1,19 @@
 package com.tsuro.weights
 
+import androidx.health.connect.client.records.ExerciseSessionRecord
 import com.tsuro.weights.data.GoogleCloudSyncClient
+import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.domain.FloorCatalog
 import com.tsuro.weights.domain.HangboardEngine
 import com.tsuro.weights.domain.PlannerEngine
 import com.tsuro.weights.domain.ScienceEngine
 import com.tsuro.weights.hardware.BleHeartRateManager
+import com.tsuro.weights.hardware.CalibrationRow
+import com.tsuro.weights.hardware.MotherboardBleManager
 import com.tsuro.weights.model.AthleteProfile
 import com.tsuro.weights.model.CloudPayload
+import com.tsuro.weights.model.FingerTrainingState
+import com.tsuro.weights.model.HangboardLog
 import com.tsuro.weights.model.LiftRecord
 import com.tsuro.weights.model.MesocycleState
 import com.tsuro.weights.model.WeightsState
@@ -66,12 +72,10 @@ class ScienceAndPlannerTest {
         val session = PlannerEngine.createDynamicSession(initial, requestedSplitId = "upper_push_pull", nowMs = 1_700_000_000_000L)
         assertTrue(session.steps.size >= 5)
 
-        // Advance to first lift step
         val firstLiftIndex = session.steps.indexOfFirst { it.type == "lift" }
         assertTrue(firstLiftIndex >= 0)
         var active = session.copy(currentStepIndex = firstLiftIndex, phase = "active", startedAt = 1_700_000_000_000L)
 
-        // Complete all warmup and working sets above repMax to trigger intra-session nudge & cross-session step_up
         val liftStep = active.steps[firstLiftIndex]
         val machineId = liftStep.stationId
         repeat(liftStep.sets.size) {
@@ -94,11 +98,30 @@ class ScienceAndPlannerTest {
     }
 
     @Test
-    fun hangboardProtocolsAndBleHrParserWorkAccurately() {
-        val athlete = AthleteProfile(bodyweightKg = 70.0, climberMode = true)
-        val (proto, plan) = HangboardEngine.buildHangboardPlan(athlete, "submax_daily")
-        assertEquals("submax_daily", proto.id)
-        assertEquals(11, plan.size) // 6 half-crimp + 5 3-finger drag
+    fun hangboardProtocolsAlternationAndBleHrParserWorkAccurately() {
+        val athlete = AthleteProfile(
+            bodyweightKg = 70.0,
+            climberMode = true,
+            fingerTraining = FingerTrainingState(targetOffsetKg = 2.0),
+        )
+        val (proto, plan) = HangboardEngine.buildHangboardPlan(athlete, "max_1arm")
+        assertEquals("max_1arm", proto.id)
+        val donePlan = plan.map { it.copy(done = true, peakKg = it.targetKg, meanKg = it.targetKg) }
+        val afterMax1 = HangboardEngine.finalizeHangboardWorkout(
+            state = WeightsState(athlete = athlete),
+            protocolId = "max_1arm",
+            completedSteps = donePlan,
+            nowMs = 1_700_000_000_000L,
+        )
+        assertEquals(0.0, afterMax1.athlete.fingerTraining.targetOffsetKg, 0.01)
+        assertEquals("max_1arm", afterMax1.athlete.fingerTraining.lastMaxVariant)
+
+        // 7 days later, recommended max protocol should alternate to max_2hand
+        val nextRec = HangboardEngine.recommendFingerProtocol(
+            athlete = afterMax1.athlete,
+            nowMs = 1_700_000_000_000L + 7 * 86_400_000L,
+        )
+        assertEquals("max_2hand", nextRec.protocolId)
 
         // Parse 8-bit BLE HR packet with 1 RR interval (flags = 0x16 -> 8-bit BPM, contact detected, RR present)
         val packet = byteArrayOf(0x16, 134.toByte(), 0x00, 0x04) // RR = 1024/1024s = 1000ms
@@ -111,21 +134,67 @@ class ScienceAndPlannerTest {
     }
 
     @Test
-    fun cloudMergeUnionsHistoryAndSelectsFreshestLifts() {
+    fun motherboardFactoryPiecewiseCalibrationAndHexStreamMatchGriptoniteSpec() {
+        val cal0 = MotherboardBleManager.parseCalibrationLine("0,0,0,500")
+        val cal1 = MotherboardBleManager.parseCalibrationLine("0,1,20,40500")
+        assertNotNull(cal0)
+        assertNotNull(cal1)
+        assertEquals(0, cal0!!.first)
+
+        // Custom factory calibration: 2000 ADC counts per kg above 500 zero offset
+        val customCal: List<List<CalibrationRow>> = listOf(
+            listOf(CalibrationRow(0.0, 0.0, 500.0), CalibrationRow(1.0, 50.0, 100_500.0)),
+            listOf(CalibrationRow(0.0, 0.0, 0.0), CalibrationRow(1.0, 50.0, 100_000.0)),
+            listOf(CalibrationRow(0.0, 0.0, 0.0), CalibrationRow(1.0, 50.0, 100_000.0)),
+        )
+
+        fun encode24Le(v: Int): String {
+            val u = v and 0xFFFFFF
+            return "%02x%02x%02x".format(u and 0xFF, (u shr 8) and 0xFF, (u shr 16) and 0xFF)
+        }
+
+        // Left = +40,500 ADC -> 20.0 kg; Center = 0; Right = -30,000 ADC -> inverted to +15.0 kg -> total = 35.0 kg
+        val hex = "0100" + "6400" + encode24Le(40_500) + encode24Le(0) + encode24Le(-30_000) + "000000"
+        assertEquals(32, hex.length)
+
+        val frame = MotherboardBleManager.parseHexPacket(hex, customCal, DoubleArray(3))
+        assertNotNull(frame)
+        assertEquals(20.0, frame!!.leftKg, 0.1)
+        assertEquals(15.0, frame.rightKg, 0.1)
+        assertEquals(35.0, frame.totalKg, 0.1)
+        assertEquals(57, frame.leftPct)
+    }
+
+    @Test
+    fun cloudMergePreservesFingerTrainingAndPartnerCryptoMatchesWeb() {
         val local = WeightsState(
             updatedAt = 1000L,
             athlete = AthleteProfile(
                 onboarded = true,
                 mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+                fingerTraining = FingerTrainingState(
+                    calibrated1Arm = true,
+                    mvcLeft20mmKg = 46.5,
+                    mvcRight20mmKg = 47.0,
+                    lastSubmaxAt = 1800L,
+                    recentLogs = listOf(HangboardLog(id = "hb_loc", date = 1800L, protocolId = "submax_daily")),
+                ),
                 lifts = mapOf("m_lat_pull" to LiftRecord(e1rm = 52.0, lastWorkingKg = 38.3, lastAt = 1000L)),
             ),
             history = listOf(WorkoutHistoryEntry(id = "h_local", date = 1000L, splitName = "Upper")),
         )
         val cloud = CloudPayload(
-            updatedAt = 2000L,
+            updatedAt = 2500L, // Cloud touched later, but uncalibrated fingerTraining
             athlete = AthleteProfile(
                 onboarded = true,
                 mesocycle = MesocycleState(week = 2, sessionInWeek = 2, totalCompleted = 5),
+                fingerTraining = FingerTrainingState(
+                    calibrated1Arm = false,
+                    mvcLeft20mmKg = 40.5,
+                    mvcRight20mmKg = 40.5,
+                    lastSubmaxAt = 900L,
+                    recentLogs = listOf(HangboardLog(id = "hb_cld", date = 900L, protocolId = "submax_daily")),
+                ),
                 lifts = mapOf("m_lat_pull" to LiftRecord(e1rm = 55.0, lastWorkingKg = 40.6, lastAt = 2000L)),
             ),
             history = listOf(WorkoutHistoryEntry(id = "h_cloud", date = 2000L, splitName = "Lower")),
@@ -135,6 +204,47 @@ class ScienceAndPlannerTest {
         assertEquals(2, merged.history.size)
         assertEquals(5, merged.athlete.mesocycle.totalCompleted)
         assertEquals(40.6, merged.athlete.lifts["m_lat_pull"]!!.lastWorkingKg, 0.01)
+
+        // Finger calibration & logs from local device must survive even though cloud.updatedAt was newer
+        assertTrue(merged.athlete.fingerTraining.calibrated1Arm)
+        assertEquals(46.5, merged.athlete.fingerTraining.mvcLeft20mmKg, 0.01)
+        assertEquals(2, merged.athlete.fingerTraining.recentLogs.size)
+
+        // Partner topic & AES-GCM envelope round-trip
+        val topic = GoogleCloudSyncClient.deriveGroupTopicId("SECRET123456")
+        assertTrue(topic.startsWith("wgt28_ch_") && topic.length == 31)
+        assertEquals("alice@gmail.com", GoogleCloudSyncClient.normalizeFriendEmail(" Alice@GoogleMail.com "))
+        val enc = GoogleCloudSyncClient.encryptPartnerPayload("SECRET123456", """{"split":"Upper","step":2}""")
+        val dec = GoogleCloudSyncClient.decryptPartnerPayload("SECRET123456", enc)
+        assertEquals("""{"split":"Upper","step":2}""", dec)
+
+        val inviteUrl = GoogleCloudSyncClient.encodeFriendInvite("Stephen", "SECRET123456", "s@example.com")
+        val decodedFriend = GoogleCloudSyncClient.decodeFriendInvite(inviteUrl)
+        assertNotNull(decodedFriend)
+        assertEquals("Stephen", decodedFriend!!.name)
+        assertEquals("SECRET123456", decodedFriend.pairSecret)
+    }
+
+    @Test
+    fun healthConnectHelpersClassifyClimbingAndWorkoutTypesAccurately() {
+        assertTrue(HealthConnectManager.isClimbingWorkout(ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING, null))
+        assertTrue(HealthConnectManager.isClimbingWorkout(ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT, "Evening Bouldering"))
+        assertFalse(HealthConnectManager.isClimbingWorkout(ExerciseSessionRecord.EXERCISE_TYPE_RUNNING, "Morning 5k"))
+
+        val fingerEntry = WorkoutHistoryEntry(id = "hb_1", isFingerSession = true, splitName = "🧗 Tendon 5.5m")
+        assertEquals(
+            ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+            HealthConnectManager.mapWeightsWorkoutToExerciseType(fingerEntry),
+        )
+        val vo2Entry = WorkoutHistoryEntry(id = "c_1", splitName = "Force Compounds & VO₂max")
+        assertEquals(
+            ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING,
+            HealthConnectManager.mapWeightsWorkoutToExerciseType(vo2Entry),
+        )
+
+        val (med, sd) = HealthConnectManager.computeMedianAndSd(listOf(50.0, 54.0, 58.0, 62.0))
+        assertEquals(56.0, med!!, 0.1)
+        assertTrue(sd != null && sd > 4.5)
     }
 
     @Test
@@ -145,7 +255,5 @@ class ScienceAndPlannerTest {
         assertNotNull(t1)
         assertEquals(t1, t2)
         assertEquals(t2, t3)
-        assertFalse(GoogleCloudSyncClient.isPureHealthScope("openid https://www.googleapis.com/auth/drive.appdata"))
-        assertTrue(GoogleCloudSyncClient.isPureHealthScope("https://www.googleapis.com/auth/googlehealth.sleep.readonly"))
     }
 }

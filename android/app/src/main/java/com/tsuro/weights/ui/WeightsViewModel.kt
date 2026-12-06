@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tsuro.weights.data.GoogleCloudSyncClient
+import com.tsuro.weights.data.HealthConnectManager
+import com.tsuro.weights.data.HealthConnectUiState
+import com.tsuro.weights.data.LivePartnerSnapshot
 import com.tsuro.weights.data.WeightsRepository
 import com.tsuro.weights.domain.FloorCatalog
 import com.tsuro.weights.domain.FormCoachEngine
@@ -38,6 +41,7 @@ import kotlin.math.roundToInt
 
 class WeightsViewModel(application: Application) : AndroidViewModel(application) {
     val repository = WeightsRepository(application.applicationContext)
+    val healthConnect = HealthConnectManager(application.applicationContext)
     val bleHr = BleHeartRateManager(application.applicationContext)
     val motherboardBle = MotherboardBleManager(application.applicationContext)
     val soundAndHaptics = SoundAndHaptics(application.applicationContext)
@@ -69,6 +73,12 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private val _timerRemainingSec = MutableStateFlow(0)
     val timerRemainingSec: StateFlow<Int> = _timerRemainingSec.asStateFlow()
 
+    private val _healthConnectUi = MutableStateFlow(HealthConnectUiState())
+    val healthConnectUi: StateFlow<HealthConnectUiState> = _healthConnectUi.asStateFlow()
+
+    private val _partnerLiveSnapshots = MutableStateFlow<List<LivePartnerSnapshot>>(emptyList())
+    val partnerLiveSnapshots: StateFlow<List<LivePartnerSnapshot>> = _partnerLiveSnapshots.asStateFlow()
+
     val liveHr: StateFlow<LiveHrSnapshot> = bleHr.live
     val motherboard: StateFlow<MotherboardSnapshot> = motherboardBle.live
 
@@ -86,6 +96,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             _state.value = initial
             _loaded.value = true
             refreshTimerDisplay()
+            refreshHealthConnectState(autoSyncIfStale = true)
+            if (initial.friends.isNotEmpty()) {
+                refreshPartnerSnapshots()
+            }
             // Auto-pull cloud backup on boot if signed in
             if (!initial.cloudSync.auth?.accessToken.isNullOrBlank()) {
                 syncCloudNow(silent = true)
@@ -129,6 +143,11 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         if (stepIndex != null) _inspectedStepIndex.value = stepIndex
         _inspectedTab.value = initialTab
         _activeModal.value = name
+        if (name == "wearable") {
+            refreshHealthConnectState(autoSyncIfStale = false)
+        } else if (name == "partner") {
+            refreshPartnerSnapshots()
+        }
     }
 
     fun closeModal() {
@@ -150,6 +169,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         isAppForegrounded = true
         soundAndHaptics.cancelRestNotification()
         refreshTimerDisplay()
+        if (_loaded.value) {
+            refreshHealthConnectState(autoSyncIfStale = true)
+        }
     }
 
     fun onAppBackgrounded() {
@@ -562,16 +584,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveAndFinishWorkout() {
         val cur = _state.value
+        val recordedBpms = cur.activeSession?.bpmSamples.orEmpty()
         val finalized = PlannerEngine.finalizeSessionToPlan(cur)
         commit(finalized)
         showToast("Workout saved · next session ready!")
 
-        // Auto-write workout to Google Health if connected
-        val healthToken = finalized.wearable.googleHealthAuth?.accessToken
+        // Auto-write workout, HR curve & active kcal to Android Health Connect if enabled
         val latestEntry = finalized.history.firstOrNull()
-        if (!healthToken.isNullOrBlank() && finalized.wearable.googleHealthAutoWrite && latestEntry != null) {
+        if (finalized.wearable.googleHealthAutoWrite && latestEntry != null) {
             viewModelScope.launch {
-                repository.cloudClient.pushWorkoutToGoogleHealth(healthToken, latestEntry)
+                healthConnect.writeWorkoutToHealthConnect(latestEntry, recordedBpms)
             }
         }
         // Trigger immediate Google Drive cloud push if signed in
@@ -746,6 +768,12 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         showToast("Saved heart-rate zones & HRV baseline")
     }
 
+    fun toggleHealthAutoWrite() {
+        val cur = _state.value
+        val nextVal = !cur.wearable.googleHealthAutoWrite
+        commit(cur.copy(wearable = cur.wearable.copy(googleHealthAutoWrite = nextVal)))
+    }
+
     fun onIncomingDeepLink(rawUri: String) {
         val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return
         if (uri.scheme != "weights") return
@@ -755,34 +783,117 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 val frParam = uri.getQueryParameter("fr") ?: uri.fragment ?: return
                 addFriendFromInviteString(frParam)
             }
+            "hangboard" -> {
+                openModal("hangboard")
+            }
             "auth-callback" -> {
                 val mergedQuery = listOfNotNull(uri.encodedQuery, uri.encodedFragment).joinToString("&")
                 val helper = Uri.parse("weights://cb?$mergedQuery")
                 val accessToken = helper.getQueryParameter("access_token").orEmpty()
-                val stateParam = helper.getQueryParameter("state").orEmpty()
                 val scope = helper.getQueryParameter("scope").orEmpty()
                 val expiresIn = helper.getQueryParameter("expires_in")?.toLongOrNull() ?: 3590L
                 if (accessToken.isBlank()) {
                     showToast("Google authorization canceled")
                     return
                 }
-                val isHealth = stateParam.startsWith("andr_gh_") || GoogleCloudSyncClient.isPureHealthScope(scope)
                 val tok = OAuthTokenState(
                     accessToken = accessToken,
                     expiresAt = System.currentTimeMillis() + expiresIn * 1000L,
                     scope = scope,
-                    purpose = if (isHealth) "health" else "cloud",
+                    purpose = "cloud",
                 )
-                if (isHealth) {
-                    repository.saveOAuthToken("health", tok)
-                    val next = _state.value.copy(wearable = _state.value.wearable.copy(googleHealthAuth = tok))
-                    _state.value = next
-                    syncGoogleHealthNow()
+                repository.saveCloudOAuthToken(tok)
+                val next = _state.value.copy(cloudSync = _state.value.cloudSync.copy(auth = tok))
+                _state.value = next
+                syncCloudNow(silent = false)
+            }
+        }
+    }
+
+    fun refreshHealthConnectState(autoSyncIfStale: Boolean = false) {
+        if (repository.isFirebaseTestLab()) return
+        viewModelScope.launch {
+            val ui = healthConnect.getUiState()
+            _healthConnectUi.value = ui
+            if (autoSyncIfStale && ui.hasAnyReadPermission) {
+                val lastAt = _state.value.wearable.googleHealthSummary?.syncedAt ?: 0L
+                if (System.currentTimeMillis() - lastAt > 15 * 60_000L) {
+                    syncHealthConnectNow(silent = true)
+                }
+            }
+        }
+    }
+
+    fun onHealthConnectPermissionsResult(granted: Set<String>) {
+        viewModelScope.launch {
+            val ui = healthConnect.getUiState()
+            _healthConnectUi.value = ui
+            if (granted.isNotEmpty() || ui.hasAnyReadPermission || ui.hasWriteExercisePermission) {
+                if (ui.hasAnyReadPermission) {
+                    syncHealthConnectNow(silent = false)
                 } else {
-                    repository.saveOAuthToken("cloud", tok)
-                    val next = _state.value.copy(cloudSync = _state.value.cloudSync.copy(auth = tok))
-                    _state.value = next
-                    syncCloudNow(silent = false)
+                    showToast("Health Connect workout write enabled")
+                }
+            } else {
+                showToast("Grant Health Connect permissions in Settings to sync readiness")
+            }
+        }
+    }
+
+    fun syncHealthConnectNow(silent: Boolean = false) {
+        if (_syncBusy.value || repository.isFirebaseTestLab()) return
+        viewModelScope.launch {
+            _syncBusy.value = true
+            val ui = healthConnect.getUiState()
+            _healthConnectUi.value = ui
+            val res = healthConnect.readReadinessAndActivitySummary()
+            _syncBusy.value = false
+            res.onSuccess { summary ->
+                val cur = _state.value
+                val mergedClimbAt = max(
+                    cur.athlete.recentClimbingAt ?: 0L,
+                    summary.recentClimbingAt ?: 0L,
+                ).takeIf { it > 0L }
+
+                val nextAth = cur.athlete.copy(
+                    todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
+                    baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
+                    todayHrv = summary.todayHrv ?: cur.athlete.todayHrv,
+                    baselineHrv = summary.baselineHrv ?: cur.athlete.baselineHrv,
+                    baselineHrvSd = summary.baselineHrvSd ?: cur.athlete.baselineHrvSd,
+                    sleepHours = summary.sleepHours ?: cur.athlete.sleepHours,
+                    sleepAvg7d = summary.sleepAvg7d ?: cur.athlete.sleepAvg7d,
+                    sleepEfficiency = summary.sleepEfficiency ?: cur.athlete.sleepEfficiency,
+                    recentClimbingAt = mergedClimbAt,
+                    climbingMin72h = summary.climbingMin72h,
+                    cardioMin72h = summary.cardioMin72h,
+                    lastRecoveryAt = summary.syncedAt,
+                )
+                var nextState = cur.copy(
+                    athlete = nextAth,
+                    wearable = cur.wearable.copy(
+                        restingHr = nextAth.baselineRhr,
+                        googleHealthSummary = summary,
+                    ),
+                )
+                val sess = nextState.activeSession
+                if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
+                    nextState = nextState.copy(
+                        activeSession = PlannerEngine.createDynamicSession(
+                            state = nextState,
+                            requestedSplitId = null,
+                            durationOverrideMin = sess.durationTargetMin,
+                        ),
+                    )
+                }
+                commit(nextState, touchUpdatedAt = !silent)
+                if (!silent) {
+                    showToast("Synced Readiness & Activity from Health Connect")
+                }
+            }.onFailure { err ->
+                _healthConnectUi.value = _healthConnectUi.value.copy(lastError = err.message.orEmpty())
+                if (!silent) {
+                    showToast(err.message ?: "Health Connect sync failed")
                 }
             }
         }
@@ -803,33 +914,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun syncGoogleHealthNow() {
-        val token = _state.value.wearable.googleHealthAuth?.accessToken ?: return
-        viewModelScope.launch {
-            _syncBusy.value = true
-            val res = repository.cloudClient.pullGoogleHealthSummary(token)
-            _syncBusy.value = false
-            res.onSuccess { summary ->
-                val cur = _state.value
-                val nextAth = cur.athlete.copy(
-                    todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
-                    baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
-                )
-                commit(
-                    cur.copy(
-                        athlete = nextAth,
-                        wearable = cur.wearable.copy(googleHealthSummary = summary),
-                    ),
-                )
-                showToast("Synced RHR & readiness from Google Health")
-            }.onFailure { err ->
-                showToast(err.message ?: "Google Health sync failed")
-            }
-        }
-    }
-
     fun signOutGoogleCloud() {
-        repository.saveOAuthToken("cloud", null)
+        repository.saveCloudOAuthToken(null)
         val cur = _state.value
         commit(
             cur.copy(
@@ -877,6 +963,18 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         showToast(if (enabled) "Co-located Partner Mode ON (${nextPartner.name})" else "Solo mode active")
     }
 
+    fun refreshPartnerSnapshots() {
+        val cur = _state.value
+        if (cur.friends.isEmpty() || repository.isFirebaseTestLab()) return
+        viewModelScope.launch {
+            val snaps = repository.cloudClient.pollFriendSnapshots(
+                friends = cur.friends,
+                localDeviceId = cur.partnerSync.deviceId,
+            )
+            _partnerLiveSnapshots.value = snaps
+        }
+    }
+
     fun addFriendFromInviteString(rawInvite: String) {
         val parsed = GoogleCloudSyncClient.decodeFriendInvite(rawInvite)
         if (parsed == null) {
@@ -886,29 +984,33 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val cur = _state.value
         val updated = (cur.friends.filterNot { it.pairSecret == parsed.pairSecret } + parsed)
         commit(cur.copy(friends = updated))
+        refreshPartnerSnapshots()
         showToast("Paired with ${parsed.name}!")
     }
 
     fun addFriendByEmail(myEmail: String, friendName: String, friendEmail: String) {
-        if (myEmail.isBlank() || friendEmail.isBlank()) {
-            showToast("Enter both your email and friend's email")
+        val secret = GoogleCloudSyncClient.deriveEmailPairSecret(myEmail, friendEmail)
+        if (secret.isBlank()) {
+            showToast("Enter two distinct valid email addresses")
             return
         }
-        val secret = GoogleCloudSyncClient.deriveEmailPairSecret(myEmail, friendEmail)
+        val normFriend = GoogleCloudSyncClient.normalizeFriendEmail(friendEmail)
+        val normMine = GoogleCloudSyncClient.normalizeFriendEmail(myEmail)
         val entry = FriendEntry(
             id = "fr_${secret.take(10)}",
-            name = friendName.trim().ifBlank { friendEmail.substringBefore("@") },
-            email = friendEmail.trim().lowercase(),
+            name = friendName.trim().ifBlank { normFriend.substringBefore("@") },
+            email = normFriend,
             pairSecret = secret,
             addedAt = System.currentTimeMillis(),
         )
         val cur = _state.value
         commit(
             cur.copy(
-                partnerSync = cur.partnerSync.copy(localEmail = myEmail.trim().lowercase()),
+                partnerSync = cur.partnerSync.copy(localEmail = normMine),
                 friends = cur.friends.filterNot { it.pairSecret == secret } + entry,
             ),
         )
+        refreshPartnerSnapshots()
         showToast("Paired with ${entry.name} via E2EE channel")
     }
 
@@ -932,6 +1034,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         dismissAllModals()
         commit(finalized)
         showToast("Saved Beastmaker finger session!")
+
+        val latestEntry = finalized.history.firstOrNull()
+        if (finalized.wearable.googleHealthAutoWrite && latestEntry != null && latestEntry.isFingerSession) {
+            viewModelScope.launch {
+                healthConnect.writeWorkoutToHealthConnect(latestEntry)
+            }
+        }
+        if (!finalized.cloudSync.auth?.accessToken.isNullOrBlank()) {
+            syncCloudNow(silent = true)
+        }
     }
 
     fun deleteAllAccountAndLocalData() {

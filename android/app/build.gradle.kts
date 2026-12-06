@@ -27,7 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "com.tsuro.weights"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
         versionCode = envVersionCode
         versionName = envVersionName
@@ -105,6 +105,7 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
@@ -125,10 +126,13 @@ dependencies {
     // WorkManager background tasks / notifications / cloud Drive sync
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
-    // Networking & JSON serialization (Google Drive appDataFolder, Google Health v4, ntfy partner sync)
+    // Networking & JSON serialization (Google Drive appDataFolder, E2EE ntfy partner sync)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // On-device Android Health Connect (read RHR/HRV/Sleep/Climbing & write Strength/Cardio/Finger workouts)
+    implementation("androidx.health.connect:connect-client:1.1.0")
 
     // Image loading & Browser Custom Tabs
     implementation("io.coil-kt:coil-compose:2.7.0")

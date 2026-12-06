@@ -48,17 +48,11 @@ class WeightsRepository(
         return runCatching { WeightsJson.decodeFromString<OAuthTokenState>(raw) }.getOrNull()
     }
 
-    private fun readHealthAuthToken(): OAuthTokenState? {
-        val raw = authPrefs.getString("health_token_json", null) ?: return null
-        return runCatching { WeightsJson.decodeFromString<OAuthTokenState>(raw) }.getOrNull()
-    }
-
-    fun saveOAuthToken(purpose: String, token: OAuthTokenState?) {
-        val key = if (purpose == "health") "health_token_json" else "cloud_token_json"
+    fun saveCloudOAuthToken(token: OAuthTokenState?) {
         if (token == null) {
-            authPrefs.edit().remove(key).apply()
+            authPrefs.edit().remove("cloud_token_json").remove("health_token_json").apply()
         } else {
-            authPrefs.edit().putString(key, WeightsJson.encodeToString(token)).apply()
+            authPrefs.edit().putString("cloud_token_json", WeightsJson.encodeToString(token)).apply()
         }
     }
 
@@ -76,7 +70,7 @@ class WeightsRepository(
         val base = loaded ?: createDefaultWeightsState(now)
         val hydrated = base.copy(
             cloudSync = base.cloudSync.copy(auth = readCloudAuthToken()),
-            wearable = base.wearable.copy(googleHealthAuth = readHealthAuthToken()),
+            wearable = base.wearable.copy(googleHealthAuth = null),
         )
 
         val sessionStale = hydrated.activeSession == null ||
@@ -203,8 +197,8 @@ class WeightsRepository(
 
     suspend fun wipeAllLocalAndAccountData(): WeightsState = writeMutex.withLock {
         withContext(Dispatchers.IO) {
-            saveOAuthToken("cloud", null)
-            saveOAuthToken("health", null)
+            saveCloudOAuthToken(null)
+            context.getSharedPreferences("weights_ble_devices", Context.MODE_PRIVATE).edit().clear().apply()
             dao.clearState()
             dao.clearLogs()
             dao.clearOutbox()

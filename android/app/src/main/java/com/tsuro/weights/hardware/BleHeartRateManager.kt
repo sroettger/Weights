@@ -135,11 +135,29 @@ class BleHeartRateManager(private val context: Context) {
             stageHint = "Scanning for $label Heart Rate broadcast (0x180D)…",
         )
 
+        val blePrefs = context.getSharedPreferences("weights_ble_devices", Context.MODE_PRIVATE)
+        val savedWatchMac = blePrefs.getString("watch_mac", null)?.trim().orEmpty()
+        var fallbackCandidate: BluetoothDevice? = null
+
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
-                stopScanningInternal()
-                connectToDevice(device)
+                if (savedWatchMac.isEmpty() || device.address.equals(savedWatchMac, ignoreCase = true)) {
+                    stopScanningInternal()
+                    blePrefs.edit().putString("watch_mac", device.address).apply()
+                    connectToDevice(device)
+                } else if (fallbackCandidate == null) {
+                    fallbackCandidate = device
+                    scope.launch {
+                        delay(1500L)
+                        val fb = fallbackCandidate
+                        if (_live.value.status == "connecting" && activeGatt == null && fb != null) {
+                            stopScanningInternal()
+                            blePrefs.edit().putString("watch_mac", fb.address).apply()
+                            connectToDevice(fb)
+                        }
+                    }
+                }
             }
 
             override fun onScanFailed(errorCode: Int) {

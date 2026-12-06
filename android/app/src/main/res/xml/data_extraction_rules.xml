@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="weights_oauth_tokens.xml" />
+        <exclude domain="sharedpref" path="weights_ble_devices.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="weights_oauth_tokens.xml" />
+        <exclude domain="sharedpref" path="weights_ble_devices.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="sharedpref" path="weights_oauth_tokens.xml" />
+    <exclude domain="sharedpref" path="weights_ble_devices.xml" />
 </full-backup-content>

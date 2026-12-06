@@ -93,6 +93,8 @@ fun WeightsModalRouter(
     viewModel: WeightsViewModel,
     onRequestBleWatchConnect: () -> Unit,
     onRequestBleMotherboardConnect: () -> Unit,
+    onRequestHealthConnect: () -> Unit,
+    onOpenHealthConnectSettings: () -> Unit,
 ) {
     val c = LocalDeckColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -107,7 +109,7 @@ fun WeightsModalRouter(
         "plan" -> "Workout Queue & History"
         "floor" -> "Manegg Motion 2D Floor Map"
         "pain" -> "7-Day Joint Pain Protection"
-        "wearable" -> "Watch BLE HR & Google Health"
+        "wearable" -> "Watch BLE HR & Health Connect"
         "partner" -> "Friends & Partner Co-Location"
         "hangboard" -> "Beastmaker 2000 · Finger Coach"
         else -> "Weights"
@@ -155,7 +157,13 @@ fun WeightsModalRouter(
                 "plan" -> QueueAndHistorySheet(state, viewModel)
                 "floor" -> FullFloorMapSheet(state, viewModel)
                 "pain" -> JointPainSheet(state, viewModel)
-                "wearable" -> WearableAndHealthSheet(state, viewModel, onRequestBleWatchConnect)
+                "wearable" -> WearableAndHealthSheet(
+                    state = state,
+                    viewModel = viewModel,
+                    onRequestBleWatchConnect = onRequestBleWatchConnect,
+                    onRequestHealthConnect = onRequestHealthConnect,
+                    onOpenHealthConnectSettings = onOpenHealthConnectSettings,
+                )
                 "partner" -> PartnerAndFriendsSheet(state, viewModel)
                 "hangboard" -> HangboardCoachSheet(state, viewModel, onRequestBleMotherboardConnect)
             }
@@ -218,8 +226,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
                     )
                     Button(
                         onClick = {
-                            val url = GoogleCloudSyncClient.buildOAuthUrl(
-                                purpose = "cloud",
+                            val url = GoogleCloudSyncClient.buildCloudOAuthUrl(
                                 clientId = state.wearable.googleHealthClientId,
                             )
                             launchBrowserOrCustomTab(context, url)
@@ -252,7 +259,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
         SettingsNavGroup(
             items = listOf(
                 "🎯 Training Program & Profile" to { viewModel.openModal("goal", fromSettings = true) },
-                "⌚ Watch BLE HR & Google Health" to { viewModel.openModal("wearable", fromSettings = true) },
+                "⌚ Watch BLE HR & Health Connect" to { viewModel.openModal("wearable", fromSettings = true) },
                 "👥 Friends & Partner Co-Location" to { viewModel.openModal("partner", fromSettings = true) },
                 "🩹 7-Day Joint Pain Protection" to { viewModel.openModal("pain", fromSettings = true) },
                 "🧗 Beastmaker 2000 · Morning Fingers" to { viewModel.openModal("hangboard", fromSettings = true) },
@@ -1035,18 +1042,22 @@ private fun JointPainControls(state: WeightsState, viewModel: WeightsViewModel) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WearableAndHealthSheet(
     state: WeightsState,
     viewModel: WeightsViewModel,
     onRequestBleWatchConnect: () -> Unit,
+    onRequestHealthConnect: () -> Unit,
+    onOpenHealthConnectSettings: () -> Unit,
 ) {
     val c = LocalDeckColors.current
-    val context = LocalContext.current
     val hr by viewModel.liveHr.collectAsState()
-    var rhrText by remember { mutableStateOf(state.athlete.baselineRhr.toString()) }
-    var maxHrText by remember { mutableStateOf(state.athlete.maxHr.toString()) }
-    var hrvText by remember { mutableStateOf(state.athlete.baselineHrv.toInt().toString()) }
+    val hcUi by viewModel.healthConnectUi.collectAsState()
+    val syncBusy by viewModel.syncBusy.collectAsState()
+    var rhrText by remember(state.athlete.baselineRhr) { mutableStateOf(state.athlete.baselineRhr.toString()) }
+    var maxHrText by remember(state.athlete.maxHr) { mutableStateOf(state.athlete.maxHr.toString()) }
+    var hrvText by remember(state.athlete.baselineHrv) { mutableStateOf(state.athlete.baselineHrv.toInt().toString()) }
 
     Column(
         modifier = Modifier
@@ -1075,7 +1086,7 @@ private fun WearableAndHealthSheet(
                 val guideText = if (state.wearable.deviceType == "garmin_venu_4s") {
                     "Garmin Venu 4s: Settings → Health & Wellness → Wrist Heart Rate → Broadcast Heart Rate."
                 } else {
-                    "Fitbit Air: Google Health app → Fitbit Air → Share heart rate → Always visible."
+                    "Fitbit Air: Fitbit / Health app → Fitbit Air → Share heart rate → Always visible."
                 }
                 Text(guideText, fontSize = 12.sp, color = c.textSecondary)
 
@@ -1115,32 +1126,105 @@ private fun WearableAndHealthSheet(
             Text("Save Karvonen HR Reserve Zones")
         }
 
-        // Google Health API v4 Isolated Pure-Scope OAuth
+        // Native On-Device Android Health Connect (Garmin Connect / Fitbit / Samsung Health / Oura)
         Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("GOOGLE HEALTH API v4 TWO-WAY SYNC", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-                val healthConnected = !state.wearable.googleHealthAuth?.accessToken.isNullOrBlank()
-                if (healthConnected) {
-                    Text("✓ Google Health Connected (auto-writes completed workouts)", fontSize = 13.sp, color = c.success, fontWeight = FontWeight.SemiBold)
-                    Button(
-                        onClick = { viewModel.syncGoogleHealthNow() },
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                    ) {
-                        Text("Pull RHR & Readiness Now", fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("ANDROID HEALTH CONNECT (ON-DEVICE · ZERO OAUTH)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+
+                val grantedCount = hcUi.grantedPermissions.size
+                val totalCount = com.tsuro.weights.data.HealthConnectManager.ALL_PERMISSIONS.size
+                val summary = state.wearable.googleHealthSummary
+
+                when {
+                    hcUi.needsInstallOrUpdate -> {
+                        Text(
+                            text = "Health Connect needs to be installed or updated from Google Play on this Android version.",
+                            fontSize = 12.sp,
+                            color = c.warning,
+                        )
+                        Button(
+                            onClick = onOpenHealthConnectSettings,
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                        ) {
+                            Text("Install / Update Health Connect →", fontWeight = FontWeight.ExtraBold)
+                        }
                     }
-                } else {
-                    Text("Pull 28-day RHR/HRV readiness and auto-write Strength & Cardio sessions to Google Health.", fontSize = 12.sp, color = c.textSecondary)
-                    OutlinedButton(
-                        onClick = {
-                            val url = GoogleCloudSyncClient.buildOAuthUrl(
-                                purpose = "health",
-                                clientId = state.wearable.googleHealthClientId,
-                            )
-                            launchBrowserOrCustomTab(context, url)
-                        },
-                    ) {
-                        Text("Connect Google Health →", color = c.teal, fontWeight = FontWeight.Bold)
+                    !hcUi.isAvailable -> {
+                        Text(
+                            text = "Health Connect is not supported on this device.",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                        )
                     }
+                    hcUi.hasAnyReadPermission || hcUi.hasWriteExercisePermission -> {
+                        Text(
+                            text = "✓ Health Connect Active ($grantedCount/$totalCount permissions granted)",
+                            fontSize = 13.sp,
+                            color = c.success,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        summary?.takeIf { it.syncedAt > 0L }?.let { s ->
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                s.todayRhr?.let { MetricPill("RHR $it bpm (base ${s.baselineRhr ?: state.athlete.baselineRhr})") }
+                                s.todayHrv?.let { MetricPill("HRV ${ScienceEngine.formatKgNumber(it)} ms") }
+                                s.sleepHours?.let { MetricPill("Sleep ${ScienceEngine.formatKgNumber(it)}h") }
+                                s.stepsToday?.let { MetricPill("$it steps") }
+                                if (s.climbingMin72h > 0) MetricPill("🧗 ${s.climbingMin72h}m climb (72h)")
+                                if (s.cardioMin72h > 0) MetricPill("🏃 ${s.cardioMin72h}m cardio (72h)")
+                            }
+                        }
+
+                        PrefToggleRow(
+                            label = "Auto-write completed workouts & HR",
+                            checked = state.wearable.googleHealthAutoWrite,
+                        ) {
+                            viewModel.toggleHealthAutoWrite()
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { viewModel.syncHealthConnectNow(silent = false) },
+                                enabled = !syncBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                            ) {
+                                Text(if (syncBusy) "Syncing…" else "Sync Readiness Now", fontWeight = FontWeight.Bold)
+                            }
+                            if (!hcUi.allPermissionsGranted) {
+                                OutlinedButton(onClick = onRequestHealthConnect) {
+                                    Text("Grant All")
+                                }
+                            } else {
+                                OutlinedButton(onClick = onOpenHealthConnectSettings) {
+                                    Text("Settings")
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = "Read 28-day RHR, HRV (RMSSD), Sleep, and recent Bouldering sessions directly on-device from Garmin Connect / Fitbit / Samsung Health — and auto-write completed Strength, Cardio, and Beastmaker workouts with zero OAuth login.",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onRequestHealthConnect,
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                            ) {
+                                Text("Connect Health Connect →", fontWeight = FontWeight.ExtraBold)
+                            }
+                            OutlinedButton(onClick = onOpenHealthConnectSettings) {
+                                Text("Open HC")
+                            }
+                        }
+                    }
+                }
+
+                if (hcUi.lastError.isNotBlank()) {
+                    Text(hcUi.lastError, fontSize = 11.sp, color = c.warning)
                 }
             }
         }
@@ -1148,9 +1232,28 @@ private fun WearableAndHealthSheet(
 }
 
 @Composable
+private fun MetricPill(text: String) {
+    val c = LocalDeckColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = c.surface2,
+        border = BorderStroke(1.dp, c.borderStrong),
+    ) {
+        Text(
+            text = text,
+            style = TabularMonoStyle,
+            fontSize = 11.sp,
+            color = c.text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
 private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     val context = LocalContext.current
+    val liveSnaps by viewModel.partnerLiveSnapshots.collectAsState()
     var partnerName by remember { mutableStateOf(state.partner.name) }
     var invitePaste by remember { mutableStateOf("") }
     var myEmail by remember { mutableStateOf(state.partnerSync.localEmail.ifBlank { state.cloudSync.email }) }
@@ -1193,7 +1296,27 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
         // E2EE Online Friend Pairing (AES-GCM-256 over ntfy.sh)
         Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("E2EE LIVE FRIEND SYNC (WEB & ANDROID COMPATIBLE)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("E2EE LIVE FRIEND SYNC (WEB & ANDROID)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    if (state.friends.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.refreshPartnerSnapshots() }) {
+                            Text("Refresh", fontSize = 11.sp, color = c.teal)
+                        }
+                    }
+                }
+
+                liveSnaps.forEach { snap ->
+                    Surface(shape = RoundedCornerShape(10.dp), color = c.successSoft, border = BorderStroke(1.dp, c.success), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "● ${snap.friendName} active · ${snap.splitName.ifBlank { "Training" }} (Station ${snap.stepIndex + 1})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.success,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
                 OutlinedButton(
                     onClick = {
                         val link = GoogleCloudSyncClient.encodeFriendInvite(

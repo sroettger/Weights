@@ -154,7 +154,7 @@ object HangboardEngine {
             return FingerRecommendation("submax_daily", "${meso.name} deload · submax tendon nourishment only", collagen, true)
         }
         if (!climbed18h && daysSinceMax >= 5.5) {
-            val maxId = if (ft.lastMaxVariant == "max_2hand") "max_2hand" else "max_1arm"
+            val maxId = if (ft.lastMaxVariant == "max_1arm") "max_2hand" else "max_1arm"
             val reason = if (ft.lastMaxAt == null) {
                 "1×/wk neural peak slot open · Max Recruitment"
             } else {
@@ -337,40 +337,57 @@ object HangboardEngine {
         val workDone = done.filter { it.kind == "work" || it.kind == "test" }
 
         if (protocolId == "peak_test") {
-            done.firstOrNull { it.kind == "test" && it.hand == "both" }?.peakKg?.takeIf { it > 15.0 }?.let {
-                ft = ft.copy(mvc2Hand20mmKg = roundHalf(it), calibrated2Hand = true)
+            done.firstOrNull { it.kind == "test" && it.hand == "both" }?.peakKg?.takeIf { it > 10.0 }?.let {
+                val floorKeep = if (it >= state.athlete.bodyweightKg * 0.97) ft.mvc2Hand20mmKg else 0.0
+                ft = ft.copy(mvc2Hand20mmKg = roundHalf(max(it, floorKeep)), calibrated2Hand = true)
             }
             val lPeak = done.firstOrNull { it.kind == "test" && it.hand == "left" }?.peakKg
             val rPeak = done.firstOrNull { it.kind == "test" && it.hand == "right" }?.peakKg
             if (lPeak != null && lPeak > 8.0) ft = ft.copy(mvcLeft20mmKg = roundHalf(lPeak), calibrated1Arm = true)
             if (rPeak != null && rPeak > 8.0) ft = ft.copy(mvcRight20mmKg = roundHalf(rPeak), calibrated1Arm = true)
-        } else if (protocolId == "max_1arm" && !meso.deload) {
-            val hitZone = workDone.isNotEmpty() && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
-            val nextStreak = if (hitZone) ft.streak1Arm + 1 else ft.streak1Arm
-            if (nextStreak >= 3) {
-                val diff = abs(ft.mvcLeft20mmKg - ft.mvcRight20mmKg)
-                val lGain = if (diff >= 4.0 && ft.mvcLeft20mmKg > ft.mvcRight20mmKg) 0.5 else 1.5
-                val rGain = if (diff >= 4.0 && ft.mvcRight20mmKg > ft.mvcLeft20mmKg) 0.5 else 1.5
-                ft = ft.copy(
-                    mvcLeft20mmKg = roundHalf(ft.mvcLeft20mmKg + lGain),
-                    mvcRight20mmKg = roundHalf(ft.mvcRight20mmKg + rGain),
-                    streak1Arm = 0,
-                )
-                steppedUp = true
-            } else {
-                ft = ft.copy(streak1Arm = nextStreak)
+            ft = ft.copy(lastMaxAt = nowMs)
+        } else if (protocolId == "max_1arm") {
+            workDone.filter { it.hand == "left" }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvcLeft20mmKg }?.let {
+                ft = ft.copy(mvcLeft20mmKg = roundHalf(it), calibrated1Arm = true)
             }
-            ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_2hand")
-        } else if (protocolId == "max_2hand" && !meso.deload) {
-            val hitZone = workDone.isNotEmpty() && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
-            val nextStreak = if (hitZone) ft.streak2Hand + 1 else ft.streak2Hand
-            if (nextStreak >= 3) {
-                ft = ft.copy(mvc2Hand20mmKg = roundHalf(ft.mvc2Hand20mmKg + 2.5), streak2Hand = 0)
-                steppedUp = true
-            } else {
-                ft = ft.copy(streak2Hand = nextStreak)
+            workDone.filter { it.hand == "right" }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvcRight20mmKg }?.let {
+                ft = ft.copy(mvcRight20mmKg = roundHalf(it), calibrated1Arm = true)
+            }
+            if (!meso.deload) {
+                val expectedWork = completedSteps.count { it.kind == "work" }
+                val hitZone = workDone.size >= expectedWork && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
+                val nextStreak = if (hitZone) ft.streak1Arm + 1 else ft.streak1Arm
+                if (nextStreak >= 3) {
+                    val diff = abs(ft.mvcLeft20mmKg - ft.mvcRight20mmKg)
+                    val lGain = if (diff >= 4.0 && ft.mvcLeft20mmKg > ft.mvcRight20mmKg) 0.5 else 1.5
+                    val rGain = if (diff >= 4.0 && ft.mvcRight20mmKg > ft.mvcLeft20mmKg) 0.5 else 1.5
+                    ft = ft.copy(
+                        mvcLeft20mmKg = roundHalf(ft.mvcLeft20mmKg + lGain),
+                        mvcRight20mmKg = roundHalf(ft.mvcRight20mmKg + rGain),
+                        streak1Arm = 0,
+                    )
+                    steppedUp = true
+                } else {
+                    ft = ft.copy(streak1Arm = nextStreak)
+                }
             }
             ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_1arm")
+        } else if (protocolId == "max_2hand") {
+            workDone.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvc2Hand20mmKg }?.let {
+                ft = ft.copy(mvc2Hand20mmKg = roundHalf(it), calibrated2Hand = true)
+            }
+            if (!meso.deload) {
+                val expectedWork = completedSteps.count { it.kind == "work" }
+                val hitZone = workDone.size >= expectedWork && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
+                val nextStreak = if (hitZone) ft.streak2Hand + 1 else ft.streak2Hand
+                if (nextStreak >= 3) {
+                    ft = ft.copy(mvc2Hand20mmKg = roundHalf(ft.mvc2Hand20mmKg + 2.5), streak2Hand = 0)
+                    steppedUp = true
+                } else {
+                    ft = ft.copy(streak2Hand = nextStreak)
+                }
+            }
+            ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_2hand")
         } else {
             ft = ft.copy(lastSubmaxAt = nowMs)
         }
@@ -389,6 +406,7 @@ object HangboardEngine {
         )
 
         ft = ft.copy(
+            targetOffsetKg = 0.0,
             totalSessions = ft.totalSessions + 1,
             recentLogs = (listOf(log) + ft.recentLogs).take(20),
         )

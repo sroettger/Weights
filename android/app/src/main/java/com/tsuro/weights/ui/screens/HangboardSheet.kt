@@ -1,5 +1,6 @@
 package com.tsuro.weights.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,11 +26,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,7 +66,7 @@ fun HangboardCoachSheet(
     val (proto, basePlan) = remember(state.athlete, selectedProtoId) {
         HangboardEngine.buildHangboardPlan(state.athlete, selectedProtoId)
     }
-    var intervals by remember(selectedProtoId, state.athlete.fingerTraining.targetOffsetKg) {
+    var intervals by remember(selectedProtoId) {
         mutableStateOf(basePlan)
     }
     var stepIdx by remember(selectedProtoId) { mutableIntStateOf(0) }
@@ -72,29 +75,87 @@ fun HangboardCoachSheet(
     var repPeakKg by remember { mutableDoubleStateOf(0.0) }
     var repSamplesSum by remember { mutableDoubleStateOf(0.0) }
     var repSamplesCount by remember { mutableIntStateOf(0) }
+    var aboveThresholdSinceMs by remember { mutableLongStateOf(0L) }
 
-    val currentStep = intervals.getOrNull(stepIdx)
-
-    // Sample live force while hanging
-    LaunchedEffect(mb.totalKg, phase) {
-        if (phase == "hang" && mb.totalKg > 0.5) {
-            repPeakKg = max(repPeakKg, mb.totalKg)
-            repSamplesSum += mb.totalKg
-            repSamplesCount += 1
+    // Preserve completed reps when nudging -1kg / +1kg mid-session
+    LaunchedEffect(basePlan) {
+        intervals = intervals.mapIndexed { idx, existing ->
+            val updatedTemplate = basePlan.getOrNull(idx) ?: return@mapIndexed existing
+            if (existing.done) {
+                existing
+            } else {
+                existing.copy(
+                    targetKg = updatedTemplate.targetKg,
+                    minKg = updatedTemplate.minKg,
+                    maxKg = updatedTemplate.maxKg,
+                )
+            }
         }
     }
 
-    // Auto-start hang on pull when idle/prep if BLE force crosses 55% of minKg
+    // Turn off Motherboard LEDs when closing sheet
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.motherboardBle.setLed("off")
+        }
+    }
+
+    val currentStep = intervals.getOrNull(stepIdx)
+
+    // Sample live force & drive Motherboard onboard Green / Orange / Red LEDs while hanging
     LaunchedEffect(mb.totalKg, phase, currentStep) {
+        if (phase == "hang" && currentStep != null) {
+            if (mb.totalKg > 0.5) {
+                repPeakKg = max(repPeakKg, mb.totalKg)
+                repSamplesSum += mb.totalKg
+                repSamplesCount += 1
+            }
+            if (mb.status == "connected") {
+                val led = when {
+                    !currentStep.uncappedTop && mb.totalKg > currentStep.maxKg -> "red"
+                    mb.totalKg >= currentStep.minKg -> "green"
+                    else -> "orange"
+                }
+                viewModel.motherboardBle.setLed(led)
+            }
+        } else if (mb.status == "connected") {
+            viewModel.motherboardBle.setLed("off")
+        }
+    }
+
+    // Auto-start hang on sustained pull (>= 180ms debounce so chalking/brushing doesn't false-trigger)
+    LaunchedEffect(mb.totalKg, phase, currentStep, mb.status) {
         if ((phase == "idle" || phase == "prep") && currentStep != null && mb.status != "disconnected") {
             val trigger = max(7.0, currentStep.minKg * 0.55)
             if (mb.totalKg >= trigger) {
-                repPeakKg = mb.totalKg
-                repSamplesSum = mb.totalKg
-                repSamplesCount = 1
-                phase = "hang"
-                remainingSec = currentStep.hangSec
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (aboveThresholdSinceMs == 0L) {
+                    aboveThresholdSinceMs = nowElapsed
+                    delay(185L)
+                    if ((phase == "idle" || phase == "prep") && viewModel.motherboard.value.totalKg >= trigger) {
+                        val liveForce = viewModel.motherboard.value.totalKg
+                        aboveThresholdSinceMs = 0L
+                        repPeakKg = liveForce
+                        repSamplesSum = liveForce
+                        repSamplesCount = 1
+                        viewModel.soundAndHaptics.playSetLogged(state.settings.sound)
+                        phase = "hang"
+                        remainingSec = currentStep.hangSec
+                    }
+                } else if (nowElapsed - aboveThresholdSinceMs >= 180L) {
+                    aboveThresholdSinceMs = 0L
+                    repPeakKg = mb.totalKg
+                    repSamplesSum = mb.totalKg
+                    repSamplesCount = 1
+                    viewModel.soundAndHaptics.playSetLogged(state.settings.sound)
+                    phase = "hang"
+                    remainingSec = currentStep.hangSec
+                }
+            } else {
+                aboveThresholdSinceMs = 0L
             }
+        } else {
+            aboveThresholdSinceMs = 0L
         }
     }
 
@@ -121,6 +182,7 @@ fun HangboardCoachSheet(
                     }
                     "hang" -> {
                         val st = intervals.getOrNull(stepIdx) ?: break
+                        viewModel.motherboardBle.setLed("off")
                         viewModel.soundAndHaptics.playRestComplete(
                             soundEnabled = state.settings.sound,
                             stationTitle = st.blockLabel,
@@ -179,13 +241,23 @@ fun HangboardCoachSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("BEASTMAKER 2000 · GRIPTONITE BLE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                        val battSuffix = mb.batteryPct?.let { " · $it%" }.orEmpty()
                         val statusStr = when (mb.status) {
-                            "connected" -> "● Connected (${mb.deviceName})"
-                            "connecting" -> "◌ Scanning Nordic UART…"
+                            "connected" -> "● Connected (${mb.deviceName}$battSuffix)"
+                            "connecting" -> "◌ Scanning for Motherboard…"
                             "simulating" -> "● Demo Force Gauge Active"
                             else -> "○ Timer-Only / BLE Disconnected"
                         }
                         Text(statusStr, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (mb.status == "connected") c.success else c.textSecondary)
+                        if (mb.status == "connected" || mb.status == "simulating") {
+                            val rPct = (100 - mb.leftPct).coerceIn(0, 100)
+                            Text(
+                                text = "Live ${ScienceEngine.formatKgNumber(mb.totalKg)} kg · Balance L ${mb.leftPct}% / R $rPct%",
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = c.accent,
+                            )
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (mb.status == "connected") {
@@ -351,7 +423,10 @@ fun HangboardCoachSheet(
                             }
                         } else {
                             OutlinedButton(
-                                onClick = { phase = "idle" },
+                                onClick = {
+                                    viewModel.motherboardBle.setLed("off")
+                                    phase = "idle"
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(0.45f),
                             ) {
@@ -359,6 +434,7 @@ fun HangboardCoachSheet(
                             }
                             Button(
                                 onClick = {
+                                    viewModel.motherboardBle.setLed("off")
                                     val st = intervals[stepIdx]
                                     intervals = intervals.toMutableList().also {
                                         it[stepIdx] = st.copy(done = true, peakKg = st.targetKg, meanKg = st.targetKg)

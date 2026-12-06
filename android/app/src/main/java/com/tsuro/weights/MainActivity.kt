@@ -41,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
 import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import com.google.android.play.core.appupdate.AppUpdateOptions
@@ -49,6 +51,7 @@ import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
 import com.tsuro.weights.data.GoogleCloudSyncClient
+import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.ui.WeightsViewModel
 import com.tsuro.weights.ui.screens.ActiveDeckStage
 import com.tsuro.weights.ui.screens.BriefingStage
@@ -98,6 +101,12 @@ class MainActivity : ComponentActivity() {
             viewModel.showToast("Bluetooth permission needed for live BLE sensors")
         }
         pendingBleTarget = null
+    }
+
+    private val requestHealthPerms = registerForActivityResult(
+        PermissionController.createRequestPermissionResultContract(),
+    ) { granted ->
+        viewModel.onHealthConnectPermissionsResult(granted)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,8 +178,7 @@ class MainActivity : ComponentActivity() {
                                         OnboardingStage(
                                             state = state,
                                             onStartGoogleRestore = {
-                                                val url = GoogleCloudSyncClient.buildOAuthUrl(
-                                                    purpose = "cloud",
+                                                val url = GoogleCloudSyncClient.buildCloudOAuthUrl(
                                                     clientId = state.wearable.googleHealthClientId,
                                                 )
                                                 launchBrowserOrCustomTab(context, url)
@@ -266,11 +274,34 @@ class MainActivity : ComponentActivity() {
                                 viewModel = viewModel,
                                 onRequestBleWatchConnect = { ensureBlePermissionsAndRun("watch") },
                                 onRequestBleMotherboardConnect = { ensureBlePermissionsAndRun("motherboard") },
+                                onRequestHealthConnect = { launchHealthConnectFlow() },
+                                onOpenHealthConnectSettings = { openHealthConnectSettings() },
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun launchHealthConnectFlow() {
+        val status = viewModel.healthConnect.getSdkStatus()
+        if (status == HealthConnectClient.SDK_AVAILABLE) {
+            runCatching {
+                requestHealthPerms.launch(HealthConnectManager.ALL_PERMISSIONS)
+            }.onFailure {
+                openHealthConnectSettings()
+            }
+        } else {
+            openHealthConnectSettings()
+        }
+    }
+
+    private fun openHealthConnectSettings() {
+        runCatching {
+            startActivity(viewModel.healthConnect.buildOpenOrInstallIntent())
+        }.onFailure {
+            viewModel.showToast("Open System Settings → Health Connect to manage permissions")
         }
     }
 

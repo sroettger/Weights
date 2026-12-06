@@ -1,32 +1,28 @@
 package com.tsuro.weights.data
 
 import android.net.Uri
-import android.util.Base64
 import com.tsuro.weights.domain.HangboardEngine
 import com.tsuro.weights.domain.PlannerEngine
 import com.tsuro.weights.model.CloudPayload
 import com.tsuro.weights.model.CloudSyncState
 import com.tsuro.weights.model.DEFAULT_GOOGLE_CLIENT_ID
+import com.tsuro.weights.model.FingerTrainingState
 import com.tsuro.weights.model.FriendEntry
 import com.tsuro.weights.model.GITHUB_PAGES_REDIRECT_URI
-import com.tsuro.weights.model.HealthSummary
 import com.tsuro.weights.model.LiftRecord
 import com.tsuro.weights.model.OAuthTokenState
 import com.tsuro.weights.model.WeightsJson
 import com.tsuro.weights.model.WeightsState
-import com.tsuro.weights.model.WorkoutHistoryEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,13 +31,13 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 @Serializable
 data class FriendInviteToken(
@@ -58,6 +54,13 @@ data class GoogleUserProfile(
     val picture: String,
 )
 
+data class LivePartnerSnapshot(
+    val friendName: String,
+    val splitName: String,
+    val stepIndex: Int,
+    val timestampMs: Long,
+)
+
 class GoogleCloudSyncClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -67,15 +70,13 @@ class GoogleCloudSyncClient(
     companion object {
         const val CLOUD_STATE_FILENAME = "weights_coach_state_v1.json"
         const val CLOUD_SCOPES = "openid email profile https://www.googleapis.com/auth/drive.appdata"
-        const val HEALTH_SCOPES =
-            "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly " +
-                "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.writeonly " +
-                "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly " +
-                "https://www.googleapis.com/auth/googlehealth.sleep.readonly"
 
-        fun isPureHealthScope(scope: String): Boolean {
-            val parts = scope.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            return parts.isNotEmpty() && parts.all { it.startsWith("https://www.googleapis.com/auth/googlehealth.") }
+        private fun encodeBase64Url(bytes: ByteArray): String =
+            Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+        private fun decodeBase64Url(str: String): ByteArray {
+            val clean = str.trim().trimEnd('=')
+            return Base64.getUrlDecoder().decode(clean)
         }
 
         /**
@@ -89,22 +90,19 @@ class GoogleCloudSyncClient(
             return runCatching { Instant.parse(s).toEpochMilli() }.getOrNull()
         }
 
-        fun buildOAuthUrl(
-            purpose: String, // "cloud" | "health"
+        fun buildCloudOAuthUrl(
             clientId: String = DEFAULT_GOOGLE_CLIENT_ID,
             loginHint: String = "",
             selectAccount: Boolean = false,
         ): String {
             val cid = clientId.ifBlank { DEFAULT_GOOGLE_CLIENT_ID }
             val nonce = UUID.randomUUID().toString().replace("-", "").take(18)
-            val statePrefix = if (purpose == "health") "andr_gh_" else "andr_gc_"
-            val scopes = if (purpose == "health") HEALTH_SCOPES else CLOUD_SCOPES
             val builder = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
                 .appendQueryParameter("client_id", cid)
                 .appendQueryParameter("redirect_uri", GITHUB_PAGES_REDIRECT_URI)
                 .appendQueryParameter("response_type", "token")
-                .appendQueryParameter("scope", scopes)
-                .appendQueryParameter("state", "$statePrefix$nonce")
+                .appendQueryParameter("scope", CLOUD_SCOPES)
+                .appendQueryParameter("state", "andr_gc_$nonce")
             if (loginHint.isNotBlank() && !selectAccount) {
                 builder.appendQueryParameter("login_hint", loginHint)
             }
@@ -118,10 +116,7 @@ class GoogleCloudSyncClient(
             val json = WeightsJson.encodeToString(
                 FriendInviteToken(v = 1, s = pairSecret, n = name.ifBlank { "Friend" }, e = email),
             )
-            val b64 = Base64.encodeToString(
-                json.toByteArray(StandardCharsets.UTF_8),
-                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
-            )
+            val b64 = encodeBase64Url(json.toByteArray(StandardCharsets.UTF_8))
             return "https://sroettger.github.io/Weights/#fr=$b64"
         }
 
@@ -133,7 +128,7 @@ class GoogleCloudSyncClient(
             }
             if (tokenPart.isBlank()) return null
             return runCatching {
-                val bytes = Base64.decode(tokenPart, Base64.URL_SAFE)
+                val bytes = decodeBase64Url(tokenPart)
                 val parsed = WeightsJson.decodeFromString<FriendInviteToken>(String(bytes, StandardCharsets.UTF_8))
                 if (parsed.s.isBlank()) return null
                 FriendEntry(
@@ -146,24 +141,119 @@ class GoogleCloudSyncClient(
             }.getOrNull()
         }
 
-        fun deriveEmailPairSecret(emailA: String, emailB: String): String {
-            val sorted = listOf(emailA.trim().lowercase(), emailB.trim().lowercase()).sorted().joinToString("|")
+        fun normalizeFriendEmail(rawEmail: String): String {
+            val clean = rawEmail.trim().lowercase()
+            if (!clean.contains('@')) return ""
+            val parts = clean.split('@', limit = 2)
+            val local = parts.getOrNull(0).orEmpty()
+            val domain = parts.getOrNull(1).orEmpty()
+            if (local.isEmpty() || domain.isEmpty()) return ""
+            val canonDomain = if (domain == "googlemail.com") "gmail.com" else domain
+            return "$local@$canonDomain"
+        }
+
+        private fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
-                .digest("weights-friend-pair-v28:$sorted".toByteArray(StandardCharsets.UTF_8))
-            val hex = digest.joinToString("") { "%02x".format(it) }
-            return "em_${hex.take(26)}"
+                .digest(input.toByteArray(StandardCharsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        fun deriveEmailPairSecret(emailA: String, emailB: String): String {
+            val a = normalizeFriendEmail(emailA)
+            val b = normalizeFriendEmail(emailB)
+            if (a.isEmpty() || b.isEmpty() || a == b) return ""
+            val sorted = listOf(a, b).sorted().joinToString("|")
+            return "em_${sha256Hex("weights-friend-pair-v28:$sorted").take(26)}"
+        }
+
+        /**
+         * Matches `deriveGroupMaterial` in `js/sync.js` (`wgt28_ch_<22hex>`).
+         */
+        fun deriveGroupTopicId(secret: String): String {
+            val clean = secret.trim()
+            if (clean.length < 6) return ""
+            val topicHash = sha256Hex("weights-ephemeral-group-v28:$clean")
+            return "wgt28_ch_${topicHash.take(22)}"
         }
 
         fun encryptPartnerPayload(secret: String, plaintextJson: String): String {
             val keyBytes = MessageDigest.getInstance("SHA-256")
-                .digest("weights-ephemeral-aes-v28:$secret".toByteArray(StandardCharsets.UTF_8))
+                .digest("weights-ephemeral-aes-v28:${secret.trim()}".toByteArray(StandardCharsets.UTF_8))
             val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
             val ct = cipher.doFinal(plaintextJson.toByteArray(StandardCharsets.UTF_8))
             val combined = iv + ct
-            val b64 = Base64.encodeToString(combined, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-            return "e1.$b64"
+            return "e1.${encodeBase64Url(combined)}"
+        }
+
+        fun decryptPartnerPayload(secret: String, envelope: String): String? {
+            val clean = envelope.trim()
+            if (!clean.startsWith("e1.")) return null
+            return runCatching {
+                val raw = decodeBase64Url(clean.removePrefix("e1."))
+                if (raw.size < 29) return null
+                val iv = raw.copyOfRange(0, 12)
+                val ct = raw.copyOfRange(12, raw.size)
+                val keyBytes = MessageDigest.getInstance("SHA-256")
+                    .digest("weights-ephemeral-aes-v28:${secret.trim()}".toByteArray(StandardCharsets.UTF_8))
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ct), StandardCharsets.UTF_8)
+            }.getOrNull()
+        }
+
+        fun mergeFingerTraining(
+            localFt: FingerTrainingState,
+            cloudFt: FingerTrainingState,
+            bodyweightKg: Double = 70.0,
+            preferCloudOnTie: Boolean = false,
+        ): FingerTrainingState {
+            val loc = HangboardEngine.normalizeFingerTraining(localFt, bodyweightKg)
+            val cld = HangboardEngine.normalizeFingerTraining(cloudFt, bodyweightKg)
+            val locLast = max(loc.lastSubmaxAt ?: 0L, loc.lastMaxAt ?: 0L)
+            val cldLast = max(cld.lastSubmaxAt ?: 0L, cld.lastMaxAt ?: 0L)
+            val winner = when {
+                cldLast != locLast -> if (cldLast > locLast) cld else loc
+                preferCloudOnTie -> cld
+                else -> loc
+            }
+
+            val dedupLogs = (loc.recentLogs + cld.recentLogs)
+                .sortedByDescending { it.date }
+                .distinctBy { it.id.ifBlank { "${it.date / 60_000L}" } }
+                .take(20)
+
+            val mvc2Hand = when {
+                loc.calibrated2Hand && !cld.calibrated2Hand -> loc.mvc2Hand20mmKg
+                cld.calibrated2Hand && !loc.calibrated2Hand -> cld.mvc2Hand20mmKg
+                else -> winner.mvc2Hand20mmKg
+            }
+            val mvcLeft = when {
+                loc.calibrated1Arm && !cld.calibrated1Arm -> loc.mvcLeft20mmKg
+                cld.calibrated1Arm && !loc.calibrated1Arm -> cld.mvcLeft20mmKg
+                else -> winner.mvcLeft20mmKg
+            }
+            val mvcRight = when {
+                loc.calibrated1Arm && !cld.calibrated1Arm -> loc.mvcRight20mmKg
+                cld.calibrated1Arm && !loc.calibrated1Arm -> cld.mvcRight20mmKg
+                else -> winner.mvcRight20mmKg
+            }
+
+            return HangboardEngine.normalizeFingerTraining(
+                winner.copy(
+                    calibrated2Hand = loc.calibrated2Hand || cld.calibrated2Hand,
+                    calibrated1Arm = loc.calibrated1Arm || cld.calibrated1Arm,
+                    mvc2Hand20mmKg = mvc2Hand,
+                    mvcLeft20mmKg = mvcLeft,
+                    mvcRight20mmKg = mvcRight,
+                    lastSubmaxAt = max(loc.lastSubmaxAt ?: 0L, cld.lastSubmaxAt ?: 0L).takeIf { it > 0L },
+                    lastMaxAt = max(loc.lastMaxAt ?: 0L, cld.lastMaxAt ?: 0L).takeIf { it > 0L },
+                    totalSessions = max(max(loc.totalSessions, cld.totalSessions), dedupLogs.size),
+                    recentLogs = dedupLogs,
+                ),
+                bodyweightKg,
+            )
         }
     }
 
@@ -281,15 +371,12 @@ class GoogleCloudSyncClient(
         }
 
     suspend fun publishPartnerSnapshot(pairSecret: String, state: WeightsState): Boolean = withContext(Dispatchers.IO) {
-        if (pairSecret.isBlank()) return@withContext false
-        val topicDigest = MessageDigest.getInstance("SHA-256")
-            .digest("weights-ntfy-topic-v28:$pairSecret".toByteArray(StandardCharsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-            .take(24)
-        val snapJson = """{"name":${WeightsJson.encodeToString(state.athlete.name)},"split":${WeightsJson.encodeToString(state.activeSession?.splitName ?: "")},"step":${state.activeSession?.currentStepIndex ?: 0},"ts":${System.currentTimeMillis()}}"""
+        val topicId = deriveGroupTopicId(pairSecret)
+        if (topicId.isBlank()) return@withContext false
+        val snapJson = """{"t":"snap","from":${WeightsJson.encodeToString(state.partnerSync.deviceId)},"name":${WeightsJson.encodeToString(state.athlete.name)},"split":${WeightsJson.encodeToString(state.activeSession?.splitName ?: "")},"step":${state.activeSession?.currentStepIndex ?: 0},"ts":${System.currentTimeMillis()}}"""
         val encrypted = encryptPartnerPayload(pairSecret, snapJson)
         val req = Request.Builder()
-            .url("https://ntfy.sh/wgt28_$topicDigest")
+            .url("https://ntfy.sh/$topicId")
             .post(encrypted.toRequestBody("text/plain; charset=utf-8".toMediaType()))
             .build()
         runCatching {
@@ -297,62 +384,53 @@ class GoogleCloudSyncClient(
         }.getOrDefault(false)
     }
 
-    suspend fun pullGoogleHealthSummary(accessToken: String): Result<HealthSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun pollFriendSnapshots(
+        friends: List<FriendEntry>,
+        localDeviceId: String,
+    ): List<LivePartnerSnapshot> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<LivePartnerSnapshot>()
+        for (friend in friends.take(8)) {
+            val topicId = deriveGroupTopicId(friend.pairSecret)
+            if (topicId.isBlank()) continue
             val req = Request.Builder()
-                .url("https://health.googleapis.com/v4/users/me/dataTypes/daily-resting-heart-rate/dataPoints?pageSize=14")
-                .header("Authorization", "Bearer $accessToken")
-                .build()
-            var latestRhr: Int? = null
-            val rhrs = mutableListOf<Int>()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Google Health HTTP ${resp.code}")
-                }
-                val obj = WeightsJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                obj["dataPoints"]?.jsonArray?.forEach { dp ->
-                    val bpm = dp.jsonObject["beatsPerMinute"]?.jsonPrimitive?.doubleOrNull?.roundToInt()
-                        ?: dp.jsonObject["value"]?.jsonPrimitive?.intOrNull
-                    if (bpm != null && bpm in 35..120) {
-                        rhrs += bpm
-                        if (latestRhr == null) latestRhr = bpm
-                    }
-                }
-            }
-            val sorted = rhrs.sorted()
-            val medianRhr = if (sorted.isNotEmpty()) sorted[sorted.size / 2] else null
-            HealthSummary(
-                syncedAt = System.currentTimeMillis(),
-                todayRhr = latestRhr,
-                baselineRhr = medianRhr,
-            )
-        }
-    }
-
-    suspend fun pushWorkoutToGoogleHealth(accessToken: String, entry: WorkoutHistoryEntry): Boolean =
-        withContext(Dispatchers.IO) {
-            if (accessToken.isBlank()) return@withContext false
-            val startMs = entry.startedAt ?: (entry.date - entry.durationMin * 60_000L)
-            val startIso = Instant.ofEpochMilli(startMs).toString()
-            val endIso = Instant.ofEpochMilli(entry.date).toString()
-            val exerciseType = if (entry.splitName.contains("Cardio", ignoreCase = true)) "AEROBIC_WORKOUT" else "STRENGTH_TRAINING"
-            val payload = JsonObject(
-                mapOf(
-                    "exerciseType" to JsonPrimitive(exerciseType),
-                    "title" to JsonPrimitive("Weights · ${entry.splitName}"),
-                    "startTime" to JsonPrimitive(startIso),
-                    "endTime" to JsonPrimitive(endIso),
-                ),
-            )
-            val req = Request.Builder()
-                .url("https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("Authorization", "Bearer $accessToken")
+                .url("https://ntfy.sh/$topicId/json?poll=1&since=2h")
                 .build()
             runCatching {
-                http.newCall(req).execute().use { it.isSuccessful }
-            }.getOrDefault(false)
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val lines = resp.body?.string().orEmpty().lineSequence().toList()
+                    var latestForFriend: LivePartnerSnapshot? = null
+                    for (line in lines) {
+                        if (line.isBlank()) continue
+                        val msgObj = runCatching { WeightsJson.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
+                        val envelope = msgObj["message"]?.jsonPrimitive?.contentOrNull ?: continue
+                        val plain = decryptPartnerPayload(friend.pairSecret, envelope) ?: continue
+                        val inner = runCatching { WeightsJson.parseToJsonElement(plain).jsonObject }.getOrNull() ?: continue
+                        val senderDev = inner["from"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (senderDev.isNotEmpty() && senderDev == localDeviceId) continue
+                        val split = inner["split"]?.jsonPrimitive?.contentOrNull
+                            ?: inner["splitName"]?.jsonPrimitive?.contentOrNull
+                            ?: continue
+                        val step = inner["step"]?.jsonPrimitive?.intOrNull
+                            ?: inner["stepIndex"]?.jsonPrimitive?.intOrNull
+                            ?: 0
+                        val ts = inner["ts"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+                        val senderName = inner["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: friend.name
+                        if (latestForFriend == null || ts >= latestForFriend.timestampMs) {
+                            latestForFriend = LivePartnerSnapshot(
+                                friendName = senderName,
+                                splitName = split,
+                                stepIndex = step,
+                                timestampMs = ts,
+                            )
+                        }
+                    }
+                    latestForFriend?.let { out += it }
+                }
+            }
         }
+        out
+    }
 
     fun buildCloudPayloadFromState(state: WeightsState): CloudPayload {
         val realHist = state.history.filter { it.id != "hist_seed_1" }.take(80)
@@ -380,7 +458,8 @@ class GoogleCloudSyncClient(
      * Lossless cross-device merge matching `cloud-sync.js`:
      * - Isolates accounts when `sub` differs
      * - Auto-restores full profile on a fresh un-onboarded device
-     * - Unions workout history (respecting `deletedHistoryIds` tombstones) & picks freshest per-machine lift records
+     * - Unions workout history (respecting `deletedHistoryIds` tombstones), merges `fingerTraining`,
+     *   & picks freshest per-machine lift records
      */
     fun mergeCloudAndLocalState(
         localState: WeightsState,
@@ -419,7 +498,13 @@ class GoogleCloudSyncClient(
             val restored = baseLocal.copy(
                 updatedAt = max(cloudPayload.updatedAt, System.currentTimeMillis()),
                 settings = cloudPayload.settings,
-                athlete = cloudPayload.athlete.copy(onboarded = true),
+                athlete = cloudPayload.athlete.copy(
+                    onboarded = true,
+                    fingerTraining = HangboardEngine.normalizeFingerTraining(
+                        cloudPayload.athlete.fingerTraining,
+                        cloudPayload.athlete.bodyweightKg,
+                    ),
+                ),
                 floorOverrides = cloudPayload.floorOverrides,
                 friends = cloudPayload.friends,
                 deletedHistoryIds = tombstones,
@@ -462,6 +547,13 @@ class GoogleCloudSyncClient(
             }
         }
 
+        val mergedFingerTraining = mergeFingerTraining(
+            localFt = locAth.fingerTraining,
+            cloudFt = cldAth.fingerTraining,
+            bodyweightKg = primaryAth.bodyweightKg,
+            preferCloudOnTie = cloudNewer,
+        )
+
         // Union history newest-first
         val seenIds = mutableSetOf<String>()
         val seenFuzzy = mutableSetOf<String>()
@@ -495,6 +587,8 @@ class GoogleCloudSyncClient(
                 onboarded = locAth.onboarded || cldAth.onboarded,
                 mesocycle = mesoWinner,
                 lastWorkoutAt = max(locAth.lastWorkoutAt ?: 0L, cldAth.lastWorkoutAt ?: 0L).takeIf { it > 0L },
+                recentClimbingAt = max(locAth.recentClimbingAt ?: 0L, cldAth.recentClimbingAt ?: 0L).takeIf { it > 0L },
+                fingerTraining = mergedFingerTraining,
                 lifts = mergedLifts,
                 jointFlags = secondaryAth.jointFlags + primaryAth.jointFlags,
                 formNotes = secondaryAth.formNotes + primaryAth.formNotes,

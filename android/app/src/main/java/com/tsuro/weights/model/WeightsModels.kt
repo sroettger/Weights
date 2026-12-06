@@ -239,6 +239,9 @@ data class HealthSummary(
     val weeklyAzm: Int? = null,
     val vo2Max: Double? = null,
     val stepsToday: Int? = null,
+    val recentClimbingAt: Long? = null,
+    val climbingMin72h: Int = 0,
+    val cardioMin72h: Int = 0,
 )
 
 @Serializable
