@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
         if (ok) {
             when (pendingBleTarget) {
                 "watch" -> viewModel.bleHr.startConnect(viewModel.state.value.wearable.deviceType)
+                "watch_quick" -> viewModel.quickConnectWatchFromHeader()
                 "motherboard" -> viewModel.motherboardBle.connect()
             }
         } else {
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
                                     state = state,
                                     liveHr = liveHr,
                                     onBackToOverview = { viewModel.pauseBackToOverview() },
+                                    onQuickConnectWatch = { ensureBlePermissionsAndRun("watch_quick") },
                                     onOpenWearable = { viewModel.openModal("wearable") },
                                     onOpenSettings = { viewModel.openModal("settings") },
                                 )
@@ -317,6 +319,7 @@ class MainActivity : ComponentActivity() {
         if (missing.isEmpty()) {
             when (target) {
                 "watch" -> viewModel.bleHr.startConnect(viewModel.state.value.wearable.deviceType)
+                "watch_quick" -> viewModel.quickConnectWatchFromHeader()
                 "motherboard" -> viewModel.motherboardBle.connect()
             }
         } else {

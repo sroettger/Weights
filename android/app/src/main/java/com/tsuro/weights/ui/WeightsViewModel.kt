@@ -106,17 +106,31 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Record 1 Hz live BPM samples into active workout session & auto-sync Garmin profile
+        // Record 1 Hz live BPM samples into active workout session & auto-sync Garmin/Fitbit profile
         viewModelScope.launch {
+            var announcedConnectedDevice = ""
             bleHr.live.collect { snap ->
-                if (snap.status == "connected" &&
-                    BleHeartRateManager.isLikelyGarminName(snap.deviceName) &&
-                    _state.value.wearable.deviceType != "garmin_venu_4s"
-                ) {
-                    val cur = _state.value
-                    commit(cur.copy(wearable = cur.wearable.copy(deviceType = "garmin_venu_4s")), touchUpdatedAt = false)
+                if (snap.status == "disconnected") {
+                    announcedConnectedDevice = ""
+                }
+                if (snap.status == "connected") {
+                    val targetType = when {
+                        BleHeartRateManager.isLikelyGarminName(snap.deviceName) -> "garmin_venu_4s"
+                        BleHeartRateManager.isLikelyFitbitName(snap.deviceName) -> "fitbit_air"
+                        else -> null
+                    }
+                    if (targetType != null && _state.value.wearable.deviceType != targetType) {
+                        val cur = _state.value
+                        commit(cur.copy(wearable = cur.wearable.copy(deviceType = targetType)), touchUpdatedAt = false)
+                    }
                 }
                 val bpm = snap.bpm ?: return@collect
+                if (snap.status == "connected" && announcedConnectedDevice != snap.deviceName) {
+                    announcedConnectedDevice = snap.deviceName
+                    if (_activeModal.value == null) {
+                        showToast("♥ ${snap.deviceName.ifBlank { "Watch" }} connected")
+                    }
+                }
                 val s = _state.value
                 val sess = s.activeSession ?: return@collect
                 if (sess.phase == "active" || sess.phase == "resting") {
@@ -143,6 +157,13 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             delay(2600L)
             _toast.value = null
         }
+    }
+
+    fun quickConnectWatchFromHeader() {
+        bleHr.startConnect(
+            preferredDeviceType = _state.value.wearable.deviceType,
+            onFailed = { openModal("wearable") },
+        )
     }
 
     fun openModal(name: String, fromSettings: Boolean = false, stepIndex: Int? = null, initialTab: String = "setup") {

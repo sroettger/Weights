@@ -80,6 +80,7 @@ class BleHeartRateManager(private val context: Context) {
         // Garmin International Bluetooth SIG Company Identifier (0x0087)
         const val GARMIN_MANUFACTURER_ID = 0x0087
         const val VERIFIED_WATCH_MAC_KEY = "verified_hr_watch_mac_v2"
+        const val VERIFIED_WATCH_NAME_KEY = "verified_hr_watch_name_v2"
 
         private val HR_UUID_128_LE = byteArrayOf(
             0xFB.toByte(), 0x34.toByte(), 0x9B.toByte(), 0x5F.toByte(),
@@ -173,6 +174,17 @@ class BleHeartRateManager(private val context: Context) {
                 lower.contains("hrm")
         }
 
+        fun isLikelyFitbitName(name: String?): Boolean {
+            val lower = name?.trim()?.lowercase().orEmpty()
+            return lower.contains("fitbit") ||
+                lower.contains("pixel watch") ||
+                Regex("\\bair\\b").containsMatchIn(lower) ||
+                lower.contains("charge") ||
+                lower.contains("versa") ||
+                lower.contains("sense") ||
+                lower.contains("inspire")
+        }
+
         fun candidateSourcePriority(info: DiscoveredHrDevice): Int = when {
             info.source == "live_ble" && info.advertisesHrService -> 4
             info.source == "live_ble" && info.score >= 60 -> 3
@@ -200,13 +212,7 @@ class BleHeartRateManager(private val context: Context) {
             }
 
             val isGarmin = isLikelyGarminName(name)
-            val isFitbit = lower.contains("fitbit") ||
-                lower.contains("pixel watch") ||
-                Regex("\\bair\\b").containsMatchIn(lower) ||
-                lower.contains("charge") ||
-                lower.contains("versa") ||
-                lower.contains("sense") ||
-                lower.contains("inspire")
+            val isFitbit = isLikelyFitbitName(name)
 
             val isGenericHr = lower.contains("polar") ||
                 lower.contains("wahoo") ||
@@ -447,7 +453,10 @@ class BleHeartRateManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun startConnect(preferredDeviceType: String = "garmin_venu_4s") {
+    fun startConnect(
+        preferredDeviceType: String = "garmin_venu_4s",
+        onFailed: (() -> Unit)? = null,
+    ) {
         lastPreferredDeviceType = preferredDeviceType
         val prevDiscovered = _live.value.discoveredDevices
         disconnectInternal(keepDiscovered = false)
@@ -460,10 +469,12 @@ class BleHeartRateManager(private val context: Context) {
                 errorMessage = "Turn on Bluetooth first, or tap Simulate HR to preview live zones.",
                 discoveredDevices = prevDiscovered,
             )
+            onFailed?.invoke()
             return
         }
 
         val savedWatchMac = blePrefs.getString(VERIFIED_WATCH_MAC_KEY, null)?.trim().orEmpty()
+        val savedWatchName = blePrefs.getString(VERIFIED_WATCH_NAME_KEY, null)?.trim().orEmpty()
         val label = if (preferredDeviceType == "garmin_venu_4s") "Garmin Venu 4s" else "Fitbit Air"
         candidateDevices.clear()
 
@@ -484,11 +495,37 @@ class BleHeartRateManager(private val context: Context) {
         val hasStrongSystemCandidate = candidateDevices.values.any { it.second.score >= 60 }
         _live.value = LiveHrSnapshot(
             status = "connecting",
-            stageHint = "Scanning for $label BLE broadcast…",
+            deviceName = savedWatchName,
+            stageHint = if (savedWatchMac.isNotEmpty()) "Reconnecting to ${savedWatchName.ifBlank { label }}…" else "Scanning for $label BLE broadcast…",
             discoveredDevices = sortedDiscoveredList(),
         )
 
         connectWorkflowJob = scope.launch {
+            // Fast-path: instantly try direct GATT connect to the last verified watch MAC (0ms scan wait!)
+            if (savedWatchMac.isNotEmpty()) {
+                val fastDev = runCatching { adapter.getRemoteDevice(savedWatchMac) }.getOrNull()
+                if (fastDev != null) {
+                    val fastName = savedWatchName
+                        .ifBlank { runCatching { fastDev.name }.getOrNull()?.trim().orEmpty() }
+                        .ifBlank { label }
+                    val fastOutcome = probeSingleAttempt(
+                        device = fastDev,
+                        devName = fastName,
+                        useAutoTransport = false,
+                        keepOpenIfSilent = false,
+                        connectTimeoutMs = 3600L,
+                    )
+                    if (fastOutcome == ProbeOutcome.STREAMING) {
+                        return@launch
+                    }
+                }
+            }
+
+            if (!isActive) return@launch
+            _live.value = _live.value.copy(
+                status = "connecting",
+                stageHint = "Scanning for $label BLE broadcast…",
+            )
             val scanWindowMs = if (hasStrongSystemCandidate) 5000L else 8500L
             runBleScanWindow(preferredDeviceType, savedWatchMac, scanWindowMs).invoke()
 
@@ -569,6 +606,7 @@ class BleHeartRateManager(private val context: Context) {
                 errorMessage = finalHint,
                 discoveredDevices = sortedDiscoveredList(),
             )
+            onFailed?.invoke()
         }
     }
 
@@ -759,6 +797,7 @@ class BleHeartRateManager(private val context: Context) {
         devName: String,
         useAutoTransport: Boolean,
         keepOpenIfSilent: Boolean,
+        connectTimeoutMs: Long = 6500L,
     ): ProbeOutcome {
         _live.value = _live.value.copy(
             status = "connecting",
@@ -904,7 +943,7 @@ class BleHeartRateManager(private val context: Context) {
             device.connectGatt(context, false, gattCallback, transport)
         }.getOrNull() ?: return ProbeOutcome.FAILED
 
-        val gattOk = withTimeoutOrNull(6500L) { connectedDef.await() } ?: false
+        val gattOk = withTimeoutOrNull(connectTimeoutMs) { connectedDef.await() } ?: false
         if (!gattOk) {
             runCatching { gatt.disconnect() }
             runCatching { gatt.close() }
@@ -1128,7 +1167,12 @@ class BleHeartRateManager(private val context: Context) {
                 return@launch
             }
             if (deviceAddress.isNotBlank()) {
-                blePrefs.edit().putString(VERIFIED_WATCH_MAC_KEY, deviceAddress).apply()
+                val edit = blePrefs.edit().putString(VERIFIED_WATCH_MAC_KEY, deviceAddress)
+                val currentName = _live.value.deviceName.trim()
+                if (currentName.isNotBlank()) {
+                    edit.putString(VERIFIED_WATCH_NAME_KEY, currentName)
+                }
+                edit.apply()
             }
             recordSample(parsed.bpm, parsed.contactDetected, parsed.rrIntervalsMs)
         }

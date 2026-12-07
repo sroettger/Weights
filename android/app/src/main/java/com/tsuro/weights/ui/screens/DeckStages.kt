@@ -1,9 +1,11 @@
 package com.tsuro.weights.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,11 +74,13 @@ import com.tsuro.weights.ui.theme.LocalDeckColors
 import com.tsuro.weights.ui.theme.TabularMonoStyle
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DeckTopChrome(
     state: WeightsState,
     liveHr: LiveHrSnapshot,
     onBackToOverview: () -> Unit,
+    onQuickConnectWatch: () -> Unit,
     onOpenWearable: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -156,7 +160,7 @@ fun DeckTopChrome(
                 }
             }
 
-            // Center Live HR Pill
+            // Center Live HR Pill (1-tap instant connect to last watch when idle; opens sheet when active or long-pressed)
             val hrZone = liveHr.bpm?.let {
                 ScienceEngine.computeHrZone(it, state.athlete.baselineRhr, state.athlete.maxHr)
             }
@@ -166,11 +170,23 @@ fun DeckTopChrome(
                 liveHr.status == "connecting" || liveHr.status == "connected" -> c.warning
                 else -> c.borderStrong
             }
+            val shortWatch = if (state.wearable.deviceType == "garmin_venu_4s") "Garmin" else "Fitbit"
             Surface(
                 shape = CircleShape,
                 color = if (liveHr.bpm != null) c.successSoft else c.surface1,
                 border = BorderStroke(1.dp, hrBorder),
-                modifier = Modifier.clickable { onOpenWearable() },
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = {
+                            if (liveHr.status == "disconnected") {
+                                onQuickConnectWatch()
+                            } else {
+                                onOpenWearable()
+                            }
+                        },
+                        onLongClick = { onOpenWearable() },
+                    ),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -181,7 +197,7 @@ fun DeckTopChrome(
                         liveHr.bpm != null -> "♥ ${liveHr.bpm} bpm · Z${hrZone?.zone ?: 1}"
                         liveHr.status == "connecting" -> "♥ Pairing…"
                         liveHr.status == "connected" -> "♥ Locking…"
-                        else -> "♥ Watch HR"
+                        else -> "♥ $shortWatch HR"
                     }
                     Text(
                         text = pillText,
