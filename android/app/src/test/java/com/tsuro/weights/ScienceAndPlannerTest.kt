@@ -383,4 +383,128 @@ class ScienceAndPlannerTest {
         assertEquals(74, parsed8Bit!!.bpm)
         assertTrue(parsed8Bit.contactDetected)
     }
+
+    @Test
+    fun vo2MaxIntervalTimelineAndPaceCoachHandleCardiacLagAndSpeedFeedback() {
+        val athlete = AthleteProfile(
+            baselineRhr = 55,
+            todayRhr = 55,
+            maxHr = 185,
+            experience = "intermediate",
+            vo2TreadmillKmh = 12.5,
+        )
+        // Standard 18:00 (1080s) 4x3m VO2max protocol -> 4 x 180s work + 3 x 120s recovery = 7 segments
+        val tlStart = ScienceEngine.buildCardioTimeline(
+            cardioMode = "vo2_4x3",
+            totalDurationSec = 1080,
+            elapsedSec = 25,
+            restingHr = 55,
+            maxHr = 185,
+        )
+        assertEquals(7, tlStart.segments.size)
+        assertEquals(1080, tlStart.segments.sumOf { it.durationSec })
+        assertEquals("work", tlStart.currentSegment.kind)
+        assertEquals(1, tlStart.currentSegment.round)
+        assertEquals(180, tlStart.currentSegment.durationSec)
+        assertEquals(155, tlStart.remainingInSegmentSec)
+        // Karvonen 85-93% HRR for RHR=55, MaxHR=185 (HRR=130): 55 + 110.5 = 166 .. 55 + 120.9 = 176
+        assertEquals(166, tlStart.workTargetMinBpm)
+        assertEquals(176, tlStart.workTargetMaxBpm)
+
+        val baseStep = com.tsuro.weights.model.WorkoutStep(
+            id = "step_vo2",
+            type = "cardio",
+            stationId = "c_treadmill",
+            stationName = "Matrix Treadmill",
+            durationSec = 1080,
+            cardioMode = "vo2_4x3",
+            targetHrZone = "Z4–Z5",
+            cardioHrTrace = listOf(
+                com.tsuro.weights.model.CardioHrPoint(sec = 5, bpm = 132),
+                com.tsuro.weights.model.CardioHrPoint(sec = 25, bpm = 148),
+            ),
+        )
+
+        // 1. At 25s into Interval 1, BPM=148 (< 166): 55s cardiac-lag protection prevents over-sprinting
+        val gEarly = ScienceEngine.evaluateCardioPaceGuidance(
+            step = baseStep,
+            athlete = athlete,
+            timeline = tlStart,
+            liveBpm = 148,
+            timerRunning = true,
+        )
+        assertEquals("ramping", gEarly.status)
+        assertTrue(gEarly.headline.contains("HOLD 12.5 km/h"))
+
+        // 2. At 95s into Interval 1, BPM still plateaued at 148: commands +1.0 km/h speed-up
+        val tlMid = ScienceEngine.buildCardioTimeline("vo2_4x3", 1080, elapsedSec = 95, restingHr = 55, maxHr = 185)
+        val stepMid = baseStep.copy(
+            cardioHrTrace = listOf(
+                com.tsuro.weights.model.CardioHrPoint(sec = 70, bpm = 147),
+                com.tsuro.weights.model.CardioHrPoint(sec = 95, bpm = 148),
+            ),
+        )
+        val gTooSlow = ScienceEngine.evaluateCardioPaceGuidance(
+            step = stepMid,
+            athlete = athlete,
+            timeline = tlMid,
+            liveBpm = 148,
+            timerRunning = true,
+        )
+        assertEquals("speed_up", gTooSlow.status)
+        assertTrue(gTooSlow.headline.contains("+1 km/h") || gTooSlow.headline.contains("+1.0 km/h"))
+
+        // 3. At 120s into Interval 1, BPM=171 (inside 166..176): locks in PERFECT PACE + counts time in VO2 zone
+        val tlInZone = ScienceEngine.buildCardioTimeline("vo2_4x3", 1080, elapsedSec = 120, restingHr = 55, maxHr = 185)
+        val stepInZone = baseStep.copy(
+            cardioHrTrace = (60..120).map { s ->
+                com.tsuro.weights.model.CardioHrPoint(sec = s, bpm = 170)
+            },
+        )
+        val gInZone = ScienceEngine.evaluateCardioPaceGuidance(
+            step = stepInZone,
+            athlete = athlete,
+            timeline = tlInZone,
+            liveBpm = 171,
+            timerRunning = true,
+        )
+        assertEquals("in_zone", gInZone.status)
+        assertTrue(gInZone.headline.contains("PERFECT PACE"))
+        assertEquals(61, gInZone.vo2SecondsBanked)
+
+        // 4. Overshooting ceiling (BPM=183 > 176 + 4) commands slow-down
+        val gRedline = ScienceEngine.evaluateCardioPaceGuidance(
+            step = stepInZone,
+            athlete = athlete,
+            timeline = tlInZone,
+            liveBpm = 183,
+            timerRunning = true,
+        )
+        assertEquals("slow_down", gRedline.status)
+
+        // 5. At 292s (8s left in Recovery 1, right before Interval 2 at 300s): 15s pre-interval belt ramp alert!
+        val tlPreRamp = ScienceEngine.buildCardioTimeline("vo2_4x3", 1080, elapsedSec = 292, restingHr = 55, maxHr = 185)
+        assertEquals("recovery", tlPreRamp.currentSegment.kind)
+        assertTrue(tlPreRamp.isPreWorkRampWindow)
+        assertEquals(8, tlPreRamp.remainingInSegmentSec)
+        val gRamp = ScienceEngine.evaluateCardioPaceGuidance(
+            step = stepInZone,
+            athlete = athlete,
+            timeline = tlPreRamp,
+            liveBpm = 128,
+            timerRunning = true,
+        )
+        assertEquals("ramp_belt_now", gRamp.status)
+        assertTrue(gRamp.headline.contains("RAMP BELT TO 12.5 km/h NOW"))
+
+        // 6. Legacy persisted 15:00 (900s) undone vo2_4x3 step upgrades to 18:00 (1080s) via resnapStateToCatalog
+        val legacyVo2State = WeightsState(
+            activeSession = com.tsuro.weights.model.WorkoutSession(
+                steps = listOf(baseStep.copy(durationSec = 900, targetHrZone = "Z4")),
+            ),
+        )
+        val upgraded = ScienceEngine.resnapStateToCatalog(legacyVo2State)
+        assertEquals(1080, upgraded.activeSession!!.steps.first().durationSec)
+        assertEquals("Z4–Z5", upgraded.activeSession!!.steps.first().targetHrZone)
+    }
 }

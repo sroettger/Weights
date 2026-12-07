@@ -497,6 +497,13 @@ object ScienceEngine {
 
         val nextSession = state.activeSession?.let { sess ->
             val nextSteps = sess.steps.map { st ->
+                if (st.type == "cardio" && !st.done && st.cardioMode == "vo2_4x3" && st.durationSec == 900 && !st.id.startsWith("step_ext_")) {
+                    return@map st.copy(
+                        durationSec = 1080,
+                        targetHrZone = "Z4–Z5",
+                        cue = "4 × 3 min @ Z4–Z5 (85–93% HRR) with 2 min easy Z1–Z2 recovery between intervals",
+                    )
+                }
                 val m = if (st.type == "lift") FloorCatalog.getMachineById(st.stationId) else null
                 if (m == null || m.loadType == "cardio" || m.loadType == "bodyweight") {
                     st
@@ -681,6 +688,471 @@ object ScienceEngine {
             true to "HR $liveBpm > $ceiling bpm (60% HRR) · +15s recovery"
         } else {
             false to ""
+        }
+    }
+
+    // =========================================================================
+    // VO2max 4x3m Interval Timeline & Real-Time Running Speed / Pace Coach
+    // =========================================================================
+
+    data class CardioSegment(
+        val index: Int,
+        val kind: String, // "work" | "recovery" | "steady" | "warmup"
+        val round: Int,
+        val totalRounds: Int,
+        val label: String,
+        val shortLabel: String,
+        val startSec: Int,
+        val endSec: Int,
+        val durationSec: Int,
+        val targetMinBpm: Int,
+        val targetMaxBpm: Int,
+    )
+
+    data class CardioTimelineSnapshot(
+        val segments: List<CardioSegment>,
+        val currentSegment: CardioSegment,
+        val nextSegment: CardioSegment?,
+        val elapsedTotalSec: Int,
+        val remainingTotalSec: Int,
+        val elapsedInSegmentSec: Int,
+        val remainingInSegmentSec: Int,
+        val isPreWorkRampWindow: Boolean,
+        val workTargetMinBpm: Int,
+        val workTargetMaxBpm: Int,
+    )
+
+    data class CardioPaceGuidance(
+        val status: String, // "in_zone" | "ramping" | "speed_up" | "speed_up_small" | "slow_down" | "recovery" | "ramp_belt_now" | "no_hr"
+        val headline: String,
+        val subtext: String,
+        val prescribedSpeedLabel: String,
+        val baseWorkKmh: Double,
+        val recoveryKmh: Double,
+        val targetMinBpm: Int,
+        val targetMaxBpm: Int,
+        val vo2SecondsBanked: Int,
+    )
+
+    fun defaultVo2TreadmillKmh(athlete: AthleteProfile): Double {
+        if (athlete.vo2TreadmillKmh >= 5.0) {
+            return (round(athlete.vo2TreadmillKmh * 2.0) / 2.0).coerceIn(6.0, 22.0)
+        }
+        val rhr = athlete.baselineRhr.coerceIn(40, 95)
+        val mhr = max(rhr + 45, athlete.maxHr)
+        val estVo2Max = athlete.vo2Max?.takeIf { it in 25.0..85.0 }
+            ?: (15.3 * mhr.toDouble() / rhr.toDouble()).coerceIn(34.0, 62.0)
+        val expAdj = when (athlete.experience) {
+            "beginner" -> 0.88
+            "experienced" -> 1.04
+            else -> 0.96
+        }
+        // ACSM running equation @ 88% VO2max on 1.5% treadmill incline: VO2 = 0.2135 * v(m/min) + 3.5
+        val targetVo2 = estVo2Max * 0.88 * expAdj
+        val metersPerMin = max(110.0, (targetVo2 - 3.5) / 0.2135)
+        val rawKmh = metersPerMin * 0.06
+        return (round(rawKmh * 2.0) / 2.0).coerceIn(8.5, 17.5)
+    }
+
+    fun defaultZone2TreadmillKmh(athlete: AthleteProfile): Double {
+        if (athlete.zone2TreadmillKmh >= 4.0) {
+            return (round(athlete.zone2TreadmillKmh * 2.0) / 2.0).coerceIn(4.5, 16.0)
+        }
+        val vo2Kmh = defaultVo2TreadmillKmh(athlete)
+        return (round((vo2Kmh * 0.72) * 2.0) / 2.0).coerceIn(6.5, 12.0)
+    }
+
+    fun formatPaceMinPerKm(kmh: Double): String {
+        if (kmh <= 1.0) return "—"
+        val totalSecPerKm = (3600.0 / kmh).roundToInt()
+        val mins = totalSecPerKm / 60
+        val secs = totalSecPerKm % 60
+        return String.format(Locale.US, "%d:%02d/km", mins, secs)
+    }
+
+    fun buildCardioTimeline(
+        cardioMode: String,
+        totalDurationSec: Int,
+        elapsedSec: Int,
+        restingHr: Int,
+        maxHr: Int,
+    ): CardioTimelineSnapshot {
+        val total = max(60, totalDurationSec)
+        val clampedElapsed = elapsedSec.coerceIn(0, total)
+        val rhr = restingHr.coerceIn(38, 105)
+        val mhr = max(rhr + 45, maxHr)
+        val hrr = (mhr - rhr).toDouble()
+
+        val vo2Min = (rhr + 0.85 * hrr).roundToInt()
+        val vo2Max = (rhr + 0.93 * hrr).roundToInt()
+        val recMin = (rhr + 0.50 * hrr).roundToInt()
+        val recMax = (rhr + 0.66 * hrr).roundToInt()
+        val z2Min = (rhr + 0.60 * hrr).roundToInt()
+        val z2Max = (rhr + 0.70 * hrr).roundToInt()
+
+        val segments = mutableListOf<CardioSegment>()
+        if (cardioMode == "vo2_4x3") {
+            // 4 rounds for >= 14 min (standard 18:00 = 4 × 3:00 HARD + 3 × 2:00 RECOVERY);
+            // 3 rounds for 11..13 min bonus extension (e.g. 12:00 = 3 × 3:00 HARD + 2 × 1:30 RECOVERY)
+            val rounds = if (total in 660..839) 3 else 4
+            val workWeight = 180.0
+            val recWeight = if (rounds == 3) 90.0 else 120.0
+            val weights = mutableListOf<Pair<String, Double>>()
+            for (r in 1..rounds) {
+                weights += "work" to workWeight
+                if (r < rounds) weights += "recovery" to recWeight
+            }
+            val weightSum = weights.sumOf { it.second }
+            var cursor = 0
+            var workRound = 0
+            var recRound = 0
+            weights.forEachIndexed { idx, (kind, w) ->
+                val dur = if (idx == weights.lastIndex) {
+                    max(15, total - cursor)
+                } else {
+                    max(15, (total * (w / weightSum)).roundToInt())
+                }
+                val start = cursor
+                val end = (cursor + dur).coerceAtMost(total)
+                cursor = end
+                if (kind == "work") {
+                    workRound += 1
+                    val suffix = if (workRound == rounds) "FINAL PUSH" else "VO₂ HARD"
+                    segments += CardioSegment(
+                        index = idx,
+                        kind = "work",
+                        round = workRound,
+                        totalRounds = rounds,
+                        label = "INTERVAL $workRound/$rounds · $suffix",
+                        shortLabel = "I$workRound",
+                        startSec = start,
+                        endSec = end,
+                        durationSec = max(1, end - start),
+                        targetMinBpm = vo2Min,
+                        targetMaxBpm = vo2Max,
+                    )
+                } else {
+                    recRound += 1
+                    segments += CardioSegment(
+                        index = idx,
+                        kind = "recovery",
+                        round = recRound,
+                        totalRounds = rounds - 1,
+                        label = "RECOVERY $recRound/${rounds - 1} · EASY WALK / JOG",
+                        shortLabel = "R$recRound",
+                        startSec = start,
+                        endSec = end,
+                        durationSec = max(1, end - start),
+                        targetMinBpm = recMin,
+                        targetMaxBpm = recMax,
+                    )
+                }
+            }
+        } else if (cardioMode == "warmup") {
+            segments += CardioSegment(
+                index = 0,
+                kind = "warmup",
+                round = 1,
+                totalRounds = 1,
+                label = "WARM-UP · PROGRESSIVE PULSE RAISE",
+                shortLabel = "WU",
+                startSec = 0,
+                endSec = total,
+                durationSec = total,
+                targetMinBpm = recMin,
+                targetMaxBpm = z2Max,
+            )
+        } else {
+            segments += CardioSegment(
+                index = 0,
+                kind = "steady",
+                round = 1,
+                totalRounds = 1,
+                label = "ZONE 2 · AEROBIC BASE",
+                shortLabel = "Z2",
+                startSec = 0,
+                endSec = total,
+                durationSec = total,
+                targetMinBpm = z2Min,
+                targetMaxBpm = z2Max,
+            )
+        }
+
+        val currentIdx = segments.indexOfFirst { clampedElapsed < it.endSec }
+            .takeIf { it >= 0 } ?: segments.lastIndex
+        val cur = segments[currentIdx]
+        val next = segments.getOrNull(currentIdx + 1)
+        val inSegElapsed = (clampedElapsed - cur.startSec).coerceIn(0, cur.durationSec)
+        val inSegRem = (cur.endSec - clampedElapsed).coerceAtLeast(0)
+        val isPreWorkRamp = cur.kind == "recovery" && next?.kind == "work" && inSegRem in 1..15
+
+        val primaryMin = if (cardioMode == "vo2_4x3") vo2Min else cur.targetMinBpm
+        val primaryMax = if (cardioMode == "vo2_4x3") vo2Max else cur.targetMaxBpm
+
+        return CardioTimelineSnapshot(
+            segments = segments,
+            currentSegment = cur,
+            nextSegment = next,
+            elapsedTotalSec = clampedElapsed,
+            remainingTotalSec = (total - clampedElapsed).coerceAtLeast(0),
+            elapsedInSegmentSec = inSegElapsed,
+            remainingInSegmentSec = inSegRem,
+            isPreWorkRampWindow = isPreWorkRamp,
+            workTargetMinBpm = primaryMin,
+            workTargetMaxBpm = primaryMax,
+        )
+    }
+
+    fun computeTimeInTargetSeconds(
+        trace: List<com.tsuro.weights.model.CardioHrPoint>,
+        minBpm: Int,
+        maxBpm: Int? = null,
+    ): Int {
+        if (trace.isEmpty()) return 0
+        var total = 0
+        for (i in trace.indices) {
+            val pt = trace[i]
+            val matches = pt.bpm >= minBpm && (maxBpm == null || pt.bpm <= maxBpm)
+            if (matches) {
+                val dt = if (i == 0) 1 else (pt.sec - trace[i - 1].sec).coerceIn(1, 5)
+                total += dt
+            }
+        }
+        return total
+    }
+
+    fun evaluateCardioPaceGuidance(
+        step: com.tsuro.weights.model.WorkoutStep,
+        athlete: AthleteProfile,
+        timeline: CardioTimelineSnapshot,
+        liveBpm: Int?,
+        timerRunning: Boolean,
+    ): CardioPaceGuidance {
+        val seg = timeline.currentSegment
+        val isTreadmill = step.stationId == "c_treadmill"
+        val isVo2 = step.cardioMode == "vo2_4x3"
+        val workKmh = if (isVo2) defaultVo2TreadmillKmh(athlete) else defaultZone2TreadmillKmh(athlete)
+        val recKmh = (round((workKmh * 0.50) * 2.0) / 2.0).coerceIn(4.5, 8.0)
+
+        val workPrescription = when (step.stationId) {
+            "c_treadmill" -> {
+                val incl = if (isVo2) "1.5% incl" else "1.0% incl"
+                "${formatKgNumber(workKmh)} km/h (${formatPaceMinPerKm(workKmh)} · $incl)"
+            }
+            "c_climbmill" -> if (isVo2) "Level 11–14 (85–105 SPM)" else "Level 6–8 (60–75 SPM)"
+            "c_rower" -> if (isVo2) "1:52–2:02 /500m (28–30 spm)" else "2:15–2:25 /500m (20–22 spm)"
+            else -> if (isVo2) "Level 13–16 (85–95 RPM)" else "Level 7–9 (75–85 RPM)"
+        }
+        val recPrescription = when (step.stationId) {
+            "c_treadmill" -> "${formatKgNumber(recKmh)} km/h (${formatPaceMinPerKm(recKmh)} easy walk/jog)"
+            "c_climbmill" -> "Level 4–5 slow step"
+            "c_rower" -> "2:30+ /500m light paddle"
+            else -> "Level 4–6 easy spin"
+        }
+
+        val vo2Banked = computeTimeInTargetSeconds(
+            trace = step.cardioHrTrace,
+            minBpm = timeline.workTargetMinBpm,
+            maxBpm = null,
+        )
+
+        // 1. Pre-Interval 15s Belt Ramp Alert (during end of Recovery before next 3m VO2 interval)
+        if (timerRunning && timeline.isPreWorkRampWindow) {
+            val nextRound = timeline.nextSegment?.round ?: (seg.round + 1)
+            val action = if (isTreadmill) {
+                "⚡ RAMP BELT TO ${formatKgNumber(workKmh)} km/h NOW (${timeline.remainingInSegmentSec}s)"
+            } else {
+                "⚡ RAMP TO $workPrescription IN ${timeline.remainingInSegmentSec}s"
+            }
+            return CardioPaceGuidance(
+                status = "ramp_belt_now",
+                headline = action,
+                subtext = "Bring speed up early so you hit Interval $nextRound/${timeline.nextSegment?.totalRounds ?: 4} at full pace!",
+                prescribedSpeedLabel = workPrescription,
+                baseWorkKmh = workKmh,
+                recoveryKmh = recKmh,
+                targetMinBpm = timeline.workTargetMinBpm,
+                targetMaxBpm = timeline.workTargetMaxBpm,
+                vo2SecondsBanked = vo2Banked,
+            )
+        }
+
+        // 2. Active Recovery Valley between VO2 intervals
+        if (seg.kind == "recovery") {
+            val hrNote = if (liveBpm != null && liveBpm > 0) {
+                if (timeline.elapsedInSegmentSec >= 55 && liveBpm > seg.targetMaxBpm + 12) {
+                    val slowWalk = if (isTreadmill) "Walk at 4.5–5.0 km/h" else "Drop resistance lower"
+                    "$slowWalk · HR still $liveBpm bpm (aim <${seg.targetMaxBpm} bpm before next push)"
+                } else {
+                    "Recovering at $liveBpm bpm → aim <${seg.targetMaxBpm} bpm · deep belly breaths"
+                }
+            } else {
+                "2 min active recovery · slow nasal/belly breaths before next 3m push"
+            }
+            return CardioPaceGuidance(
+                status = "recovery",
+                headline = if (isTreadmill) "💨 EASY WALK / JOG · ${formatKgNumber(recKmh)} km/h" else "💨 ACTIVE RECOVERY · $recPrescription",
+                subtext = hrNote,
+                prescribedSpeedLabel = recPrescription,
+                baseWorkKmh = workKmh,
+                recoveryKmh = recKmh,
+                targetMinBpm = seg.targetMinBpm,
+                targetMaxBpm = seg.targetMaxBpm,
+                vo2SecondsBanked = vo2Banked,
+            )
+        }
+
+        // 3. No live BLE Heart Rate yet -> clear RPE + concrete speed target
+        if (liveBpm == null || liveBpm <= 0) {
+            val headline = if (isVo2) {
+                "RUN @ $workPrescription"
+            } else {
+                "CRUISE @ $workPrescription"
+            }
+            val sub = if (isVo2) {
+                "Target ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm (RPE 8.5/10 · fast 2-2 rhythm, max 2–3 words) · Tap ♥ above for live HR coaching"
+            } else {
+                "Target ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm (full-sentence nasal-breathing pace) · Tap ♥ above for live HR graph"
+            }
+            return CardioPaceGuidance(
+                status = "no_hr",
+                headline = headline,
+                subtext = sub,
+                prescribedSpeedLabel = workPrescription,
+                baseWorkKmh = workKmh,
+                recoveryKmh = recKmh,
+                targetMinBpm = seg.targetMinBpm,
+                targetMaxBpm = seg.targetMaxBpm,
+                vo2SecondsBanked = vo2Banked,
+            )
+        }
+
+        // 4. Live Heart-Rate-Guided Speed Feedback (with 20s HR slope & 55s cardiac-lag protection!)
+        val recentRef = step.cardioHrTrace.lastOrNull { it.sec <= timeline.elapsedTotalSec - 18 }
+        val hrDelta20s = if (recentRef != null) liveBpm - recentRef.bpm else 0
+        val redlineBpm = seg.targetMaxBpm + if (isVo2) 4 else 5
+
+        if (isVo2 && timerRunning && timeline.elapsedInSegmentSec < 55) {
+            return when {
+                liveBpm > redlineBpm -> CardioPaceGuidance(
+                    status = "slow_down",
+                    headline = if (isTreadmill) "↓ SLOW DOWN −0.5 to −1.0 km/h" else "↓ EASE PACE SLIGHTLY",
+                    subtext = "Already $liveBpm bpm (<1m in) — trim speed so you don't blow up before 3:00!",
+                    prescribedSpeedLabel = workPrescription,
+                    baseWorkKmh = workKmh,
+                    recoveryKmh = recKmh,
+                    targetMinBpm = seg.targetMinBpm,
+                    targetMaxBpm = seg.targetMaxBpm,
+                    vo2SecondsBanked = vo2Banked,
+                )
+                liveBpm >= seg.targetMinBpm -> CardioPaceGuidance(
+                    status = "in_zone",
+                    headline = if (isTreadmill) "✓ IN VO₂ ZONE · HOLD ${formatKgNumber(workKmh)} km/h" else "✓ IN VO₂ ZONE · HOLD PACE",
+                    subtext = "Locked at $liveBpm bpm (${seg.targetMinBpm}–${seg.targetMaxBpm} bpm) — hold smooth stride!",
+                    prescribedSpeedLabel = workPrescription,
+                    baseWorkKmh = workKmh,
+                    recoveryKmh = recKmh,
+                    targetMinBpm = seg.targetMinBpm,
+                    targetMaxBpm = seg.targetMaxBpm,
+                    vo2SecondsBanked = vo2Banked,
+                )
+                else -> {
+                    val slopeTag = if (hrDelta20s >= 3) " · climbing +$hrDelta20s bpm" else ""
+                    CardioPaceGuidance(
+                        status = "ramping",
+                        headline = if (isTreadmill) "⏳ HOLD ${formatKgNumber(workKmh)} km/h · HR CATCHING UP" else "⏳ HOLD PACE · HR RAMPING",
+                        subtext = "Normal ~55s cardiac lag ($liveBpm → ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm$slopeTag) — don't over-sprint!",
+                        prescribedSpeedLabel = workPrescription,
+                        baseWorkKmh = workKmh,
+                        recoveryKmh = recKmh,
+                        targetMinBpm = seg.targetMinBpm,
+                        targetMaxBpm = seg.targetMaxBpm,
+                        vo2SecondsBanked = vo2Banked,
+                    )
+                }
+            }
+        }
+
+        // Steady-state evaluation (>= 55s into VO2 interval, or Zone 2 / Warm-up)
+        return when {
+            liveBpm > redlineBpm -> {
+                val targetDown = formatKgNumber(max(5.0, workKmh - 0.8))
+                CardioPaceGuidance(
+                    status = "slow_down",
+                    headline = if (isTreadmill) "↓ SLOW DOWN −0.5 to −1.0 km/h (→ ~$targetDown)" else "↓ EASE RESISTANCE / PACE",
+                    subtext = "HR $liveBpm bpm exceeds ${seg.targetMaxBpm} bpm ceiling — back off slightly to stay aerobic",
+                    prescribedSpeedLabel = workPrescription,
+                    baseWorkKmh = workKmh,
+                    recoveryKmh = recKmh,
+                    targetMinBpm = seg.targetMinBpm,
+                    targetMaxBpm = seg.targetMaxBpm,
+                    vo2SecondsBanked = vo2Banked,
+                )
+            }
+            liveBpm > seg.targetMaxBpm -> {
+                val targetDown = formatKgNumber(max(5.0, workKmh - 0.5))
+                CardioPaceGuidance(
+                    status = "slow_down",
+                    headline = if (isTreadmill) "↓ TRIM −0.5 km/h (→ $targetDown km/h)" else "↓ TRIM PACE SLIGHTLY",
+                    subtext = "HR $liveBpm bpm slightly above ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm target band",
+                    prescribedSpeedLabel = workPrescription,
+                    baseWorkKmh = workKmh,
+                    recoveryKmh = recKmh,
+                    targetMinBpm = seg.targetMinBpm,
+                    targetMaxBpm = seg.targetMaxBpm,
+                    vo2SecondsBanked = vo2Banked,
+                )
+            }
+            liveBpm >= seg.targetMinBpm -> CardioPaceGuidance(
+                status = "in_zone",
+                headline = if (isTreadmill) "✓ PERFECT PACE · HOLD ${formatKgNumber(workKmh)} km/h" else "✓ IN TARGET ZONE · HOLD PACE",
+                subtext = "Sweet spot $liveBpm bpm inside ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm — banking peak adaptation!",
+                prescribedSpeedLabel = workPrescription,
+                baseWorkKmh = workKmh,
+                recoveryKmh = recKmh,
+                targetMinBpm = seg.targetMinBpm,
+                targetMaxBpm = seg.targetMaxBpm,
+                vo2SecondsBanked = vo2Banked,
+            )
+            liveBpm >= seg.targetMinBpm - 5 && hrDelta20s >= 3 -> CardioPaceGuidance(
+                status = "ramping",
+                headline = if (isTreadmill) "↗ ALMOST IN ZONE · HOLD ${formatKgNumber(workKmh)} km/h" else "↗ RISING INTO ZONE · HOLD",
+                subtext = "$liveBpm bpm (+${hrDelta20s} bpm) entering ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm target band",
+                prescribedSpeedLabel = workPrescription,
+                baseWorkKmh = workKmh,
+                recoveryKmh = recKmh,
+                targetMinBpm = seg.targetMinBpm,
+                targetMaxBpm = seg.targetMaxBpm,
+                vo2SecondsBanked = vo2Banked,
+            )
+            liveBpm >= seg.targetMinBpm - 6 -> {
+                val nextUp = formatKgNumber(workKmh + 0.5)
+                CardioPaceGuidance(
+                    status = "speed_up_small",
+                    headline = if (isTreadmill) "↑ SPEED UP +0.5 km/h (→ $nextUp km/h)" else "↑ NUDGE PACE UP SLIGHTLY",
+                    subtext = "HR plateaued at $liveBpm bpm — add +0.5 km/h to reach ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm",
+                    prescribedSpeedLabel = workPrescription,
+                    baseWorkKmh = workKmh,
+                    recoveryKmh = recKmh,
+                    targetMinBpm = seg.targetMinBpm,
+                    targetMaxBpm = seg.targetMaxBpm,
+                    vo2SecondsBanked = vo2Banked,
+                )
+            }
+            else -> {
+                val nextUp = formatKgNumber(workKmh + 1.0)
+                CardioPaceGuidance(
+                    status = "speed_up",
+                    headline = if (isTreadmill) "↑ SPEED UP +1.0 km/h (→ $nextUp km/h)" else "↑ INCREASE SPEED / LEVEL",
+                    subtext = "HR $liveBpm bpm is ${seg.targetMinBpm - liveBpm} bpm below ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm target",
+                    prescribedSpeedLabel = workPrescription,
+                    baseWorkKmh = workKmh,
+                    recoveryKmh = recKmh,
+                    targetMinBpm = seg.targetMinBpm,
+                    targetMaxBpm = seg.targetMaxBpm,
+                    vo2SecondsBanked = vo2Banked,
+                )
+            }
         }
     }
 }

@@ -20,6 +20,7 @@ import com.tsuro.weights.hardware.LiveHrSnapshot
 import com.tsuro.weights.hardware.MotherboardBleManager
 import com.tsuro.weights.hardware.MotherboardSnapshot
 import com.tsuro.weights.hardware.SoundAndHaptics
+import com.tsuro.weights.model.CardioHrPoint
 import com.tsuro.weights.model.FloorOverride
 import com.tsuro.weights.model.FormNote
 import com.tsuro.weights.model.FriendEntry
@@ -37,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 class WeightsViewModel(application: Application) : AndroidViewModel(application) {
@@ -85,6 +87,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     var isAppForegrounded: Boolean = true
     private var toastJob: Job? = null
     private var lastTickedSecond: Int = -1
+    private var lastVo2SegmentKey: String = ""
+    private var lastVo2SegTickSecond: Int = -1
+    private var lastRecordedCardioSec: Int = -1
 
     init {
         bleHr.isRestingProvider = {
@@ -244,6 +249,83 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             soundAndHaptics.playCountdownTick(s.settings.sound)
         }
 
+        var workingState = s
+
+        // 1 Hz Cardio / VO2max HR Trace Recording & 4x3m Interval Transition Chimes
+        if (t.mode == "cardio" || t.mode == "warmup") {
+            val sess = workingState.activeSession
+            val stepIdx = sess?.currentStepIndex ?: -1
+            val activeStep = sess?.steps?.getOrNull(stepIdx)
+            if (sess != null && activeStep != null && (activeStep.type == "cardio" || activeStep.type == "warmup")) {
+                val totalDur = max(60, t.durationSec)
+                val elapsedSec = (totalDur - remSec).coerceIn(0, totalDur)
+                val liveBpm = bleHr.live.value.bpm
+
+                if (elapsedSec != lastRecordedCardioSec) {
+                    lastRecordedCardioSec = elapsedSec
+                    if (liveBpm != null && liveBpm in 38..225) {
+                        val prevTrace = activeStep.cardioHrTrace
+                        val nextTrace = if (prevTrace.isNotEmpty() && prevTrace.last().sec >= elapsedSec) {
+                            prevTrace.dropLast(1) + CardioHrPoint(sec = elapsedSec, bpm = liveBpm)
+                        } else {
+                            (prevTrace + CardioHrPoint(sec = elapsedSec, bpm = liveBpm)).takeLast(1800)
+                        }
+                        val nextSteps = sess.steps.toMutableList().also {
+                            it[stepIdx] = activeStep.copy(cardioHrTrace = nextTrace)
+                        }
+                        workingState = workingState.copy(activeSession = sess.copy(steps = nextSteps))
+                        if (remMs > 0L) {
+                            if (elapsedSec % 15 == 0) {
+                                commit(workingState, touchUpdatedAt = false)
+                            } else {
+                                _state.value = workingState
+                            }
+                        }
+                    }
+                }
+
+                if (activeStep.cardioMode == "vo2_4x3" && remSec > 0) {
+                    val rhr = workingState.athlete.todayRhr.takeIf { it in 38..105 }
+                        ?: workingState.athlete.baselineRhr.coerceIn(40, 100)
+                    val tl = ScienceEngine.buildCardioTimeline(
+                        cardioMode = activeStep.cardioMode,
+                        totalDurationSec = totalDur,
+                        elapsedSec = elapsedSec,
+                        restingHr = rhr,
+                        maxHr = workingState.athlete.maxHr,
+                    )
+                    if (tl.remainingInSegmentSec in 1..3 && remSec > 3 && tl.remainingInSegmentSec != lastVo2SegTickSecond) {
+                        lastVo2SegTickSecond = tl.remainingInSegmentSec
+                        soundAndHaptics.playCountdownTick(workingState.settings.sound)
+                    } else if (tl.remainingInSegmentSec > 3) {
+                        lastVo2SegTickSecond = -1
+                    }
+
+                    val segKey = "${activeStep.id}:${tl.currentSegment.index}"
+                    if (lastVo2SegmentKey.isEmpty()) {
+                        lastVo2SegmentKey = segKey
+                    } else if (lastVo2SegmentKey != segKey) {
+                        val sameStep = lastVo2SegmentKey.startsWith("${activeStep.id}:")
+                        lastVo2SegmentKey = segKey
+                        lastVo2SegTickSecond = -1
+                        if (sameStep) {
+                            if (tl.currentSegment.kind == "work") {
+                                soundAndHaptics.playGripSwitchAlert(workingState.settings.sound)
+                                showToast("🔥 ${tl.currentSegment.label}")
+                            } else {
+                                soundAndHaptics.playRestComplete(
+                                    soundEnabled = workingState.settings.sound,
+                                    stationTitle = tl.currentSegment.label,
+                                    showBackgroundAlert = !isAppForegrounded,
+                                )
+                                showToast("💨 ${tl.currentSegment.label}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Asymmetric HR Rest Brake at <= 1s remaining in rest mode
         if (t.mode == "rest" && remSec <= 1) {
             val elapsedSec = (((now - (t.startedAt ?: now)) / 1000.0).roundToInt()).coerceAtLeast(0)
@@ -252,9 +334,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 elapsedRestSec = elapsedSec,
                 remainingRestSec = remSec,
                 hrExtensions = t.hrExtensions,
-                restingHr = s.athlete.baselineRhr,
-                maxHr = s.athlete.maxHr,
-                autoExtendEnabled = s.settings.hrAutoExtendRest,
+                restingHr = workingState.athlete.baselineRhr,
+                maxHr = workingState.athlete.maxHr,
+                autoExtendEnabled = workingState.settings.hrAutoExtendRest,
             )
             if (shouldExtend) {
                 lastTickedSecond = -1
@@ -264,7 +346,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     hrExtensions = t.hrExtensions + 1,
                     hrReason = reason,
                 )
-                commit(s.copy(timer = extended), touchUpdatedAt = false)
+                commit(workingState.copy(timer = extended), touchUpdatedAt = false)
                 showToast(reason)
                 return
             }
@@ -272,20 +354,23 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
         if (remMs <= 0L && !t.notifiedComplete) {
             lastTickedSecond = -1
-            val activeStep = s.activeSession?.steps?.getOrNull(s.activeSession.currentStepIndex)
+            lastVo2SegmentKey = ""
+            lastVo2SegTickSecond = -1
+            lastRecordedCardioSec = -1
+            val activeStep = workingState.activeSession?.steps?.getOrNull(workingState.activeSession.currentStepIndex)
             soundAndHaptics.playRestComplete(
-                soundEnabled = s.settings.sound,
+                soundEnabled = workingState.settings.sound,
                 stationTitle = activeStep?.stationName ?: "Next Set Ready",
                 showBackgroundAlert = !isAppForegrounded,
             )
             if (t.mode == "rest") {
                 val cleared = TimerState(running = false)
-                val nextSession = s.activeSession?.copy(phase = "active")
-                commit(s.copy(timer = cleared, activeSession = nextSession), touchUpdatedAt = false)
+                val nextSession = workingState.activeSession?.copy(phase = "active")
+                commit(workingState.copy(timer = cleared, activeSession = nextSession), touchUpdatedAt = false)
             } else {
                 // Warm-up or Cardio timer hit 0:00 -> keep complete state visible until user taps Next Station
                 val finishedTimer = t.copy(running = false, notifiedComplete = true)
-                commit(s.copy(timer = finishedTimer), touchUpdatedAt = false)
+                commit(workingState.copy(timer = finishedTimer), touchUpdatedAt = false)
             }
         }
     }
@@ -529,9 +614,18 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun startTimedStepClock() {
         val cur = _state.value
         val sess = cur.activeSession ?: return
-        val step = sess.steps.getOrNull(sess.currentStepIndex) ?: return
+        val stepIdx = sess.currentStepIndex
+        val step = sess.steps.getOrNull(stepIdx) ?: return
         val now = System.currentTimeMillis()
         lastTickedSecond = -1
+        lastVo2SegmentKey = "${step.id}:0"
+        lastVo2SegTickSecond = -1
+        lastRecordedCardioSec = -1
+        val nextSteps = if (step.cardioHrTrace.isNotEmpty()) {
+            sess.steps.toMutableList().also { it[stepIdx] = step.copy(cardioHrTrace = emptyList()) }
+        } else {
+            sess.steps
+        }
         val nextTimer = TimerState(
             running = true,
             paused = false,
@@ -541,8 +635,107 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             endTime = now + step.durationSec * 1000L,
             label = step.stationName,
         )
+        commit(cur.copy(activeSession = sess.copy(steps = nextSteps), timer = nextTimer), touchUpdatedAt = false)
+        refreshTimerDisplay()
+    }
+
+    fun togglePauseTimedStepClock() {
+        val cur = _state.value
+        val t = cur.timer
+        if (!t.running || (t.mode != "warmup" && t.mode != "cardio")) return
+        val now = System.currentTimeMillis()
+        val nextTimer = if (t.paused) {
+            val remMs = (t.pausedRemainingMs ?: (t.durationSec * 1000L)).coerceAtLeast(1000L)
+            t.copy(
+                paused = false,
+                pausedRemainingMs = null,
+                endTime = now + remMs,
+            )
+        } else {
+            val remMs = max(0L, (t.endTime ?: now) - now)
+            t.copy(
+                paused = true,
+                pausedRemainingMs = remMs,
+            )
+        }
         commit(cur.copy(timer = nextTimer), touchUpdatedAt = false)
         refreshTimerDisplay()
+    }
+
+    fun jumpCardioSegment(deltaSegments: Int = 1) {
+        val cur = _state.value
+        val t = cur.timer
+        val sess = cur.activeSession ?: return
+        val stepIdx = sess.currentStepIndex
+        val step = sess.steps.getOrNull(stepIdx) ?: return
+        if (!t.running || (t.mode != "cardio" && t.mode != "warmup")) return
+        val now = System.currentTimeMillis()
+        val remMs = if (t.paused) {
+            t.pausedRemainingMs ?: 0L
+        } else {
+            max(0L, (t.endTime ?: now) - now)
+        }
+        val remSec = ceil(remMs / 1000.0).toInt()
+        val totalDur = max(60, t.durationSec)
+        val elapsedSec = (totalDur - remSec).coerceIn(0, totalDur)
+        val rhr = cur.athlete.todayRhr.takeIf { it in 38..105 } ?: cur.athlete.baselineRhr.coerceIn(40, 100)
+        val tl = ScienceEngine.buildCardioTimeline(
+            cardioMode = step.cardioMode,
+            totalDurationSec = totalDur,
+            elapsedSec = elapsedSec,
+            restingHr = rhr,
+            maxHr = cur.athlete.maxHr,
+        )
+        val targetSeg = tl.segments.getOrNull(tl.currentSegment.index + deltaSegments)
+        if (targetSeg == null) {
+            completeTimedOrSkippedStep()
+            return
+        }
+        val newRemSec = (totalDur - targetSeg.startSec).coerceAtLeast(1)
+        lastTickedSecond = -1
+        lastVo2SegTickSecond = -1
+        lastVo2SegmentKey = "${step.id}:${targetSeg.index}"
+        lastRecordedCardioSec = -1
+        val nextTimer = if (t.paused) {
+            t.copy(pausedRemainingMs = newRemSec * 1000L)
+        } else {
+            t.copy(endTime = now + newRemSec * 1000L)
+        }
+        val nextSteps = if (deltaSegments < 0 && step.cardioHrTrace.isNotEmpty()) {
+            sess.steps.toMutableList().also {
+                it[stepIdx] = step.copy(cardioHrTrace = step.cardioHrTrace.filter { pt -> pt.sec < targetSeg.startSec })
+            }
+        } else {
+            sess.steps
+        }
+        commit(cur.copy(activeSession = sess.copy(steps = nextSteps), timer = nextTimer), touchUpdatedAt = false)
+        refreshTimerDisplay()
+        if (targetSeg.kind == "work") {
+            soundAndHaptics.playGripSwitchAlert(cur.settings.sound)
+        } else {
+            soundAndHaptics.playRestComplete(cur.settings.sound, targetSeg.label, false)
+        }
+        showToast(targetSeg.label)
+    }
+
+    fun nudgeCardioSpeedKmh(deltaKmh: Double, isVo2: Boolean) {
+        val cur = _state.value
+        val base = if (isVo2) {
+            ScienceEngine.defaultVo2TreadmillKmh(cur.athlete)
+        } else {
+            ScienceEngine.defaultZone2TreadmillKmh(cur.athlete)
+        }
+        val nextKmh = if (isVo2) {
+            (round((base + deltaKmh) * 2.0) / 2.0).coerceIn(6.0, 22.0)
+        } else {
+            (round((base + deltaKmh) * 2.0) / 2.0).coerceIn(4.5, 16.0)
+        }
+        val nextAthlete = if (isVo2) {
+            cur.athlete.copy(vo2TreadmillKmh = nextKmh)
+        } else {
+            cur.athlete.copy(zone2TreadmillKmh = nextKmh)
+        }
+        commit(cur.copy(athlete = nextAthlete))
     }
 
     fun adjustRunningTimer(deltaSec: Int) {
@@ -550,9 +743,15 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val t = cur.timer
         if (!t.running) return
         val now = System.currentTimeMillis()
-        val nextEnd = max(now + 1000L, (t.endTime ?: now) + deltaSec * 1000L)
         val nextDur = max(15, t.durationSec + deltaSec)
-        commit(cur.copy(timer = t.copy(endTime = nextEnd, durationSec = nextDur)), touchUpdatedAt = false)
+        val nextTimer = if (t.paused) {
+            val nextPausedRem = max(1000L, (t.pausedRemainingMs ?: 0L) + deltaSec * 1000L)
+            t.copy(pausedRemainingMs = nextPausedRem, durationSec = nextDur)
+        } else {
+            val nextEnd = max(now + 1000L, (t.endTime ?: now) + deltaSec * 1000L)
+            t.copy(endTime = nextEnd, durationSec = nextDur)
+        }
+        commit(cur.copy(timer = nextTimer), touchUpdatedAt = false)
         refreshTimerDisplay()
     }
 
@@ -573,6 +772,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val cur = _state.value
         val sess = cur.activeSession ?: return
         soundAndHaptics.cancelRestNotification()
+        lastVo2SegmentKey = ""
+        lastVo2SegTickSecond = -1
+        lastRecordedCardioSec = -1
         val updated = PlannerEngine.completeCurrentStep(sess)
         commit(cur.copy(activeSession = updated, timer = TimerState(running = false)))
         refreshTimerDisplay()

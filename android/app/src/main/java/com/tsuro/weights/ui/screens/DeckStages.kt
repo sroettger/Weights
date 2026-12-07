@@ -854,19 +854,21 @@ fun ActiveDeckStage(
                     }
                 }
 
-                // Coach Cue or Live Adaptation Banner
-                val bannerText = step.adaptationBanner.ifBlank { step.cue }
-                Surface(
-                    shape = RoundedCornerShape(11.dp),
-                    color = if (step.adaptationBanner.isNotBlank()) c.accentSoft else c.surface2.copy(alpha = 0.65f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = bannerText,
-                        fontSize = 12.sp,
-                        color = if (step.adaptationBanner.isNotBlank()) c.accent else c.textSecondary,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                    )
+                // Coach Cue or Live Adaptation Banner (hidden on Cardio/Warmup unless an adaptation banner is active, maximizing HR graph height)
+                if (step.type == "lift" || step.adaptationBanner.isNotBlank()) {
+                    val bannerText = step.adaptationBanner.ifBlank { step.cue }
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (step.adaptationBanner.isNotBlank()) c.accentSoft else c.surface2.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = bannerText,
+                            fontSize = 12.sp,
+                            color = if (step.adaptationBanner.isNotBlank()) c.accent else c.textSecondary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        )
+                    }
                 }
 
                 // Co-Located Partner Strip
@@ -892,7 +894,7 @@ fun ActiveDeckStage(
                     }
                 }
 
-                // Sets Checklist or Timed Block Info
+                // Sets Checklist or Live Cardio / VO₂max Telemetry Cockpit
                 if (step.type == "lift") {
                     LazyColumn(
                         modifier = Modifier
@@ -911,21 +913,13 @@ fun ActiveDeckStage(
                         }
                     }
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(c.surface2)
-                            .padding(14.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("MACHINE SETUP", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-                            Text(step.setup, fontSize = 13.sp, color = c.text)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("TARGET ZONE: ${step.targetHrZone}", style = TabularMonoStyle, fontSize = 13.sp, color = c.accent)
-                        }
-                    }
+                    CardioLiveCockpit(
+                        state = state,
+                        step = step,
+                        timerRemainingSec = timerRemainingSec,
+                        viewModel = viewModel,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
                 // Station Card Footer Links (Walk Map & Setup | Busy / Swap)
@@ -987,11 +981,12 @@ fun ActiveDeckStage(
                     )
                 }
                 step.type == "warmup" || step.type == "cardio" -> {
-                    TimedBlockDockContent(
+                    CardioTimedDockContent(
                         step = step,
                         timer = state.timer,
-                        remainingSec = timerRemainingSec,
                         onStart = { viewModel.startTimedStepClock() },
+                        onTogglePause = { viewModel.togglePauseTimedStepClock() },
+                        onSkipSegment = { viewModel.jumpCardioSegment(1) },
                         onAdjustMin = { deltaSec -> viewModel.adjustRunningTimer(deltaSec) },
                         onFinishStep = { viewModel.completeTimedOrSkippedStep() },
                     )
@@ -1188,85 +1183,6 @@ private fun RestingDockContent(
                             Text("Too Heavy (-2)", fontSize = 11.sp, color = c.warning)
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TimedBlockDockContent(
-    step: WorkoutStep,
-    timer: com.tsuro.weights.model.TimerState,
-    remainingSec: Int,
-    onStart: () -> Unit,
-    onAdjustMin: (Int) -> Unit,
-    onFinishStep: () -> Unit,
-) {
-    val c = LocalDeckColors.current
-    Column(
-        modifier = Modifier.padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (timer.running && (timer.mode == "warmup" || timer.mode == "cardio")) {
-            val clock = String.format(Locale.US, "%02d:%02d", remainingSec / 60, remainingSec % 60)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(clock, style = TabularMonoStyle, fontSize = 28.sp, color = c.accent)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { onAdjustMin(-60) }, shape = RoundedCornerShape(10.dp)) {
-                        Text("-1m", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
-                    }
-                    OutlinedButton(onClick = { onAdjustMin(+60) }, shape = RoundedCornerShape(10.dp)) {
-                        Text("+1m", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
-                    }
-                    Button(
-                        onClick = onFinishStep,
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text("Next →", fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-        } else if (timer.notifiedComplete) {
-            Button(
-                onClick = onFinishStep,
-                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text("Timer Complete · Next Station →", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-            }
-        } else {
-            val mins = (step.durationSec / 60).coerceAtLeast(1)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onFinishStep,
-                    shape = RoundedCornerShape(13.dp),
-                    modifier = Modifier
-                        .weight(0.32f)
-                        .height(48.dp),
-                ) {
-                    Text("Skip ›", color = c.textSecondary, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = onStart,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-                    shape = RoundedCornerShape(13.dp),
-                    modifier = Modifier
-                        .weight(0.68f)
-                        .height(48.dp),
-                ) {
-                    Text("Start ${String.format(Locale.US, "%02d:00", mins)} Timer", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
                 }
             }
         }

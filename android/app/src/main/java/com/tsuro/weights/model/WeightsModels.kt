@@ -81,6 +81,8 @@ data class AthleteProfile(
     val lastUpperSplitId: String? = null,
     val jointFlags: Map<String, Long> = emptyMap(),
     val formNotes: Map<String, FormNote> = emptyMap(),
+    val vo2TreadmillKmh: Double = 0.0,
+    val zone2TreadmillKmh: Double = 0.0,
     val mesocycle: MesocycleState = MesocycleState(),
     val fingerTraining: FingerTrainingState = FingerTrainingState(),
     val lifts: Map<String, LiftRecord> = emptyMap(),
@@ -295,6 +297,12 @@ data class WorkoutSession(
 )
 
 @Serializable
+data class CardioHrPoint(
+    val sec: Int = 0,
+    val bpm: Int = 0,
+)
+
+@Serializable
 data class WorkoutStep(
     val id: String = "",
     val type: String = "lift", // "warmup" | "lift" | "cardio"
@@ -307,6 +315,7 @@ data class WorkoutStep(
     val durationSec: Int = 300,
     val cardioMode: String = "zone2", // "warmup" | "zone2" | "vo2_4x3"
     val targetHrZone: String = "Z2",
+    val cardioHrTrace: List<CardioHrPoint> = emptyList(),
     val sets: List<LiftSet> = emptyList(),
     val partner: PartnerStepInfo? = null,
     val calibrationShown: Boolean = false,

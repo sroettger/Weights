@@ -269,13 +269,14 @@ object PlannerEngine {
             if (!isJointSafe(cardioMachine, activePains)) {
                 cardioMachine = FloorCatalog.getMachineById("c_bike")!!
             }
+            val isVo2 = split.cardioMode == "vo2_4x3" && !meso.deload && readiness.status != "fatigued"
             val cardioMin = when {
                 split.id == "cardio_core" -> 22
-                split.cardioMode == "vo2_4x3" -> 15
+                isVo2 -> 18 // 4 × 3:00 VO2 work + 3 × 2:00 active recovery = 18:00
+                split.cardioMode == "vo2_4x3" -> 14
                 athlete.cardioGoal == "fat_burn" -> if (targetMin >= 55) 15 else 12
                 else -> 10
             }
-            val isVo2 = split.cardioMode == "vo2_4x3" && !meso.deload && readiness.status != "fatigued"
             steps += WorkoutStep(
                 id = "step_cd_${UUID.randomUUID().toString().take(8)}",
                 type = "cardio",
@@ -285,13 +286,13 @@ object PlannerEngine {
                 zoneCode = cardioMachine.zoneCode,
                 setup = cardioMachine.setup,
                 cue = if (isVo2) {
-                    "4 × 3 min @ Z4 (85–90% HRR) with 2 min easy Z1 recovery between intervals"
+                    "4 × 3 min @ Z4–Z5 (85–93% HRR) with 2 min easy Z1–Z2 recovery between intervals"
                 } else {
                     "Steady Zone 2 (60–70% HRR) · conversational nasal-breathing pace"
                 },
                 durationSec = cardioMin * 60,
                 cardioMode = if (isVo2) "vo2_4x3" else "zone2",
-                targetHrZone = if (isVo2) "Z4" else "Z2",
+                targetHrZone = if (isVo2) "Z4–Z5" else "Z2",
             )
         }
 
