@@ -357,17 +357,14 @@ export function roundToStep(valueKg, stepKg = 2.5, allowZero = false) {
 }
 
 /**
- * Photometrically verified Matrix Fitness dual-unit weight-stack stickers (`kg = round(lbs * 0.45, 1)`) & micro-weights:
- * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row, 15 lb plates): 4.5, 11.3, 18, 24.8, 31.5, 38.3, 45... kg + up to 2 × 2.3 kg rubber add-ons
+ * Photometrically & floor-verified Matrix Fitness dual-unit weight-stack stickers & micro-weights:
+ * - `magnum_heavy` (MG-5STACK Lat Pulldown / Low Row): 7 upper plates (4.5, 11, 18, 25, 32, 39, 45 kg) + 10 thicker 20 lb / 9 kg lower plates (54..135 kg) + up to 2 × 2.3 kg rubber add-ons
  * - `ultra_standard` (Matrix Ultra G7-S single stations, 10 lb plates): 4.5, 9, 13.5, 18, 22.5, 27, 31.5, 36... kg + rotating 1.1 / 2.3 / 3.4 kg top dial
  * - `ultra_leg_press` (Matrix Ultra G7-S70 Leg Press & G7-S79 Hip Thrust, 20 lb plates): 9, 18, 27, 36, 45, 54, 63, 72... 189 kg + rotating 2.3 / 4.5 / 6.8 kg top dial
  * - `crossover_2to1` (MG-924 2:1 Adjustable Pulley, 5 lb effective plates): 2.3, 4.5, 6.8, 9, 11.3, 13.5, 15.8, 18, 20.3, 22.5... 45 kg (main pin only)
  */
 export const MATRIX_STACK_PINS = {
-  magnum_heavy: [
-    4.5, 11.3, 18, 24.8, 31.5, 38.3, 45, 51.8, 58.5, 65.3, 72, 78.8, 85.5, 92.3, 99, 105.8, 112.5,
-    119.3, 126, 132.8,
-  ],
+  magnum_heavy: [4.5, 11, 18, 25, 32, 39, 45, 54, 63, 72, 81, 90, 99, 108, 117, 126, 135],
   ultra_standard: [
     4.5, 9, 13.5, 18, 22.5, 27, 31.5, 36, 40.5, 45, 49.5, 54, 58.5, 63, 67.5, 72, 76.5, 81, 85.5,
     90, 94.5, 99, 103.5, 108, 112.5, 117, 121.5, 126, 130.5, 135,

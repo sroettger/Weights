@@ -68,9 +68,11 @@ class WeightsRepository(
         }
 
         val base = loaded ?: createDefaultWeightsState(now)
-        val hydrated = base.copy(
-            cloudSync = base.cloudSync.copy(auth = readCloudAuthToken()),
-            wearable = base.wearable.copy(googleHealthAuth = null),
+        val hydrated = ScienceEngine.resnapStateToCatalog(
+            base.copy(
+                cloudSync = base.cloudSync.copy(auth = readCloudAuthToken()),
+                wearable = base.wearable.copy(googleHealthAuth = null),
+            ),
         )
 
         val sessionStale = hydrated.activeSession == null ||
@@ -85,8 +87,8 @@ class WeightsRepository(
             hydrated
         }
 
-        if (row == null) {
-            persistState(ready, enqueueCloudSync = false)
+        if (row == null || ready.activeSession != base.activeSession || ready.athlete.lifts != base.athlete.lifts) {
+            persistState(ready, touchUpdatedAt = false, enqueueCloudSync = false)
         }
         ready
     }

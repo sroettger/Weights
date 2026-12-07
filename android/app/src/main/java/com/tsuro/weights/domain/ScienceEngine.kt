@@ -157,8 +157,10 @@ object ScienceEngine {
     )
 
     val MATRIX_STACK_PINS: Map<String, List<Double>> = mapOf(
+        // MG-5STACK Lat Pulldown & Low Row: 7 upper plates (10 lb + 6×15 lb rounded whole-kg decals: 4.5..45 kg)
+        // followed by 10 thicker 20 lb (9 kg) lower plates (54..135 kg) + up to 2 × 2.3 kg rubber add-ons
         "magnum_heavy" to listOf(
-            4.5, 11.3, 18.0, 24.8, 31.5, 38.3, 45.0, 51.8, 58.5, 65.3, 72.0, 78.8, 85.5, 92.3, 99.0, 105.8, 112.5, 119.3, 126.0, 132.8,
+            4.5, 11.0, 18.0, 25.0, 32.0, 39.0, 45.0, 54.0, 63.0, 72.0, 81.0, 90.0, 99.0, 108.0, 117.0, 126.0, 135.0,
         ),
         "ultra_standard" to listOf(
             4.5, 9.0, 13.5, 18.0, 22.5, 27.0, 31.5, 36.0, 40.5, 45.0, 49.5, 54.0, 58.5, 63.0, 67.5, 72.0, 76.5, 81.0, 85.5, 90.0, 94.5, 99.0, 103.5, 108.0, 112.5, 117.0, 121.5, 126.0, 130.5, 135.0,
@@ -440,8 +442,8 @@ object ScienceEngine {
             "m_leg_press" to Triple(12.5, 8, 3),
             "m_leg_curl" to Triple(36.0, 10, 3),
             "m_lower_back" to Triple(24.8, 12, 3),
-            "m_low_row" to Triple(33.8, 10, 5),
-            "m_lat_pull" to Triple(38.3, 10, 5),
+            "m_low_row" to Triple(34.3, 10, 5),
+            "m_lat_pull" to Triple(39.0, 10, 5),
             "m_chest_press" to Triple(36.0, 10, 5),
             "m_smith_incline" to Triple(7.5, 8, 5),
             "m_butterfly" to Triple(29.3, 12, 5),
@@ -466,6 +468,63 @@ object ScienceEngine {
             )
         }
         return out
+    }
+
+    /**
+     * Re-snaps persisted lift working weights and any undone sets in `activeSession` against
+     * the latest `MATRIX_STACK_PINS` ladders (e.g. healing legacy 24.8 kg warm-ups -> 25 kg on MG-5STACK).
+     */
+    fun resnapStateToCatalog(state: com.tsuro.weights.model.WeightsState): com.tsuro.weights.model.WeightsState {
+        val nextLifts = state.athlete.lifts.mapValues { (machineId, rec) ->
+            val m = FloorCatalog.getMachineById(machineId)
+            if (m == null || m.loadType == "cardio" || m.loadType == "bodyweight") {
+                rec
+            } else {
+                val allowZero = canUseZeroPlates(m)
+                val snappedWork = if (rec.lastWorkingKg > 0.0 || allowZero) {
+                    snapMachineLoadKg(m, rec.lastWorkingKg, mainPinOnly = false, allowZero = allowZero)
+                } else {
+                    rec.lastWorkingKg
+                }
+                val snappedLast = if (rec.lastWeight > 0.0 || allowZero) {
+                    snapMachineLoadKg(m, rec.lastWeight, mainPinOnly = false, allowZero = allowZero)
+                } else {
+                    rec.lastWeight
+                }
+                rec.copy(lastWorkingKg = snappedWork, lastWeight = snappedLast)
+            }
+        }
+
+        val nextSession = state.activeSession?.let { sess ->
+            val nextSteps = sess.steps.map { st ->
+                val m = if (st.type == "lift") FloorCatalog.getMachineById(st.stationId) else null
+                if (m == null || m.loadType == "cardio" || m.loadType == "bodyweight") {
+                    st
+                } else {
+                    val allowZero = canUseZeroPlates(m)
+                    val nextSets = st.sets.map { s ->
+                        if (s.done || (s.weightKg <= 0.0 && !allowZero)) {
+                            s
+                        } else {
+                            val snapped = snapMachineLoadKg(
+                                machine = m,
+                                rawKg = s.weightKg,
+                                mainPinOnly = s.kind == "warmup",
+                                allowZero = allowZero,
+                            )
+                            s.copy(weightKg = snapped)
+                        }
+                    }
+                    st.copy(sets = nextSets)
+                }
+            }
+            sess.copy(steps = nextSteps)
+        }
+
+        return state.copy(
+            athlete = state.athlete.copy(lifts = nextLifts),
+            activeSession = nextSession,
+        )
     }
 
     fun buildPersonalizedInitialLifts(bodyweightKg: Double, experience: String): Map<String, LiftRecord> {
