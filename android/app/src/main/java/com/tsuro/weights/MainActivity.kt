@@ -56,6 +56,7 @@ import com.tsuro.weights.ui.WeightsViewModel
 import com.tsuro.weights.ui.screens.ActiveDeckStage
 import com.tsuro.weights.ui.screens.BriefingStage
 import com.tsuro.weights.ui.screens.DeckTopChrome
+import com.tsuro.weights.ui.screens.HangboardCoachScreen
 import com.tsuro.weights.ui.screens.OnboardingStage
 import com.tsuro.weights.ui.screens.SummaryStage
 import com.tsuro.weights.ui.screens.WeightsModalRouter
@@ -134,9 +135,10 @@ class MainActivity : ComponentActivity() {
             val timerRemainingSec by viewModel.timerRemainingSec.collectAsState()
             val context = LocalContext.current
 
-            // Sync screen wake lock with gym preference
-            LaunchedEffect(state.settings.wakeLock) {
-                if (state.settings.wakeLock) {
+            // Sync screen wake lock with gym preference OR active Beastmaker finger session
+            val keepScreenOn = state.settings.wakeLock || activeModal == "hangboard"
+            LaunchedEffect(keepScreenOn) {
+                if (keepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -211,6 +213,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        // Full-screen Beastmaker 2000 Landscape & Portrait Cockpit (outside 540dp column & bottom sheet)
+                        if (activeModal == "hangboard") {
+                            HangboardCoachScreen(
+                                fromSettings = modalFromSettings,
+                                state = state,
+                                viewModel = viewModel,
+                                onRequestBlePermissionAndConnect = { ensureBlePermissionsAndRun("motherboard") },
+                            )
+                        }
+
                         // Floating Top Toast Pill
                         AnimatedVisibility(
                             visible = !toast.isNullOrBlank(),
@@ -267,15 +279,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Bottom-Sheet Modal Router
-                        activeModal?.let { modal ->
+                        // Bottom-Sheet Modal Router (all sheets except full-screen hangboard)
+                        activeModal?.takeIf { it != "hangboard" }?.let { modal ->
                             WeightsModalRouter(
                                 modalName = modal,
                                 fromSettings = modalFromSettings,
                                 state = state,
                                 viewModel = viewModel,
                                 onRequestBleWatchConnect = { ensureBlePermissionsAndRun("watch") },
-                                onRequestBleMotherboardConnect = { ensureBlePermissionsAndRun("motherboard") },
                                 onRequestHealthConnect = { launchHealthConnectFlow() },
                                 onOpenHealthConnectSettings = { openHealthConnectSettings() },
                             )

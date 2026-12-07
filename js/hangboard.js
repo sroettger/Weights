@@ -39,7 +39,8 @@ export const HANGBOARD_PROTOCOLS = {
     shortLabel: 'Tendon 5.5m',
     name: 'Morning Tendon Submax (45%)',
     badge: 'Zero warm-up · Daily / 3–5× wk',
-    summary: 'Feet on floor · 6×10s Half-Crimp + 5×10s 3-Finger Drag on BM2000 20mm @ 40–45% MVC',
+    summary:
+      'Feet on floor · 6×10s 4-Finger Half-Crimp + 5×10s Front-3 Drag on BM2000 Side Pockets (20mm inlays) @ 40–45% MVC',
     scienceNote:
       'Stimulates epitenon collagen synthesis & stress-relaxation (Baar 2017; Gilmore et al. 2024) with zero CNS or evening bouldering/gym fatigue.',
     isMax: false,
@@ -50,7 +51,8 @@ export const HANGBOARD_PROTOCOLS = {
     shortLabel: 'Max 1-Arm 5.5m',
     name: '1-Arm Recruitment Pulls (88%)',
     badge: '1× / wk · Unlimited overload',
-    summary: 'Feet on floor · 2 ramp pairs + 3×5s Left / Right on BM2000 20mm outer edge @ 88% MVC',
+    summary:
+      'Feet on floor · 2 ramp pairs + 3×5s Left / Right on BM2000 Side Pockets (20mm inlays) @ 88% MVC',
     scienceNote:
       'Alternating L/R 5s overcoming/yielding pulls give each forearm 75s+ PCr recovery in 5.5 min with zero weight belt and L/R balance tracking.',
     isMax: true,
@@ -61,7 +63,8 @@ export const HANGBOARD_PROTOCOLS = {
     shortLabel: 'Max 2-Hand 6m',
     name: '2-Hand Express Max Hangs (88%)',
     badge: '1× / wk · High strain',
-    summary: '3 quick ramp pulls + 3×7s on BM2000 14mm / 20mm edge @ 88% 2-hand MVC (90s rest)',
+    summary:
+      '3 quick ramp pulls + 3×7s on BM2000 Side Pockets (20mm inlays) or Lower 14mm Edges @ 88% 2-hand MVC (90s rest)',
     scienceNote:
       'Hits >=85% MVC strain threshold for tendon Young’s modulus stiffness & motor-unit recruitment (Bohm & Arampatzis; Hermans 2022).',
     isMax: true,
@@ -72,7 +75,8 @@ export const HANGBOARD_PROTOCOLS = {
     shortLabel: 'Peak Test 2.5m',
     name: '5s Peak Force Calibration',
     badge: 'Benchmark · Auto-sets % targets',
-    summary: '2 warm-up pulls + 5s Max 2-Hand, 5s Max Left & 5s Max Right on BM2000 20mm Half-Crimp',
+    summary:
+      '2 warm-up pulls + 5s Max 2-Hand, 5s Max Left & 5s Max Right on BM2000 Side Pockets (20mm inlays)',
     scienceNote:
       'Locks in your exact 2-hand and unilateral L/R 20mm MVC (kg & % BW) so both 45% Tendon and 88% Max targets match your real strength.',
     isMax: true,
@@ -293,28 +297,28 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
       pushStep({
         kind: 'work',
         blockLabel: `Half-Crimp ${r}/6`,
-        gripLabel: 'BM2000 Lower Outer 20mm · 4-Finger Half-Crimp',
+        gripLabel: 'BM2000 Big Side Pockets (20mm Inlays) · 4-Finger Half-Crimp',
         edgeMm: 20,
         hand: 'both',
         hangSec: 10,
         restSec: r === 6 ? 25 : 20,
         targetKg: hcTarget,
         bandHalfKg: Math.max(3, hbRoundHalf(mvc2 * 0.05)),
-        cue: 'Feet stay on floor · smooth 45% forearm tension (no pump!)',
+        cue: 'Feet stay on floor · smooth 45% forearm tension (90° PIP, thumb off, no pump!)',
       });
     }
     for (let r = 1; r <= 5; r += 1) {
       pushStep({
         kind: 'work',
-        blockLabel: `3-Finger Drag ${r}/5`,
-        gripLabel: 'BM2000 Lower Outer 20mm · Open 3-Finger Drag (idx–ring)',
+        blockLabel: `Front-3 Drag ${r}/5`,
+        gripLabel: 'BM2000 Big Side Pockets (20mm Inlays) · Front 3 Open Drag (Index·Middle·Ring, Pinky OFF)',
         edgeMm: 20,
         hand: 'both',
         hangSec: 10,
         restSec: r === 5 ? 0 : 20,
         targetKg: dragTarget,
         bandHalfKg: Math.max(3, hbRoundHalf(mvc2 * 0.05)),
-        cue: 'Feet on floor · straight PIP joints, relax pinky & shoulders',
+        cue: 'Feet on floor · Index+Middle+Ring straight PIP, drop Pinky off hold',
       });
     }
   } else if (protocolId === 'max_1arm') {
@@ -324,10 +328,11 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     rampMults.forEach((mult, idx) => {
       for (const hand of ['left', 'right']) {
         const baseMvc = hand === 'left' ? ft.mvcLeft20mmKg : ft.mvcRight20mmKg;
+        const sideLbl = hand === 'left' ? 'Left Side Pocket (20mm Inlay)' : 'Right Side Pocket (20mm Inlay)';
         pushStep({
           kind: 'warmup',
           blockLabel: `Warm-up ${idx + 1}/2 (${hand === 'left' ? 'L' : 'R'})`,
-          gripLabel: `BM2000 20mm Outer · ${hand === 'left' ? 'Left' : 'Right'} Half-Crimp`,
+          gripLabel: `BM2000 ${sideLbl} · 4-Finger Half-Crimp`,
           edgeMm: 20,
           hand,
           hangSec: 5,
@@ -342,10 +347,11 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
       for (const hand of ['left', 'right']) {
         const baseMvc = hand === 'left' ? ft.mvcLeft20mmKg : ft.mvcRight20mmKg;
         const isVeryLast = p === workPairs && hand === 'right';
+        const sideLbl = hand === 'left' ? 'Left Side Pocket (20mm Inlay)' : 'Right Side Pocket (20mm Inlay)';
         pushStep({
           kind: 'work',
           blockLabel: `Set ${p}/${workPairs} · ${hand === 'left' ? 'Left' : 'Right'} Hand`,
-          gripLabel: `BM2000 20mm Outer · ${hand === 'left' ? 'Left' : 'Right'} Half-Crimp`,
+          gripLabel: `BM2000 ${sideLbl} · 4-Finger Half-Crimp`,
           edgeMm: 20,
           hand,
           hangSec: 5,
@@ -369,7 +375,7 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'warmup',
       blockLabel: 'Warm-up 1/3',
-      gripLabel: 'BM2000 Top Jugs / 35mm · Easy Open Grip',
+      gripLabel: 'BM2000 Top Outer Jugs (35mm) · Easy Open Grip',
       edgeMm: 35,
       hand: 'both',
       hangSec: 10,
@@ -381,21 +387,21 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'warmup',
       blockLabel: 'Warm-up 2/3',
-      gripLabel: 'BM2000 Lower Outer 20mm · Half-Crimp',
+      gripLabel: 'BM2000 Big Side Pockets (20mm Inlays) · 4-Finger Half-Crimp',
       edgeMm: 20,
       hand: 'both',
       hangSec: 7,
       restSec: 35,
       targetKg: Math.min(bw * 0.9, mvc2 * 0.7),
       bandHalfKg: 3.5,
-      cue: 'Strict 90° PIP half-crimp · thumb relaxed alongside index',
+      cue: 'Strict 90° PIP half-crimp · thumb relaxed off hold',
     });
     pushStep({
       kind: 'warmup',
       blockLabel: 'Warm-up 3/3',
       gripLabel: use14mm
-        ? 'BM2000 Lower Small 14mm · Half-Crimp'
-        : 'BM2000 Lower Outer 20mm · Half-Crimp',
+        ? 'BM2000 Lower Outer 14mm Edges · 4-Finger Half-Crimp'
+        : 'BM2000 Big Side Pockets (20mm Inlays) · 4-Finger Half-Crimp',
       edgeMm: use14mm ? 14 : 20,
       hand: 'both',
       hangSec: 5,
@@ -410,8 +416,8 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
         kind: 'work',
         blockLabel: `Max Set ${s}/${workSets}`,
         gripLabel: use14mm
-          ? 'BM2000 Lower Small 14mm · Half-Crimp (Full BW / Offload)'
-          : 'BM2000 Lower Outer 20mm · Half-Crimp',
+          ? 'BM2000 Lower Outer 14mm Edges · 4-Finger Half-Crimp'
+          : 'BM2000 Big Side Pockets (20mm Inlays) · 4-Finger Half-Crimp',
         edgeMm: use14mm ? 14 : 20,
         hand: 'both',
         hangSec: 7,
@@ -419,8 +425,8 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
         targetKg: cappedTarget,
         bandHalfKg: 2.5,
         cue: use14mm
-          ? '14mm small edge keeps 88% intensity below 100% BW with zero weight belt!'
-          : 'Feet lightly offload on floor · hold steady inside green target zone for 7s',
+          ? 'Lower outer 14mm edges keep 88% intensity below 100% BW with zero weight belt!'
+          : '20mm inlay side pockets · hold steady inside green target zone for 7s',
       });
     }
   } else {
@@ -428,7 +434,7 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'warmup',
       blockLabel: 'Warm-up 1/2',
-      gripLabel: 'BM2000 Lower Outer 20mm · 2-Hand Half-Crimp',
+      gripLabel: 'BM2000 Big Side Pockets (20mm Inlays) · 2-Hand Half-Crimp',
       edgeMm: 20,
       hand: 'both',
       hangSec: 7,
@@ -440,7 +446,7 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'warmup',
       blockLabel: 'Warm-up 2/2',
-      gripLabel: 'BM2000 Lower Outer 20mm · 1-Arm L+R Prep',
+      gripLabel: 'BM2000 Big Side Pockets (20mm Inlays) · Recruitment Primer',
       edgeMm: 20,
       hand: 'both',
       hangSec: 5,
@@ -452,7 +458,7 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'test',
       blockLabel: 'Peak 1/3 · 2-Hand',
-      gripLabel: 'BM2000 20mm · 2-Hand Max Half-Crimp',
+      gripLabel: 'BM2000 Big Side Pockets (20mm Inlays) · 2-Hand Max Half-Crimp',
       edgeMm: 20,
       hand: 'both',
       hangSec: 5,
@@ -465,7 +471,7 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'test',
       blockLabel: 'Peak 2/3 · Left Arm',
-      gripLabel: 'BM2000 20mm Outer · Left Arm Max Pull',
+      gripLabel: 'BM2000 Left Side Pocket (20mm Inlay) · Left Max Half-Crimp',
       edgeMm: 20,
       hand: 'left',
       hangSec: 5,
@@ -478,7 +484,7 @@ export function buildHangboardWorkoutPlan(athlete, requestedProtocolId = null, n
     pushStep({
       kind: 'test',
       blockLabel: 'Peak 3/3 · Right Arm',
-      gripLabel: 'BM2000 20mm Outer · Right Arm Max Pull',
+      gripLabel: 'BM2000 Right Side Pocket (20mm Inlay) · Right Max Half-Crimp',
       edgeMm: 20,
       hand: 'right',
       hangSec: 5,

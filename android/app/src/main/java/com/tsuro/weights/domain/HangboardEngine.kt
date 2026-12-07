@@ -43,6 +43,11 @@ data class HangboardInterval(
     val index: Int,
     val kind: String, // "warmup" | "work" | "test"
     val blockLabel: String,
+    val gripType: String = "half_crimp", // "half_crimp" | "front3_drag" | "jug_warmup"
+    val gripTitle: String = "4-FINGER HALF CRIMP",
+    val fingersSubtitle: String = "Index · Middle · Ring · Pinky · 90° PIP, thumb off",
+    val activeFingers: List<Boolean> = listOf(true, true, true, true), // [Index, Middle, Ring, Pinky]
+    val holdLabel: String = "BM2000 Big Side Pockets · 20mm Inlays",
     val gripLabel: String,
     val edgeMm: Int,
     val hand: String, // "both" | "left" | "right"
@@ -65,7 +70,7 @@ object HangboardEngine {
             shortLabel = "Tendon 5.5m",
             name = "Morning Tendon Submax (45%)",
             badge = "Zero warm-up · Daily / 3–5× wk",
-            summary = "Feet on floor · 6×10s Half-Crimp + 5×10s 3-Finger Drag on BM2000 20mm @ 40–45% MVC",
+            summary = "Feet on floor · 6×10s 4-Finger Half-Crimp + 5×10s Front-3 Drag on BM2000 Side Pockets (20mm inlays) @ 40–45% MVC",
             scienceNote = "Stimulates epitenon collagen synthesis (Baar 2017; Gilmore et al. 2024) with zero CNS or evening climbing fatigue.",
             isMax = false,
             estMin = 5.5,
@@ -75,7 +80,7 @@ object HangboardEngine {
             shortLabel = "Max 1-Arm 5.5m",
             name = "1-Arm Recruitment Pulls (88%)",
             badge = "1× / wk · L/R balance",
-            summary = "Feet on floor · 2 ramp pairs + 3×5s Left / Right on BM2000 20mm outer edge @ 88% MVC",
+            summary = "Feet on floor · 2 ramp pairs + 3×5s Left / Right on BM2000 Side Pockets (20mm inlays) @ 88% MVC",
             scienceNote = "Alternating L/R 5s pulls give each forearm 75s+ PCr recovery in 5.5m with zero weight belt.",
             isMax = true,
             estMin = 5.5,
@@ -85,7 +90,7 @@ object HangboardEngine {
             shortLabel = "Max 2-Hand 6m",
             name = "2-Hand Express Max Hangs (88%)",
             badge = "1× / wk · High strain",
-            summary = "3 quick ramp pulls + 3×7s on BM2000 14mm / 20mm edge @ 88% 2-hand MVC (90s rest)",
+            summary = "3 quick ramp pulls + 3×7s on BM2000 Side Pockets (20mm inlays) or Lower 14mm Edges @ 88% MVC",
             scienceNote = "Hits ≥85% MVC strain threshold for tendon Young's modulus stiffness & motor-unit recruitment.",
             isMax = true,
             estMin = 6.0,
@@ -95,7 +100,7 @@ object HangboardEngine {
             shortLabel = "Peak Test 2.5m",
             name = "5s Peak Force Calibration",
             badge = "Benchmark · Auto-sets % targets",
-            summary = "2 warm-up pulls + 5s Max 2-Hand, 5s Max Left & 5s Max Right on BM2000 20mm Half-Crimp",
+            summary = "2 warm-up pulls + 5s Max 2-Hand, 5s Max Left & 5s Max Right on BM2000 Side Pockets (20mm inlays)",
             scienceNote = "Locks in exact 2-hand and unilateral L/R 20mm MVC so 45% Tendon and 88% Max targets match your real strength.",
             isMax = true,
             estMin = 2.5,
@@ -183,10 +188,24 @@ object HangboardEngine {
         val offset = ft.targetOffsetKg
         val list = mutableListOf<HangboardInterval>()
 
+        fun holdLabelFor(edgeMm: Int, hand: String): String = when (edgeMm) {
+            35 -> "BM2000 Top Outer Jugs"
+            14 -> when (hand) {
+                "left" -> "BM2000 Lower Left 14mm Edge"
+                "right" -> "BM2000 Lower Right 14mm Edge"
+                else -> "BM2000 Lower Outer 14mm Edges"
+            }
+            else -> when (hand) {
+                "left" -> "BM2000 Left Side Pocket · 20mm Inlay"
+                "right" -> "BM2000 Right Side Pocket · 20mm Inlay"
+                else -> "BM2000 Big Side Pockets · 20mm Inlays"
+            }
+        }
+
         fun addStep(
             kind: String,
             blockLabel: String,
-            gripLabel: String,
+            gripType: String,
             edgeMm: Int,
             hand: String,
             hangSec: Int,
@@ -198,11 +217,39 @@ object HangboardEngine {
         ) {
             val tKg = max(6.0, roundHalf(rawTargetKg + offset))
             val half = bandHalfKg ?: max(2.5, roundHalf(tKg * 0.08))
+            val holdLbl = holdLabelFor(edgeMm, hand)
+            val (gripTitle, fingersSubtitle, activeFingers) = when (gripType) {
+                "front3_drag" -> Triple(
+                    "FRONT 3 OPEN DRAG",
+                    "Index + Middle + Ring ON · Pinky OFF (straight PIP)",
+                    listOf(true, true, true, false),
+                )
+                "jug_warmup" -> Triple(
+                    "TOP JUGS WARM-UP",
+                    "All 4 fingers relaxed · scapular pull",
+                    listOf(true, true, true, true),
+                )
+                else -> Triple(
+                    "4-FINGER HALF CRIMP",
+                    "Index + Middle + Ring + Pinky ON · 90° PIP, thumb off",
+                    listOf(true, true, true, true),
+                )
+            }
+            val handPrefix = when (hand) {
+                "left" -> "Left · "
+                "right" -> "Right · "
+                else -> ""
+            }
             list += HangboardInterval(
                 index = list.size,
                 kind = kind,
                 blockLabel = blockLabel,
-                gripLabel = gripLabel,
+                gripType = gripType,
+                gripTitle = gripTitle,
+                fingersSubtitle = fingersSubtitle,
+                activeFingers = activeFingers,
+                holdLabel = holdLbl,
+                gripLabel = "$holdLbl · $handPrefix$gripTitle",
                 edgeMm = edgeMm,
                 hand = hand,
                 hangSec = hangSec,
@@ -222,28 +269,28 @@ object HangboardEngine {
                     addStep(
                         kind = "work",
                         blockLabel = "Half-Crimp $r/6",
-                        gripLabel = "BM2000 Lower Outer 20mm · 4-Finger Half-Crimp",
+                        gripType = "half_crimp",
                         edgeMm = 20,
                         hand = "both",
                         hangSec = 10,
                         restSec = if (r == 6) 25 else 20,
                         rawTargetKg = mvc2 * 0.45,
                         bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
-                        cue = "Feet stay on floor · smooth 45% forearm tension (no pump!)",
+                        cue = "Feet stay on floor · smooth 45% tension (no pump!)",
                     )
                 }
                 for (r in 1..5) {
                     addStep(
                         kind = "work",
-                        blockLabel = "3-Finger Drag $r/5",
-                        gripLabel = "BM2000 Lower Outer 20mm · Open 3-Finger Drag",
+                        blockLabel = "Front-3 Drag $r/5",
+                        gripType = "front3_drag",
                         edgeMm = 20,
                         hand = "both",
                         hangSec = 10,
                         restSec = if (r == 5) 0 else 20,
                         rawTargetKg = mvc2 * 0.40,
                         bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
-                        cue = "Feet on floor · straight PIP joints, relax pinky & shoulders",
+                        cue = "Feet on floor · Index+Middle+Ring straight PIP, drop Pinky off",
                     )
                 }
             }
@@ -256,7 +303,7 @@ object HangboardEngine {
                         addStep(
                             kind = "warmup",
                             blockLabel = "Warm-up ${idx + 1}/2 (${if (hand == "left") "L" else "R"})",
-                            gripLabel = "BM2000 20mm Outer · ${hand.replaceFirstChar { it.uppercase() }} Half-Crimp",
+                            gripType = "half_crimp",
                             edgeMm = 20,
                             hand = hand,
                             hangSec = 5,
@@ -274,7 +321,7 @@ object HangboardEngine {
                         addStep(
                             kind = "work",
                             blockLabel = "Set $p/$pairs · ${hand.replaceFirstChar { it.uppercase() }}",
-                            gripLabel = "BM2000 20mm Outer · ${hand.replaceFirstChar { it.uppercase() }} Half-Crimp",
+                            gripType = "half_crimp",
                             edgeMm = 20,
                             hand = hand,
                             hangSec = 5,
@@ -290,32 +337,36 @@ object HangboardEngine {
                 val mvc2 = ft.mvc2Hand20mmKg
                 val workTarget = mvc2 * (if (meso.deload) 0.78 else 0.88)
                 val edge = if (workTarget >= athlete.bodyweightKg * 0.96) 14 else 20
-                addStep("warmup", "Warm-up 1/3", "BM2000 35mm Jug/Edge", 35, "both", 10, 30, mvc2 * 0.50, 3.5, false, "Easy scapular engagement & blood flow")
-                addStep("warmup", "Warm-up 2/3", "BM2000 20mm Edge", 20, "both", 7, 45, mvc2 * 0.70, 3.0, false, "Half-crimp position check")
-                addStep("warmup", "Warm-up 3/3", "BM2000 ${edge}mm Edge", edge, "both", 5, 60, workTarget * 0.90, 2.5, false, "Neural primer pull")
+                addStep("warmup", "Warm-up 1/3", "jug_warmup", 35, "both", 10, 30, mvc2 * 0.50, 3.5, false, "Easy scapular engagement & blood flow on top jugs")
+                addStep("warmup", "Warm-up 2/3", "half_crimp", 20, "both", 7, 45, mvc2 * 0.70, 3.0, false, "4-finger half-crimp check on 20mm inlay side pockets")
+                addStep("warmup", "Warm-up 3/3", "half_crimp", edge, "both", 5, 60, workTarget * 0.90, 2.5, false, "5s neural primer pull before working sets")
                 val sets = if (meso.deload) 2 else 3
                 for (s in 1..sets) {
                     addStep(
                         kind = "work",
                         blockLabel = "Max Hang $s/$sets",
-                        gripLabel = "BM2000 ${edge}mm · 2-Hand Half-Crimp",
+                        gripType = "half_crimp",
                         edgeMm = edge,
                         hand = "both",
                         hangSec = 7,
                         restSec = if (s == sets) 0 else 90,
                         rawTargetKg = workTarget,
                         bandHalfKg = 2.5,
-                        cue = "Strict 90° PIP half-crimp · active shoulders down",
+                        cue = if (edge == 14) {
+                            "Lower outer 14mm edge · strict 90° PIP half-crimp"
+                        } else {
+                            "20mm inlay side pockets · strict 90° PIP half-crimp, shoulders down"
+                        },
                     )
                 }
             }
             else -> {
                 val bw = athlete.bodyweightKg
-                addStep("warmup", "Warm-up 1/2", "BM2000 20mm · 2-Hand", 20, "both", 7, 30, bw * 0.55, 4.0, false, "Smooth 55% BW warm-up pull")
-                addStep("warmup", "Warm-up 2/2", "BM2000 20mm · 2-Hand", 20, "both", 5, 45, bw * 0.78, 4.0, false, "Crisp 78% BW recruitment primer")
-                addStep("test", "Peak Test · 2-Hand", "BM2000 20mm · Max 2-Hand Pull", 20, "both", 5, 60, ft.mvc2Hand20mmKg, 4.0, true, "Ramp smoothly over 1s and pull MAX for 5s")
-                addStep("test", "Peak Test · Left", "BM2000 20mm · Max Left Hand", 20, "left", 5, 45, ft.mvcLeft20mmKg, 3.0, true, "Feet on floor · smooth max 5s Left pull")
-                addStep("test", "Peak Test · Right", "BM2000 20mm · Max Right Hand", 20, "right", 5, 0, ft.mvcRight20mmKg, 3.0, true, "Feet on floor · smooth max 5s Right pull")
+                addStep("warmup", "Warm-up 1/2", "half_crimp", 20, "both", 7, 30, bw * 0.55, 4.0, false, "Smooth 55% BW warm-up pull on 20mm inlay pockets")
+                addStep("warmup", "Warm-up 2/2", "half_crimp", 20, "both", 5, 45, bw * 0.78, 4.0, false, "Crisp 78% BW recruitment primer")
+                addStep("test", "Peak Test · 2-Hand", "half_crimp", 20, "both", 5, 60, ft.mvc2Hand20mmKg, 4.0, true, "Ramp smoothly over 1s and pull MAX for 5s")
+                addStep("test", "Peak Test · Left", "half_crimp", 20, "left", 5, 45, ft.mvcLeft20mmKg, 3.0, true, "Feet on floor · smooth max 5s Left pull")
+                addStep("test", "Peak Test · Right", "half_crimp", 20, "right", 5, 0, ft.mvcRight20mmKg, 3.0, true, "Feet on floor · smooth max 5s Right pull")
             }
         }
         return proto to list

@@ -92,7 +92,6 @@ fun WeightsModalRouter(
     state: WeightsState,
     viewModel: WeightsViewModel,
     onRequestBleWatchConnect: () -> Unit,
-    onRequestBleMotherboardConnect: () -> Unit,
     onRequestHealthConnect: () -> Unit,
     onOpenHealthConnectSettings: () -> Unit,
 ) {
@@ -111,7 +110,6 @@ fun WeightsModalRouter(
         "pain" -> "7-Day Joint Pain Protection"
         "wearable" -> "Watch BLE HR & Health Connect"
         "partner" -> "Friends & Partner Co-Location"
-        "hangboard" -> "Beastmaker 2000 · Finger Coach"
         else -> "Weights"
     }
 
@@ -165,7 +163,6 @@ fun WeightsModalRouter(
                     onOpenHealthConnectSettings = onOpenHealthConnectSettings,
                 )
                 "partner" -> PartnerAndFriendsSheet(state, viewModel)
-                "hangboard" -> HangboardCoachSheet(state, viewModel, onRequestBleMotherboardConnect)
             }
             Spacer(modifier = Modifier.height(16.dp))
         }

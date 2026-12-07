@@ -175,6 +175,25 @@ class SoundAndHaptics(private val context: Context) {
         }
     }
 
+    /**
+     * Distinct two-stage chime + double-pulse vibration played when a hang finishes
+     * AND the upcoming interval switches grip, hold edge, or hand (e.g. Half-Crimp -> Front-3 Drag).
+     */
+    fun playGripSwitchAlert(soundEnabled: Boolean) {
+        vibrateWaveform(longArrayOf(0, 160, 70, 160, 120, 280, 90, 280))
+        if (soundEnabled) {
+            playToneSequence(
+                listOf(
+                    Triple(783.99, 0, 95), // G5 (hang complete)
+                    Triple(1046.50, 85, 100), // C6
+                    Triple(1318.51, 175, 130), // E6
+                    Triple(880.00, 400, 110), // A5 (attention: switch grip!)
+                    Triple(1174.66, 520, 160), // D6
+                ),
+            )
+        }
+    }
+
     fun cancelRestNotification() {
         runCatching { NotificationManagerCompat.from(context).cancel(REST_NOTIFICATION_ID) }
     }

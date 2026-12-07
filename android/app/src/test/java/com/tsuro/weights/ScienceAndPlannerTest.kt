@@ -123,6 +123,32 @@ class ScienceAndPlannerTest {
         )
         assertEquals("max_2hand", nextRec.protocolId)
 
+        // Verify Front-3 Drag vs 4-Finger Half-Crimp posture & BM2000 20mm inlay pocket vs 14mm lower edge geometry
+        val (_, submaxSteps) = HangboardEngine.buildHangboardPlan(athlete, "submax_daily")
+        assertEquals(11, submaxSteps.size)
+        val crimpSteps = submaxSteps.take(6)
+        val dragSteps = submaxSteps.drop(6)
+        assertTrue(crimpSteps.all { it.gripType == "half_crimp" && it.activeFingers == listOf(true, true, true, true) })
+        assertTrue(dragSteps.all { it.gripType == "front3_drag" && it.activeFingers == listOf(true, true, true, false) })
+        assertTrue(dragSteps.all { it.fingersSubtitle.contains("Pinky OFF") })
+        assertTrue(submaxSteps.all { it.holdLabel == "BM2000 Big Side Pockets · 20mm Inlays" })
+        assertFalse(submaxSteps.any { it.gripLabel.contains("Lower Outer 20mm") })
+
+        // Verify unilateral Left/Right 20mm inlay pocket labels on max_1arm
+        assertTrue(plan.filter { it.hand == "left" }.all { it.holdLabel == "BM2000 Left Side Pocket · 20mm Inlay" })
+        assertTrue(plan.filter { it.hand == "right" }.all { it.holdLabel == "BM2000 Right Side Pocket · 20mm Inlay" })
+
+        // Verify 14mm lower edge & 35mm top jug labels when workTarget >= 96% BW on max_2hand
+        val strongAthlete = athlete.copy(
+            bodyweightKg = 70.0,
+            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0),
+        )
+        val (_, max2Steps) = HangboardEngine.buildHangboardPlan(strongAthlete, "max_2hand")
+        assertEquals(35, max2Steps.first().edgeMm)
+        assertEquals("BM2000 Top Outer Jugs", max2Steps.first().holdLabel)
+        assertEquals(14, max2Steps.last().edgeMm)
+        assertEquals("BM2000 Lower Outer 14mm Edges", max2Steps.last().holdLabel)
+
         // Parse 8-bit BLE HR packet with 1 RR interval (flags = 0x16 -> 8-bit BPM, contact detected, RR present)
         val packet = byteArrayOf(0x16, 134.toByte(), 0x00, 0x04) // RR = 1024/1024s = 1000ms
         val parsed = BleHeartRateManager.parseHeartRateMeasurement(packet)
