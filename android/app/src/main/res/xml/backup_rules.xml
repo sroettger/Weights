@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="weights_oauth_tokens.xml" />
     <exclude domain="sharedpref" path="weights_ble_devices.xml" />
+    <exclude domain="sharedpref" path="weights_ai.xml" />
 </full-backup-content>

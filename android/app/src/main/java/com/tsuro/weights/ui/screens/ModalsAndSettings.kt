@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
@@ -48,8 +50,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tsuro.weights.data.GeminiCoachClient
 import com.tsuro.weights.data.GoogleCloudSyncClient
 import com.tsuro.weights.domain.FloorCatalog
 import com.tsuro.weights.domain.FormCoachEngine
@@ -282,6 +286,8 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
             }
         }
 
+        AiCoachSettingsCard(viewModel)
+
         // Privacy Policy & Mandatory In-App Account/Data Deletion
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -406,7 +412,18 @@ private fun PrefToggleRow(label: String, checked: Boolean, onToggle: () -> Unit)
 private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     val sess = state.activeSession ?: return
+    val tw = sess.tweaks
+    val coachBusy by viewModel.coachBusy.collectAsState()
+    val aiKeySet by viewModel.aiKeySet.collectAsState()
     var noteInput by remember { mutableStateOf("") }
+
+    val liftSteps = sess.steps.filter { it.type == "lift" }
+    val workSetCount = liftSteps.sumOf { st -> st.sets.count { it.kind == "work" } }
+    val chosenMin = tw.durationMin ?: state.athlete.targetMinutes
+    val cardioChoice = when {
+        tw.skipCardio -> "skip"
+        else -> tw.cardioMode ?: "auto"
+    }
 
     Column(
         modifier = Modifier
@@ -415,79 +432,280 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("SESSION DURATION", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(30, 45, 60).forEach { mins ->
-                DeckChip(
-                    label = "${mins} min",
-                    selected = sess.durationTargetMin == mins,
-                    onClick = { viewModel.overrideSplitOrDuration(null, mins) },
+        // ---- Live summary ----
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "~${sess.estimatedMin} min · ${liftSteps.size} stations · $workSetCount work sets",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp,
+                    color = c.text,
+                    style = TabularMonoStyle,
                 )
+                Text("${sess.splitCode} · ${sess.splitName}", fontSize = 12.sp, color = c.textSecondary)
+                val tweakLines = sess.adaptations
+                if (tweakLines.isNotEmpty()) {
+                    Text(tweakLines.joinToString(" · "), fontSize = 11.sp, color = c.accent)
+                }
             }
         }
 
-        Text("SWITCH TODAY'S SPLIT", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            PlannerEngine.SPLIT_TEMPLATES.values.forEach { tpl ->
-                DeckChip(
-                    label = "${tpl.code} · ${tpl.name.substringBefore(" ·")}",
-                    selected = sess.splitId == tpl.id,
-                    onClick = { viewModel.overrideSplitOrDuration(tpl.id, null) },
-                )
-            }
-        }
-
-        Text("HOW ARE YOU FEELING TODAY?", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            listOf("Tired today", "Feel strong", "Grip / wrists tired", "+ Glutes", "+ Core", "Skip cardio").forEach { chip ->
-                DeckChip(label = chip, selected = false, onClick = { viewModel.applyPreWorkoutFeeling(chip) })
-            }
-        }
+        // ---- Coach ----
+        Text("TELL THE COACH", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = noteInput,
                 onValueChange = { noteInput = it },
-                placeholder = { Text("e.g. climbed yesterday, knee tight…") },
-                singleLine = true,
+                placeholder = { Text("e.g. only 35 min, knee tight, add glutes", fontSize = 13.sp) },
+                maxLines = 3,
+                enabled = !coachBusy,
                 modifier = Modifier.weight(1f),
             )
             Button(
                 onClick = {
-                    viewModel.applyPreWorkoutFeeling(noteInput)
+                    viewModel.askCoach(noteInput)
                     noteInput = ""
                 },
+                enabled = !coachBusy && noteInput.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
             ) {
-                Text("Adapt", fontWeight = FontWeight.Bold)
+                if (coachBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accentFg)
+                } else {
+                    Text("Ask", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Text(
+            if (aiKeySet) "✨ Gemini coach · understands free text" else "Offline parser · add a Gemini API key in Settings for free-form AI",
+            fontSize = 11.sp,
+            color = c.textMuted,
+        )
+        if (tw.coachReply.isNotBlank()) {
+            Surface(shape = RoundedCornerShape(12.dp), color = c.accentSoft, modifier = Modifier.fillMaxWidth()) {
+                Text(tw.coachReply, fontSize = 13.sp, color = c.text, modifier = Modifier.padding(10.dp))
             }
         }
 
-        Text("STATIONS IN QUEUE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        // ---- Energy & joints ----
+        Text("HOW DO YOU FEEL?", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DeckChip(label = if (tw.tired) "✓ Tired · shorter + Zone 2" else "😴 Tired", selected = tw.tired) { viewModel.toggleTired() }
+            DeckChip(label = if (tw.feelStrong) "✓ Strong · +1 load step" else "💪 Feel strong", selected = tw.feelStrong) { viewModel.toggleFeelStrong() }
+            listOf("fingers" to "✋ Grip / wrists", "knee" to "🦵 Knee", "shoulder" to "Shoulder", "lower_back" to "Lower back").forEach { (id, label) ->
+                val on = id in tw.avoidJoints
+                DeckChip(label = if (on) "✓ $label" else label, selected = on) { viewModel.toggleTweakJoint(id) }
+            }
+        }
+        Text(
+            "Joint chips swap stressful stations for today only. Tired keeps loads, but shortens the session ~25% and turns VO₂max into Zone 2.",
+            fontSize = 11.sp,
+            color = c.textMuted,
+        )
+
+        // ---- Duration ----
+        Text("TIME AVAILABLE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf(20, 30, 45, 60, 75, 90).forEach { mins ->
+                DeckChip(label = "$mins min", selected = chosenMin == mins) { viewModel.setTweakDuration(mins) }
+            }
+        }
+        if (tw.tired) {
+            Text("Tired: $chosenMin → ${sess.durationTargetMin} min target", fontSize = 11.sp, color = c.textMuted)
+        }
+
+        // ---- Cardio ----
+        Text("CARDIO FINISHER", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("auto" to "Auto", "zone2" to "Zone 2", "vo2_4x3" to "VO₂max", "skip" to "Skip").forEach { (id, label) ->
+                DeckChip(label = label, selected = cardioChoice == id) { viewModel.setCardioChoice(id) }
+            }
+        }
+        if (tw.tired && cardioChoice == "vo2_4x3") {
+            Text("Tired overrides VO₂max → Zone 2 today", fontSize = 11.sp, color = c.textMuted)
+        }
+
+        // ---- Focus ----
+        Text("ADD FOCUS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf(
+                "m_hip_thrust" to "Glutes",
+                "m_ab_crunch" to "Core",
+                "m_leg_ext" to "Quads",
+                "m_low_row" to "Back",
+                "m_chest_press" to "Chest",
+                "m_shoulder_press" to "Shoulders",
+            ).forEach { (id, label) ->
+                val present = sess.steps.any { it.stationId == id }
+                DeckChip(label = if (present) "✓ $label" else "+ $label", selected = present) {
+                    if (!present) viewModel.addTweakStation(id)
+                }
+            }
+        }
+
+        // ---- Split ----
+        Text("SPLIT", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DeckChip(label = "Auto (scheduled)", selected = tw.splitId == null) { viewModel.setTweakSplit(null) }
+            PlannerEngine.SPLIT_TEMPLATES.values.forEach { tpl ->
+                DeckChip(
+                    label = "${tpl.code} · ${tpl.name.substringBefore(" ·")}",
+                    selected = tw.splitId == tpl.id,
+                    onClick = { viewModel.setTweakSplit(tpl.id) },
+                )
+            }
+        }
+
+        // ---- Stations ----
+        Text("TODAY'S STATIONS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
         sess.steps.forEachIndexed { idx, st ->
+            val machine = FloorCatalog.getMachineById(st.stationId)
+            val work = st.sets.filter { it.kind == "work" }
+            val first = work.firstOrNull()
+            val prescription = when (st.type) {
+                "warmup", "cardio" -> "${(st.durationSec / 60).coerceAtLeast(1)} min · ${st.targetHrZone}"
+                else -> if (machine?.loadType == "bodyweight") {
+                    "${work.size} × ${first?.targetReps ?: 12} BW"
+                } else {
+                    val reps = if (first != null && first.repMin != first.repMax) "${first.repMin}–${first.repMax}" else "${first?.targetReps ?: 8}"
+                    val suffix = if (machine?.loadType == "plate_per_side") "/side" else ""
+                    "${work.size} × $reps @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: 0.0, state.settings.unit)}$suffix"
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(c.surface2)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .background(if (st.done) c.successSoft else c.surface2)
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${idx + 1}. ${st.stationName}", fontSize = 13.sp, color = c.text, modifier = Modifier.weight(1f))
-                if (sess.steps.size > 1) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "${idx + 1}. ${st.stationName}${if (st.stationId in tw.addedStationIds && st.type == "lift") " · added" else ""}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.text,
+                    )
+                    Text(prescription, fontSize = 12.sp, color = c.textSecondary, style = TabularMonoStyle)
+                }
+                if (!st.done && st.type != "warmup") {
                     TextButton(onClick = { viewModel.removeStepAt(idx) }) {
-                        Text("Remove", color = c.danger, fontSize = 12.sp)
+                        Text("✕", color = c.danger, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        OutlinedButton(
-            onClick = { viewModel.openModal("extend") },
-            shape = RoundedCornerShape(11.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("+ Add Bonus Station or Cardio…", color = c.accent, fontWeight = FontWeight.Bold)
+        val removedIds = tw.removedStationIds
+        if (removedIds.isNotEmpty() || tw.skipCardio) {
+            Text("REMOVED · TAP TO RESTORE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                removedIds.forEach { id ->
+                    val name = FloorCatalog.getMachineById(id)?.shortName ?: id
+                    DeckChip(label = "↺ $name", selected = false) { viewModel.restoreTweakStation(id) }
+                }
+                if (tw.skipCardio) {
+                    DeckChip(label = "↺ Cardio", selected = false) { viewModel.setCardioChoice("auto") }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { viewModel.openModal("extend") },
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("+ Bonus station…", color = c.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = { viewModel.resetTweaks() },
+                enabled = !tw.isDefault,
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Reset tweaks", color = if (tw.isDefault) c.textMuted else c.danger, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiCoachSettingsCard(viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val context = LocalContext.current
+    val aiKeySet by viewModel.aiKeySet.collectAsState()
+    val aiModel by viewModel.aiModel.collectAsState()
+    var keyInput by remember { mutableStateOf("") }
+    var modelInput by remember(aiModel) { mutableStateOf(aiModel) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = c.surface1,
+        border = BorderStroke(1.dp, c.borderStrong),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("AI COACH · GEMINI", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            Text(
+                if (aiKeySet) "✓ API key saved on this device" else "Paste your own Gemini API key to let the coach understand free text. Without a key an offline parser is used.",
+                fontSize = 12.sp,
+                color = if (aiKeySet) c.success else c.textSecondary,
+            )
+            OutlinedTextField(
+                value = keyInput,
+                onValueChange = { keyInput = it },
+                label = { Text(if (aiKeySet) "Replace API key" else "Gemini API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = modelInput,
+                onValueChange = { modelInput = it },
+                label = { Text("Model") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                GeminiCoachClient.SUGGESTED_MODELS.forEach { m ->
+                    DeckChip(label = m, selected = modelInput == m) { modelInput = m }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        viewModel.saveAiSettings(keyInput.takeIf { it.isNotBlank() }, modelInput)
+                        keyInput = ""
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+                if (aiKeySet) {
+                    OutlinedButton(onClick = { viewModel.clearAiKey() }, shape = RoundedCornerShape(10.dp)) {
+                        Text("Remove key", color = c.textSecondary)
+                    }
+                }
+            }
+            TextButton(onClick = { launchBrowserOrCustomTab(context, "https://aistudio.google.com/apikey") }) {
+                Text("Get a free key in Google AI Studio →", color = c.teal, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+            Text(
+                "The key stays in private storage on this phone. It isn't included in Drive sync, partner sync or Android backups.",
+                fontSize = 11.sp,
+                color = c.textMuted,
+            )
         }
     }
 }

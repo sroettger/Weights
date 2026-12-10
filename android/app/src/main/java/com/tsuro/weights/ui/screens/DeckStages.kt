@@ -526,7 +526,7 @@ fun BriefingStage(
 
                 if (sess.adaptations.isNotEmpty()) {
                     Text(
-                        text = "✓ ${sess.adaptations.last()}",
+                        text = sess.adaptations.takeLast(3).joinToString("\n") { "✓ $it" },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.accent,
@@ -638,7 +638,7 @@ fun BriefingStage(
                     .weight(0.36f)
                     .height(50.dp),
             ) {
-                Text("Tweak", color = c.text, fontWeight = FontWeight.Bold)
+                Text(if (sess.tweaks.isDefault) "Tweak" else "Tweak •", color = c.text, fontWeight = FontWeight.Bold)
             }
 
             Button(

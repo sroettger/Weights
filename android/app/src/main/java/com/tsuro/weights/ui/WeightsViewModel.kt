@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tsuro.weights.data.AiCoachPrefs
+import com.tsuro.weights.data.GeminiCoachClient
 import com.tsuro.weights.data.GoogleCloudSyncClient
 import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.data.HealthConnectUiState
@@ -14,6 +16,8 @@ import com.tsuro.weights.domain.FormCoachEngine
 import com.tsuro.weights.domain.HangboardEngine
 import com.tsuro.weights.domain.HangboardInterval
 import com.tsuro.weights.domain.PlannerEngine
+import com.tsuro.weights.domain.SessionTweakEngine
+import com.tsuro.weights.model.SessionTweaks
 import com.tsuro.weights.domain.ScienceEngine
 import com.tsuro.weights.hardware.BleHeartRateManager
 import com.tsuro.weights.hardware.LiveHrSnapshot
@@ -71,6 +75,19 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     private val _syncBusy = MutableStateFlow(false)
     val syncBusy: StateFlow<Boolean> = _syncBusy.asStateFlow()
+
+    private val aiPrefs = AiCoachPrefs(application.applicationContext)
+    private val geminiCoach = GeminiCoachClient()
+
+    private val _coachBusy = MutableStateFlow(false)
+    val coachBusy: StateFlow<Boolean> = _coachBusy.asStateFlow()
+
+    /** Gemini key present? (key itself never leaves device-local prefs) */
+    private val _aiKeySet = MutableStateFlow(aiPrefs.apiKey.isNotBlank())
+    val aiKeySet: StateFlow<Boolean> = _aiKeySet.asStateFlow()
+
+    private val _aiModel = MutableStateFlow(aiPrefs.model)
+    val aiModel: StateFlow<String> = _aiModel.asStateFlow()
 
     private val _timerRemainingSec = MutableStateFlow(0)
     val timerRemainingSec: StateFlow<Int> = _timerRemainingSec.asStateFlow()
@@ -458,7 +475,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         var nextState = cur.copy(athlete = nextAth)
         val sess = nextState.activeSession
         if (sess == null || (sess.phase == "briefing" && sess.startedAt == null)) {
-            nextState = nextState.copy(activeSession = PlannerEngine.createDynamicSession(nextState))
+            nextState = regenerateBriefingKeepingTweaks(nextState)
         }
         commit(nextState)
         closeModal()
@@ -496,37 +513,161 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(cur.copy(activeSession = sess.copy(phase = "briefing")), touchUpdatedAt = false)
     }
 
-    fun overrideSplitOrDuration(splitId: String?, durationMin: Int?) {
+    // =========================================================================
+    // Session tweaks (persisted on the session, re-applied on every rebuild)
+    // =========================================================================
+
+    private fun applyTweaks(prefix: String? = null, transform: (SessionTweaks) -> SessionTweaks) {
         val cur = _state.value
-        val sess = PlannerEngine.createDynamicSession(
-            state = cur,
-            requestedSplitId = splitId ?: cur.activeSession?.splitId,
-            durationOverrideMin = durationMin ?: cur.activeSession?.durationTargetMin,
-        )
-        commit(cur.copy(activeSession = sess))
+        val before = cur.activeSession ?: PlannerEngine.createDynamicSession(cur)
+        val base = cur.copy(activeSession = before)
+        val nextTweaks = transform(before.tweaks)
+        val rebuilt = PlannerEngine.rebuildPreservingProgress(base, nextTweaks)
+        commit(base.copy(activeSession = rebuilt))
+        val diff = SessionTweakEngine.describeDiff(before, rebuilt)
+        showToast(if (prefix != null) "$prefix · $diff" else diff)
     }
 
-    fun applyPreWorkoutFeeling(feedbackText: String) {
-        val next = PlannerEngine.applyPreWorkoutFeedback(_state.value, feedbackText)
-        commit(next)
-        showToast("Adapted today's plan")
+    /**
+     * Rebuilds a not-yet-started briefing after non-user changes (Health Connect, profile, partner mode)
+     * while keeping today's tweaks. Tweaks older than 6 h are considered yesterday's and dropped.
+     */
+    private fun regenerateBriefingKeepingTweaks(state: WeightsState): WeightsState {
+        val sess = state.activeSession ?: return state.copy(activeSession = PlannerEngine.createDynamicSession(state))
+        val now = System.currentTimeMillis()
+        val fresh = now - sess.createdAt < 6 * 3_600_000L
+        val tweaks = if (fresh) sess.tweaks else SessionTweaks()
+        val rebuilt = PlannerEngine.rebuildPreservingProgress(state, tweaks, now)
+        return state.copy(activeSession = if (fresh) rebuilt.copy(createdAt = sess.createdAt) else rebuilt)
     }
 
+    fun setTweakDuration(minutes: Int) = applyTweaks("$minutes min") { it.copy(durationMin = minutes) }
+
+    fun setTweakSplit(splitId: String?) = applyTweaks { it.copy(splitId = splitId) }
+
+    fun toggleTired() = applyTweaks { t ->
+        if (t.tired) t.copy(tired = false) else t.copy(tired = true, feelStrong = false)
+    }
+
+    fun toggleFeelStrong() = applyTweaks { t ->
+        if (t.feelStrong) t.copy(feelStrong = false) else t.copy(feelStrong = true, tired = false)
+    }
+
+    fun toggleTweakJoint(jointId: String) = applyTweaks { t ->
+        if (jointId in t.avoidJoints) t.copy(avoidJoints = t.avoidJoints - jointId) else t.copy(avoidJoints = t.avoidJoints + jointId)
+    }
+
+    /** choice: "auto" | "zone2" | "vo2_4x3" | "skip" */
+    fun setCardioChoice(choice: String) = applyTweaks { t ->
+        when (choice) {
+            "skip" -> t.copy(skipCardio = true)
+            "zone2", "vo2_4x3" -> t.copy(skipCardio = false, cardioMode = choice)
+            else -> t.copy(skipCardio = false, cardioMode = null)
+        }
+    }
+
+    fun addTweakStation(machineId: String) = applyTweaks { t ->
+        t.copy(addedStationIds = (t.addedStationIds + machineId).distinct(), removedStationIds = t.removedStationIds - machineId)
+    }
+
+    fun restoreTweakStation(machineId: String) {
+        val cur = _state.value
+        val mins = PlannerEngine.estimateStationMinutes(cur, machineId)
+        applyTweaks { t ->
+            t.copy(
+                removedStationIds = t.removedStationIds - machineId,
+                durationMin = t.durationMin?.let { (it + mins).coerceAtMost(PlannerEngine.MAX_SESSION_MIN) },
+            )
+        }
+    }
+
+    fun resetTweaks() = applyTweaks("Original plan") { SessionTweaks() }
+
+    /**
+     * ✕ on a station: remembered in tweaks (so rebuilds don't bring it back) and the time box shrinks by
+     * that station's minutes, so the solver doesn't silently backfill it with something else.
+     */
     fun removeStepAt(index: Int) {
         val cur = _state.value
         val sess = cur.activeSession ?: return
-        if (sess.steps.size <= 1 || index !in sess.steps.indices) return
-        val nextSteps = sess.steps.toMutableList().also { it.removeAt(index) }
-        val nextIdx = sess.currentStepIndex.coerceIn(0, nextSteps.lastIndex)
-        commit(
-            cur.copy(
-                activeSession = sess.copy(
-                    steps = nextSteps,
-                    currentStepIndex = nextIdx,
-                    estimatedMin = PlannerEngine.estimateSessionMinutes(nextSteps),
-                ),
-            ),
-        )
+        val step = sess.steps.getOrNull(index) ?: return
+        if (step.done || step.type == "warmup") return
+        val stepMin = (PlannerEngine.estimateSessionSeconds(listOf(step)) / 60.0).roundToInt()
+        val chosen = sess.tweaks.durationMin ?: cur.athlete.targetMinutes
+        val baseShrink = if (sess.tweaks.tired) (stepMin / PlannerEngine.TIRED_DURATION_FACTOR).roundToInt() else stepMin
+        val nextDuration = (chosen - baseShrink).coerceAtLeast(PlannerEngine.MIN_SESSION_MIN)
+        applyTweaks("Removed ${FloorCatalog.getMachineById(step.stationId)?.shortName ?: step.stationName}") { t ->
+            if (step.type == "cardio") {
+                t.copy(skipCardio = true, durationMin = nextDuration)
+            } else {
+                t.copy(
+                    removedStationIds = (t.removedStationIds + step.stationId).distinct(),
+                    addedStationIds = t.addedStationIds - step.stationId,
+                    durationMin = nextDuration,
+                )
+            }
+        }
+    }
+
+    /** Kept for older call sites: free-text feedback through the coach. */
+    fun applyPreWorkoutFeeling(feedbackText: String) = askCoach(feedbackText)
+
+    fun askCoach(text: String) {
+        val note = text.trim()
+        if (note.isEmpty() || _coachBusy.value) return
+        viewModelScope.launch {
+            _coachBusy.value = true
+            try {
+                val snapshot = _state.value
+                val snapSess = snapshot.activeSession ?: PlannerEngine.createDynamicSession(snapshot)
+                val snapBase = snapshot.copy(activeSession = snapSess)
+                val key = aiPrefs.apiKey
+                var fallbackReason: String? = null
+                val plan = if (key.isNotBlank()) {
+                    runCatching {
+                        geminiCoach.interpret(key, aiPrefs.model, note, SessionTweakEngine.buildCoachContext(snapBase))
+                    }.getOrElse { err ->
+                        fallbackReason = err.message ?: "Gemini unavailable"
+                        SessionTweakEngine.parseFeedbackLocally(note, snapBase)
+                    }
+                } else {
+                    SessionTweakEngine.parseFeedbackLocally(note, snapBase)
+                }
+                val reply = buildString {
+                    append(plan.reply.ifBlank { "Updated today's plan." })
+                    fallbackReason?.let { append(" (Offline parser used: $it)") }
+                }
+
+                // Re-read state: the user may have tapped other tweaks during the network call.
+                val latest = _state.value
+                val before = latest.activeSession ?: snapSess
+                val base = latest.copy(activeSession = before)
+                if (!plan.understood) {
+                    commit(base.copy(activeSession = before.copy(tweaks = before.tweaks.copy(coachReply = reply))))
+                    return@launch
+                }
+                val nextTweaks = SessionTweakEngine.applyPlan(before.tweaks, plan).copy(coachReply = reply)
+                val rebuilt = PlannerEngine.rebuildPreservingProgress(base, nextTweaks)
+                commit(base.copy(activeSession = rebuilt.copy(feedbackNote = note)))
+                showToast(SessionTweakEngine.describeDiff(before, rebuilt))
+            } finally {
+                _coachBusy.value = false
+            }
+        }
+    }
+
+    fun saveAiSettings(apiKey: String?, model: String) {
+        if (apiKey != null) aiPrefs.apiKey = apiKey
+        aiPrefs.model = model
+        _aiKeySet.value = aiPrefs.apiKey.isNotBlank()
+        _aiModel.value = aiPrefs.model
+        showToast(if (_aiKeySet.value) "Gemini coach ready (${aiPrefs.model})" else "Saved · coach uses the offline parser")
+    }
+
+    fun clearAiKey() {
+        aiPrefs.apiKey = ""
+        _aiKeySet.value = false
+        showToast("Removed Gemini API key from this device")
     }
 
     fun jumpToStep(index: Int) {
@@ -1109,13 +1250,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 )
                 val sess = nextState.activeSession
                 if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
-                    nextState = nextState.copy(
-                        activeSession = PlannerEngine.createDynamicSession(
-                            state = nextState,
-                            requestedSplitId = null,
-                            durationOverrideMin = sess.durationTargetMin,
-                        ),
-                    )
+                    // Refresh readiness-driven loads but keep the athlete's tweaks for today.
+                    nextState = regenerateBriefingKeepingTweaks(nextState)
                 }
                 commit(nextState, touchUpdatedAt = !silent)
                 if (!silent) {
@@ -1186,7 +1322,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         )
         val interim = cur.copy(partner = nextPartner)
         val rebuilt = if (cur.activeSession == null || cur.activeSession.phase == "briefing") {
-            PlannerEngine.createDynamicSession(interim, requestedSplitId = cur.activeSession?.splitId)
+            regenerateBriefingKeepingTweaks(interim).activeSession
         } else {
             cur.activeSession
         }

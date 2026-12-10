@@ -8,6 +8,7 @@ import com.tsuro.weights.model.LiftSet
 import com.tsuro.weights.model.MesocycleState
 import com.tsuro.weights.model.PartnerProfile
 import com.tsuro.weights.model.PartnerStepInfo
+import com.tsuro.weights.model.SessionTweaks
 import com.tsuro.weights.model.WeightsState
 import com.tsuro.weights.model.WorkoutHighlight
 import com.tsuro.weights.model.WorkoutHistoryEntry
@@ -173,136 +174,352 @@ object PlannerEngine {
         return tpl to "${daysStr}Rotated from ${SPLIT_TEMPLATES[athlete.lastSplitId]?.code ?: "prev"} → ${tpl.code}"
     }
 
+    /** Session length bounds for user-chosen durations (minutes). */
+    const val MIN_SESSION_MIN = 20
+    const val MAX_SESSION_MIN = 90
+
+    /** "Tired today" shortens the whole session to ~75 % of the chosen length. */
+    const val TIRED_DURATION_FACTOR = 0.75
+
+    val JOINT_IDS: List<String> = listOf("fingers", "shoulder", "knee", "lower_back")
+    val JOINT_LABELS: Map<String, String> = mapOf(
+        "fingers" to "grip/wrists",
+        "shoulder" to "shoulder",
+        "knee" to "knee",
+        "lower_back" to "lower back",
+    )
+
+    /**
+     * Builds today's session. Every user tweak lives in [tweaks] and is re-applied on each call, so
+     * regenerations (Health Connect refresh, profile edits, more tweaks) never wipe what the user chose.
+     *
+     * The lift list is fitted to the time budget: stations and work sets are added or trimmed until
+     * [estimateSessionMinutes] lands close to the target, so changing the duration really changes the plan.
+     *
+     * @param excludeStationIds lift stations already completed in this session (mid-session rebuilds).
+     * @param consumedMin minutes already spent on completed steps (mid-session rebuilds).
+     */
     fun createDynamicSession(
         state: WeightsState,
         requestedSplitId: String? = null,
         durationOverrideMin: Int? = null,
         nowMs: Long = System.currentTimeMillis(),
+        tweaks: SessionTweaks? = null,
+        excludeStationIds: Set<String> = emptySet(),
+        consumedMin: Int = 0,
+        skipWarmup: Boolean = false,
+        skipCardioStep: Boolean = false,
     ): WorkoutSession {
+        val baseTweaks = tweaks ?: SessionTweaks()
+        val tw = baseTweaks.copy(
+            splitId = requestedSplitId?.takeIf { it.isNotBlank() } ?: baseTweaks.splitId,
+            durationMin = durationOverrideMin ?: baseTweaks.durationMin,
+        )
         val athlete = state.athlete
         val readiness = ScienceEngine.evaluateReadiness(athlete, nowMs)
         val meso = ScienceEngine.getMesocyclePhase(athlete)
-        val (split, splitReason) = pickNextSplit(athlete, readiness.status, requestedSplitId, nowMs)
-        val targetMin = (durationOverrideMin ?: athlete.targetMinutes).coerceIn(25, 75)
-        val activePains = activePainJoints(athlete, nowMs)
+        val (split, splitReason) = pickNextSplit(athlete, readiness.status, tw.splitId, nowMs)
+        val isRecovery = split.id == "cardio_core"
+        val chosenMin = (tw.durationMin ?: athlete.targetMinutes).coerceIn(MIN_SESSION_MIN, MAX_SESSION_MIN)
+        val targetMin = if (tw.tired) {
+            max(MIN_SESSION_MIN, (chosenMin * TIRED_DURATION_FACTOR).roundToInt())
+        } else {
+            chosenMin
+        }
+        val budgetMin = max(8, targetMin - consumedMin)
+        val tweakJoints = tw.avoidJoints.filter { it in JOINT_IDS }.distinct()
+        val activePains = activePainJoints(athlete, nowMs) + tweakJoints
+        val climber = ScienceEngine.isClimberAthlete(athlete)
 
         val hoursSinceLast = athlete.lastWorkoutAt?.let { (nowMs - it) / 3_600_000.0 } ?: 72.0
         val rustMult = if (hoursSinceLast > 14 * 24.0) 0.96 else 1.0
 
-        val maxLiftCount = when {
-            split.id == "cardio_core" -> 3
-            targetMin <= 32 -> 4
-            targetMin >= 55 -> 6
-            else -> 5
+        val adaptations = mutableListOf<String>()
+        val removed = tw.removedStationIds.toSet()
+        val blocked = removed + excludeStationIds
+
+        fun resolveSwap(id: String): String {
+            var cur = id
+            repeat(4) {
+                val nxt = tw.swaps[cur] ?: return cur
+                if (nxt == cur) return cur
+                cur = nxt
+            }
+            return cur
         }
 
-        val chosenMachines = mutableListOf<GymMachine>()
-        val adaptations = mutableListOf<String>()
+        // ---- 1. Template stations (with user swaps, form-note swaps & joint protection) ----
+        val templateMachines = mutableListOf<GymMachine>()
         for (rawId in split.stations) {
-            if (chosenMachines.size >= maxLiftCount) break
-            val preferredSwap = athlete.formNotes[rawId]?.preferSwapId?.takeIf { it.isNotBlank() }
-            var candidate = FloorCatalog.getMachineById(preferredSwap ?: rawId) ?: continue
-            if (!isJointSafe(candidate, activePains)) {
-                val safeAlt = findSafeAlternative(candidate, chosenMachines.map { it.id }.toSet(), activePains)
+            if (rawId in blocked) continue
+            val preferred = athlete.formNotes[rawId]?.preferSwapId?.takeIf { it.isNotBlank() }
+            val startId = if (tw.swaps.containsKey(rawId)) rawId else (preferred ?: rawId)
+            val resolvedId = resolveSwap(startId)
+            if (resolvedId in blocked) continue
+            var cand = FloorCatalog.getMachineById(resolvedId) ?: continue
+            if (cand.loadType == "cardio") continue
+            if (!isJointSafe(cand, activePains)) {
+                val exclude = (templateMachines.map { it.id } + split.stations + blocked).toSet()
+                val safeAlt = findSafeAlternative(cand, exclude, activePains)
                 if (safeAlt != null) {
-                    adaptations += "Swapped ${candidate.shortName} → ${safeAlt.shortName} (joint protection)"
-                    candidate = safeAlt
+                    adaptations += "Swapped ${cand.shortName} → ${safeAlt.shortName} (joint protection)"
+                    cand = safeAlt
+                } else {
+                    adaptations += "Skipped ${cand.shortName} (joint protection)"
+                    continue
+                }
+            }
+            if (templateMachines.none { it.id == cand.id }) templateMachines += cand
+        }
+
+        // ---- 2. User-added stations (never trimmed by the time solver) ----
+        val forcedIds = mutableSetOf<String>()
+        val forcedMachines = mutableListOf<GymMachine>()
+        for (rawId in tw.addedStationIds) {
+            val id = resolveSwap(rawId)
+            if (id in blocked) continue
+            val m = FloorCatalog.getMachineById(id) ?: continue
+            if (m.loadType == "cardio") continue
+            if (!isJointSafe(m, activePains)) {
+                adaptations += "Skipped ${m.shortName} (joint protection)"
+                continue
+            }
+            forcedIds += m.id
+            if (templateMachines.none { it.id == m.id } && forcedMachines.none { it.id == m.id }) forcedMachines += m
+        }
+
+        // ---- 3. Extras ranked by fit with today's split & focus areas (fill longer sessions) ----
+        val baseMachines = templateMachines + forcedMachines
+        val templateMuscles = mutableMapOf<String, Double>()
+        for (m in baseMachines) {
+            for ((k, w) in m.muscles) templateMuscles[k] = max(templateMuscles[k] ?: 0.0, w)
+        }
+        val focusMuscles = ScienceEngine.FOCUS_AREAS
+            .filter { athlete.focusAreas.contains(it.id) }
+            .flatMap { it.muscles }
+            .toSet()
+        val extraQueue = ArrayDeque(
+            if (isRecovery) {
+                emptyList()
+            } else {
+                FloorCatalog.GYM_MACHINES
+                    .filter { m ->
+                        m.loadType != "cardio" &&
+                            m.id !in blocked &&
+                            m.id !in split.stations &&
+                            m.id != "m_lower_back" &&
+                            m.id != "m_abs_mat" &&
+                            baseMachines.none { it.id == m.id } &&
+                            isJointSafe(m, activePains)
+                    }
+                    .sortedByDescending { m ->
+                        val overlap = m.muscles.entries.sumOf { (k, w) -> w * (templateMuscles[k] ?: 0.0) }
+                        val focus = m.muscles.entries.sumOf { (k, w) -> if (k in focusMuscles) w else 0.0 }
+                        val dupMove = if (baseMachines.any { it.movement == m.movement }) 1.2 else 0.0
+                        overlap + focus * 1.5 - dupMove
+                    }
+            },
+        )
+
+        val loadDelta = (tw.loadStepDelta + if (tw.feelStrong) 1 else 0).coerceIn(-3, 3)
+        fun buildLift(m: GymMachine): WorkoutStep {
+            val step = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, targetMin)
+            if (loadDelta == 0 || m.loadType == "bodyweight") return step
+            return step.copy(
+                sets = step.sets.map { s ->
+                    if (s.kind == "work") s.copy(weightKg = ScienceEngine.nudgeWeightKg(m, s.weightKg, loadDelta)) else s
+                },
+            )
+        }
+
+        // ---- Warm-up ----
+        val warmupSec = if (targetMin <= 30) 180 else 240
+        val warmupStep: WorkoutStep? = if (skipWarmup) {
+            null
+        } else {
+            val warmupMachineId = if (activePains.contains("fingers") || activePains.contains("lower_back")) "c_bike" else "c_rower"
+            val warmupMachine = FloorCatalog.getMachineById(warmupMachineId)!!
+            WorkoutStep(
+                id = "step_wu_${UUID.randomUUID().toString().take(8)}",
+                type = "warmup",
+                stationId = warmupMachine.id,
+                stationName = "${warmupMachine.name} · Warm-up",
+                gymLabel = warmupMachine.gymLabel,
+                zoneCode = warmupMachine.zoneCode,
+                setup = warmupMachine.setup,
+                cue = "${warmupSec / 60} min progressive pulse raise into light Z2 sweat",
+                durationSec = warmupSec,
+                cardioMode = "warmup",
+                targetHrZone = "Z1–Z2",
+            )
+        }
+
+        // ---- Cardio finisher ----
+        val autoVo2 = split.cardioMode == "vo2_4x3" && !meso.deload && readiness.status != "fatigued"
+        val wantedVo2 = when (tw.cardioMode) {
+            "vo2_4x3" -> true
+            "zone2" -> false
+            else -> autoVo2
+        }
+        val isVo2 = wantedVo2 && !tw.tired
+        val wantsCardio = !tw.skipCardio && !skipCardioStep &&
+            (isRecovery || split.cardioMode == "vo2_4x3" || athlete.cardioGoal != "minimal" || tw.cardioMode != null)
+        var cardioMachine = FloorCatalog.getMachineById(split.defaultCardioId) ?: FloorCatalog.getMachineById("c_bike")!!
+        if (!isJointSafe(cardioMachine, activePains)) cardioMachine = FloorCatalog.getMachineById("c_bike")!!
+        var cardioStep: WorkoutStep? = if (!wantsCardio) {
+            null
+        } else if (isVo2) {
+            buildVo2Step(cardioMachine, rounds = if (targetMin < 40) 3 else 4)
+        } else {
+            val mins = if (isRecovery) {
+                (targetMin * 0.5).roundToInt().coerceIn(10, 35)
+            } else {
+                val base = (targetMin * 0.2).roundToInt().coerceIn(8, 20)
+                if (athlete.cardioGoal == "fat_burn") (base * 1.3).roundToInt().coerceAtMost(25) else base
+            }
+            buildZone2Step(cardioMachine, mins)
+        }
+
+        // ---- Time-budget solver ----
+        val lifts = baseMachines.map { buildLift(it) }.toMutableList()
+        fun assemble(): List<WorkoutStep> = listOfNotNull(warmupStep) + lifts + listOfNotNull(cardioStep)
+        fun estMin(): Int = (estimateSessionSeconds(assemble()) / 60.0).roundToInt()
+        fun workCount(st: WorkoutStep): Int = st.sets.count { it.kind == "work" }
+        fun isCompound(st: WorkoutStep): Boolean = FloorCatalog.getMachineById(st.stationId)?.compound == true
+        fun lastDroppable(): Int? = lifts.indices.reversed().firstOrNull { lifts[it].stationId !in forcedIds }
+        val minLifts = if (isRecovery) 1 else 2
+        val tolerance = 2
+
+        var guard = 0
+        while (guard++ < 80) {
+            val over = estMin() - budgetMin
+            if (over <= tolerance) break
+            // a) trim isolation work sets down to 2
+            val isoIdx = lifts.indices.reversed().firstOrNull { workCount(lifts[it]) > 2 && !isCompound(lifts[it]) }
+            if (isoIdx != null) {
+                lifts[isoIdx] = removeLastWorkSet(lifts[isoIdx])
+                continue
+            }
+            // b) clearly over → drop trailing stations while more than 3 remain
+            if (over > 4 && lifts.size > max(3, minLifts)) {
+                val idx = lastDroppable()
+                if (idx != null) {
+                    lifts.removeAt(idx)
+                    continue
+                }
+            }
+            // c) trim compound work sets down to 2
+            val cIdx = lifts.indices.reversed().firstOrNull { workCount(lifts[it]) > 2 }
+            if (cIdx != null) {
+                lifts[cIdx] = removeLastWorkSet(lifts[cIdx])
+                continue
+            }
+            // d) drop stations down to the minimum
+            if (lifts.size > minLifts) {
+                val idx = lastDroppable()
+                if (idx != null) {
+                    lifts.removeAt(idx)
+                    continue
+                }
+            }
+            // e) shorten cardio
+            val cs = cardioStep
+            if (cs != null && cs.cardioMode == "zone2" && cs.durationSec > 8 * 60) {
+                cardioStep = cs.copy(durationSec = max(8 * 60, cs.durationSec - 120))
+                continue
+            }
+            if (cs != null && cs.cardioMode == "vo2_4x3" && cs.durationSec > 12 * 60) {
+                cardioStep = buildVo2Step(cardioMachine, rounds = 3)
+                continue
+            }
+            // f) still over with minimal lifts → drop an auto (not explicitly requested) finisher
+            if (cs != null && !isRecovery && tw.cardioMode == null && over > 3) {
+                cardioStep = null
+                adaptations += "Short session: cardio finisher dropped"
+                continue
+            }
+            break
+        }
+
+        guard = 0
+        while (budgetMin - estMin() > 6 && extraQueue.isNotEmpty() && guard++ < 12) {
+            val m = extraQueue.removeFirst()
+            if (lifts.any { it.stationId == m.id }) continue
+            lifts += buildLift(m)
+            while (estMin() > budgetMin + tolerance && workCount(lifts.last()) > 2) {
+                lifts[lifts.lastIndex] = removeLastWorkSet(lifts.last())
+            }
+            if (estMin() > budgetMin + tolerance) {
+                lifts.removeAt(lifts.lastIndex)
+                break
+            }
+        }
+
+        guard = 0
+        while (budgetMin - estMin() > 3 && guard++ < 16) {
+            val growIdx = lifts.indices
+                .filter { i ->
+                    val st = lifts[i]
+                    val m = FloorCatalog.getMachineById(st.stationId)
+                    m != null && m.id != "m_lower_back" &&
+                        !(climber && m.tier == "t2_lean_legs") &&
+                        workCount(st) < if (m.compound) 4 else 3
+                }
+                .minWithOrNull(compareBy<Int> { workCount(lifts[it]) }.thenBy { if (isCompound(lifts[it])) 0 else 1 })
+            if (growIdx != null) {
+                val before = lifts[growIdx]
+                lifts[growIdx] = addWorkSet(before)
+                if (estMin() > budgetMin + tolerance) {
+                    lifts[growIdx] = before
                 } else {
                     continue
                 }
             }
-            if (chosenMachines.none { it.id == candidate.id }) {
-                chosenMachines += candidate
+            val cs = cardioStep
+            if (cs != null && cs.cardioMode == "zone2" && cs.durationSec < 25 * 60) {
+                cardioStep = cs.copy(durationSec = cs.durationSec + 120)
+                continue
             }
+            break
         }
 
-        // Priority focus injection if room remains
-        if (split.id != "cardio_core" && chosenMachines.size < maxLiftCount && athlete.focusAreas.isNotEmpty()) {
-            val focusMuscleSet = ScienceEngine.FOCUS_AREAS
-                .filter { athlete.focusAreas.contains(it.id) }
-                .flatMap { it.muscles }
-                .toSet()
-            val bonus = FloorCatalog.GYM_MACHINES.firstOrNull { m ->
-                m.loadType != "cardio" &&
-                    chosenMachines.none { it.id == m.id } &&
-                    isJointSafe(m, activePains) &&
-                    m.muscles.keys.any { focusMuscleSet.contains(it) }
-            }
-            if (bonus != null) chosenMachines += bonus
-        }
-
-        val steps = mutableListOf<WorkoutStep>()
-
-        // 1. General Warm-up (4–5 min Rower or Bike)
-        val warmupMachineId = if (activePains.contains("fingers") || activePains.contains("lower_back")) "c_bike" else "c_rower"
-        val warmupMachine = FloorCatalog.getMachineById(warmupMachineId)!!
-        steps += WorkoutStep(
-            id = "step_wu_${UUID.randomUUID().toString().take(8)}",
-            type = "warmup",
-            stationId = warmupMachine.id,
-            stationName = "${warmupMachine.name} · Warm-up",
-            gymLabel = warmupMachine.gymLabel,
-            zoneCode = warmupMachine.zoneCode,
-            setup = warmupMachine.setup,
-            cue = "4 min progressive pulse raise into light Z2 sweat",
-            durationSec = 240,
-            cardioMode = "warmup",
-            targetHrZone = "Z1–Z2",
-        )
-
-        // 2. Lift Stations
-        for (machine in chosenMachines) {
-            steps += buildLiftStepForMachine(
-                machine = machine,
-                athlete = athlete,
-                meso = meso,
-                readiness = readiness,
-                rustMult = rustMult,
-                targetMinutes = targetMin,
-            )
-        }
-
-        // 3. Polarized Cardio Finisher (if cardioGoal != minimal or split is power_vo2 / cardio_core)
-        val includeCardio = split.id == "cardio_core" || split.cardioMode == "vo2_4x3" || athlete.cardioGoal != "minimal"
-        if (includeCardio) {
-            var cardioMachine = FloorCatalog.getMachineById(split.defaultCardioId) ?: FloorCatalog.getMachineById("c_bike")!!
-            if (!isJointSafe(cardioMachine, activePains)) {
-                cardioMachine = FloorCatalog.getMachineById("c_bike")!!
-            }
-            val isVo2 = split.cardioMode == "vo2_4x3" && !meso.deload && readiness.status != "fatigued"
-            val cardioMin = when {
-                split.id == "cardio_core" -> 22
-                isVo2 -> 18 // 4 × 3:00 VO2 work + 3 × 2:00 active recovery = 18:00
-                split.cardioMode == "vo2_4x3" -> 14
-                athlete.cardioGoal == "fat_burn" -> if (targetMin >= 55) 15 else 12
-                else -> 10
-            }
-            steps += WorkoutStep(
-                id = "step_cd_${UUID.randomUUID().toString().take(8)}",
-                type = "cardio",
-                stationId = cardioMachine.id,
-                stationName = if (isVo2) "${cardioMachine.name} · VO₂max 4×3m" else "${cardioMachine.name} · Zone 2",
-                gymLabel = cardioMachine.gymLabel,
-                zoneCode = cardioMachine.zoneCode,
-                setup = cardioMachine.setup,
-                cue = if (isVo2) {
-                    "4 × 3 min @ Z4–Z5 (85–93% HRR) with 2 min easy Z1–Z2 recovery between intervals"
-                } else {
-                    "Steady Zone 2 (60–70% HRR) · conversational nasal-breathing pace"
-                },
-                durationSec = cardioMin * 60,
-                cardioMode = if (isVo2) "vo2_4x3" else "zone2",
-                targetHrZone = if (isVo2) "Z4–Z5" else "Z2",
-            )
-        }
-
+        val steps = assemble()
         val finalSteps = if (state.partner.enabled) {
             attachCoLocatedPartnerSteps(steps, state.partner, state.floorOverrides)
         } else {
             steps
         }
 
-        val estMin = estimateSessionMinutes(finalSteps)
+        // ---- Human-readable tweak summary ----
+        if (tw.tired) {
+            adaptations += buildString {
+                append("Tired: ")
+                if (wantedVo2 && wantsCardio) append("VO₂max → Zone 2 · ")
+                append("$chosenMin → $targetMin min")
+            }
+        } else if (tw.durationMin != null) {
+            adaptations += "Time box: $targetMin min"
+        }
+        if (tw.feelStrong) adaptations += "Feeling strong: loads +1 step"
+        if (tw.loadStepDelta != 0) {
+            adaptations += "Loads ${if (tw.loadStepDelta > 0) "+" else ""}${tw.loadStepDelta} step${if (abs(tw.loadStepDelta) > 1) "s" else ""}"
+        }
+        if (tweakJoints.isNotEmpty()) {
+            adaptations += "Protecting ${tweakJoints.joinToString(", ") { JOINT_LABELS[it] ?: it }} today"
+        }
+        if (tw.skipCardio) {
+            adaptations += "Cardio skipped"
+        } else if (tw.cardioMode == "vo2_4x3" && !tw.tired) {
+            adaptations += "Cardio: VO₂max intervals"
+        } else if (tw.cardioMode == "zone2" && !tw.tired) {
+            adaptations += "Cardio: easy Zone 2"
+        }
+        if (removed.isNotEmpty()) {
+            adaptations += "Removed ${removed.mapNotNull { FloorCatalog.getMachineById(it)?.shortName }.joinToString(", ")}"
+        }
+        if (forcedMachines.isNotEmpty()) {
+            adaptations += "Added ${forcedMachines.joinToString(", ") { it.shortName }}"
+        }
 
         return WorkoutSession(
             id = "sess_${nowMs}_${UUID.randomUUID().toString().take(6)}",
@@ -321,10 +538,133 @@ object PlannerEngine {
             isDiscounted = readiness.loadMult < 0.99 || rustMult < 0.99,
             readiness = readiness,
             durationTargetMin = targetMin,
-            estimatedMin = estMin,
+            estimatedMin = estimateSessionMinutes(finalSteps),
             currentStepIndex = 0,
-            adaptations = adaptations,
+            adaptations = adaptations.distinct(),
             steps = finalSteps,
+            tweaks = tw,
+        )
+    }
+
+    private fun buildVo2Step(machine: GymMachine, rounds: Int): WorkoutStep {
+        val three = rounds == 3
+        return WorkoutStep(
+            id = "step_cd_${UUID.randomUUID().toString().take(8)}",
+            type = "cardio",
+            stationId = machine.id,
+            stationName = "${machine.name} · VO₂max ${if (three) "3" else "4"}×3m",
+            gymLabel = machine.gymLabel,
+            zoneCode = machine.zoneCode,
+            setup = machine.setup,
+            cue = if (three) {
+                "3 × 3 min @ Z4–Z5 (85–93% HRR) with 90 s easy Z1–Z2 recovery between intervals"
+            } else {
+                "4 × 3 min @ Z4–Z5 (85–93% HRR) with 2 min easy Z1–Z2 recovery between intervals"
+            },
+            // 4 × 3:00 + 3 × 2:00 = 18:00 · 3 × 3:00 + 2 × 1:30 = 12:00
+            durationSec = if (three) 12 * 60 else 18 * 60,
+            cardioMode = "vo2_4x3",
+            targetHrZone = "Z4–Z5",
+        )
+    }
+
+    private fun buildZone2Step(machine: GymMachine, minutes: Int): WorkoutStep = WorkoutStep(
+        id = "step_cd_${UUID.randomUUID().toString().take(8)}",
+        type = "cardio",
+        stationId = machine.id,
+        stationName = "${machine.name} · Zone 2",
+        gymLabel = machine.gymLabel,
+        zoneCode = machine.zoneCode,
+        setup = machine.setup,
+        cue = "Steady Zone 2 (60–70% HRR) · conversational nasal-breathing pace",
+        durationSec = minutes * 60,
+        cardioMode = "zone2",
+        targetHrZone = "Z2",
+    )
+
+    /** Removes the last undone work set; the new final set inherits a 0-RIR finisher if there was one. */
+    fun removeLastWorkSet(step: WorkoutStep): WorkoutStep {
+        val workIdx = step.sets.indices.filter { step.sets[it].kind == "work" && !step.sets[it].done }
+        if (workIdx.size <= 1 || step.sets.count { it.kind == "work" } <= 1) return step
+        val lastI = workIdx.last()
+        val lastRir = step.sets[lastI].rir
+        val list = step.sets.toMutableList()
+        list.removeAt(lastI)
+        val newLastI = workIdx[workIdx.size - 2]
+        list[newLastI] = list[newLastI].copy(rir = min(list[newLastI].rir, lastRir))
+        return step.copy(sets = list)
+    }
+
+    fun addWorkSet(step: WorkoutStep): WorkoutStep {
+        val lastI = step.sets.indexOfLast { it.kind == "work" }
+        if (lastI < 0) return step
+        val last = step.sets[lastI]
+        val list = step.sets.toMutableList()
+        list.add(lastI + 1, last.copy(setIndex = last.setIndex + 1, done = false, actualReps = null, hitFailureEarly = false))
+        return step.copy(sets = list)
+    }
+
+    /**
+     * Re-plans the session with [newTweaks] while keeping everything the athlete already did
+     * (completed steps and partially logged stations). Only the not-yet-started part is rebuilt.
+     */
+    fun rebuildPreservingProgress(
+        state: WeightsState,
+        newTweaks: SessionTweaks,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WorkoutSession {
+        val old = state.activeSession ?: return createDynamicSession(state, nowMs = nowMs, tweaks = newTweaks)
+        val isExtCardio = { st: WorkoutStep -> st.type == "cardio" && st.id.startsWith("step_ext_") }
+        val kept = old.steps.filter { st -> st.done || st.sets.any { it.done } || isExtCardio(st) }
+
+        if (kept.isEmpty()) {
+            val fresh = createDynamicSession(state, nowMs = nowMs, tweaks = newTweaks)
+            return fresh.copy(
+                id = old.id.ifBlank { fresh.id },
+                startedAt = old.startedAt,
+                phase = if (old.phase == "summary") "briefing" else old.phase,
+                busyIds = old.busyIds,
+                bpmSamples = old.bpmSamples,
+                activeGroupSecret = old.activeGroupSecret,
+                feedbackNote = old.feedbackNote,
+            )
+        }
+
+        val keptLiftIds = kept.filter { it.type == "lift" }.map { it.stationId }.toSet()
+        val hasWarmup = kept.any { it.type == "warmup" }
+        val hasCardio = kept.any { it.type == "cardio" && !isExtCardio(it) }
+        val consumed = (estimateSessionSeconds(kept.filterNot { isExtCardio(it) && !it.done }) / 60.0).roundToInt()
+        val fresh = createDynamicSession(
+            state = state,
+            nowMs = nowMs,
+            tweaks = newTweaks,
+            excludeStationIds = keptLiftIds,
+            consumedMin = consumed,
+            skipWarmup = hasWarmup,
+            skipCardioStep = hasCardio,
+        )
+        val keptCore = kept.filterNot { isExtCardio(it) && !it.done }
+        val extPending = kept.filter { isExtCardio(it) && !it.done }
+        val merged = keptCore + fresh.steps + extPending
+        val curId = old.steps.getOrNull(old.currentStepIndex)?.id
+        val idx = merged.indexOfFirst { it.id == curId && !it.done }.takeIf { it >= 0 }
+            ?: merged.indexOfFirst { !it.done }.takeIf { it >= 0 }
+            ?: merged.lastIndex
+        val allDone = merged.all { it.done }
+        return fresh.copy(
+            id = old.id,
+            createdAt = old.createdAt,
+            startedAt = old.startedAt,
+            completedAt = if (allDone) old.completedAt else null,
+            lastStepDoneAt = old.lastStepDoneAt,
+            phase = if (!allDone && old.phase == "summary") "active" else old.phase,
+            steps = merged,
+            currentStepIndex = idx,
+            estimatedMin = estimateSessionMinutes(merged),
+            busyIds = old.busyIds,
+            bpmSamples = old.bpmSamples,
+            activeGroupSecret = old.activeGroupSecret,
+            feedbackNote = old.feedbackNote,
         )
     }
 
@@ -554,7 +894,21 @@ object PlannerEngine {
         }
     }
 
-    fun estimateSessionMinutes(steps: List<WorkoutStep>): Int {
+    /** Rough minutes a station would take today (used when restoring a removed station). */
+    fun estimateStationMinutes(state: WeightsState, machineId: String): Int {
+        val m = FloorCatalog.getMachineById(machineId) ?: return 0
+        if (m.loadType == "cardio") return 12
+        val sess = state.activeSession
+        val meso = ScienceEngine.getMesocyclePhase(state.athlete, sess?.mesoWeek ?: state.athlete.mesocycle.week)
+        val readiness = sess?.readiness ?: ScienceEngine.evaluateReadiness(state.athlete)
+        val step = buildLiftStepForMachine(m, state.athlete, meso, readiness)
+        return (estimateSessionSeconds(listOf(step)) / 60.0).roundToInt()
+    }
+
+    fun estimateSessionMinutes(steps: List<WorkoutStep>): Int =
+        (estimateSessionSeconds(steps) / 60.0).roundToInt().coerceAtLeast(15)
+
+    fun estimateSessionSeconds(steps: List<WorkoutStep>): Int {
         var totalSec = 0
         for (st in steps) {
             if (st.type == "warmup" || st.type == "cardio") {
@@ -566,7 +920,7 @@ object PlannerEngine {
                 totalSec += 55 // Walk & machine setup
             }
         }
-        return (totalSec / 60.0).roundToInt().coerceAtLeast(15)
+        return totalSec
     }
 
     fun findSafeAlternative(
@@ -833,13 +1187,32 @@ object PlannerEngine {
         }
         val list = session.steps.toMutableList()
         if (stepIndex !in list.indices) return state
-        val oldName = list[stepIndex].stationName
+        val oldStep = list[stepIndex]
+        val oldName = oldStep.stationName
         list[stepIndex] = newStep
+        val t = session.tweaks
+        val templateIds = SPLIT_TEMPLATES[session.splitId]?.stations.orEmpty()
+        val isTemplateSlot = oldStep.stationId in templateIds || oldStep.stationId in t.swaps.values
+        val nextTweaks = if (oldStep.type == "lift" && newStep.type == "lift" && oldStep.stationId != machine.id) {
+            if (oldStep.stationId in t.addedStationIds) {
+                t.copy(addedStationIds = t.addedStationIds.map { if (it == oldStep.stationId) machine.id else it }.distinct())
+            } else if (isTemplateSlot) {
+                t.copy(swaps = t.swaps + (oldStep.stationId to machine.id), removedStationIds = t.removedStationIds - machine.id)
+            } else {
+                t.copy(
+                    removedStationIds = (t.removedStationIds - machine.id + oldStep.stationId).distinct(),
+                    addedStationIds = (t.addedStationIds + machine.id).distinct(),
+                )
+            }
+        } else {
+            t
+        }
         return state.copy(
             activeSession = session.copy(
                 steps = list,
                 estimatedMin = estimateSessionMinutes(list),
-                adaptations = (session.adaptations + "Swapped $oldName → ${machine.shortName}").takeLast(6),
+                adaptations = (session.adaptations + "Swapped $oldName → ${machine.shortName}").distinct().takeLast(8),
+                tweaks = nextTweaks,
             ),
         )
     }
@@ -869,102 +1242,21 @@ object PlannerEngine {
         )
     }
 
+    /**
+     * Free-text "how do you feel" feedback → local rule-based parser → persistent [SessionTweaks] → rebuild.
+     * (The Gemini coach in the ViewModel produces the same [AiTweakPlan] shape.)
+     */
     fun applyPreWorkoutFeedback(state: WeightsState, rawFeedback: String): WeightsState {
-        val txt = rawFeedback.trim().lowercase()
+        val txt = rawFeedback.trim()
         if (txt.isEmpty()) return state
-        val now = System.currentTimeMillis()
-        var athlete = state.athlete
-        var session = state.activeSession ?: createDynamicSession(state, nowMs = now)
-        val notes = mutableListOf<String>()
-
-        if (txt.contains("grip") || txt.contains("finger") || txt.contains("wrist") || txt.contains("climb")) {
-            athlete = athlete.copy(jointFlags = athlete.jointFlags + ("fingers" to now))
-            notes += "Grip-sparing protection active"
-        }
-        if (txt.contains("shoulder")) {
-            athlete = athlete.copy(jointFlags = athlete.jointFlags + ("shoulder" to now))
-            notes += "Shoulder protection active"
-        }
-        if (txt.contains("knee")) {
-            athlete = athlete.copy(jointFlags = athlete.jointFlags + ("knee" to now))
-            notes += "Knee protection active"
-        }
-        if (txt.contains("back") && (txt.contains("pain") || txt.contains("sore") || txt.contains("tight"))) {
-            athlete = athlete.copy(jointFlags = athlete.jointFlags + ("lower_back" to now))
-            notes += "Lower-back protection active"
-        }
-
-        // Rebuild if joint flags changed while still in briefing
-        var nextState = state.copy(athlete = athlete)
-        if (notes.isNotEmpty() && session.phase == "briefing" && session.startedAt == null) {
-            session = createDynamicSession(nextState, requestedSplitId = session.splitId, nowMs = now)
-        }
-
-        if (txt.contains("tired") || txt.contains("poor sleep") || txt.contains("exhausted")) {
-            val lighterSteps = session.steps.map { st ->
-                if (st.type == "lift") {
-                    val m = FloorCatalog.getMachineById(st.stationId)
-                    st.copy(
-                        sets = st.sets.map { s ->
-                            if (s.kind == "work" && !s.done && m != null) {
-                                s.copy(weightKg = ScienceEngine.nudgeWeightKg(m, s.weightKg, -1))
-                            } else {
-                                s
-                            }
-                        },
-                    )
-                } else {
-                    st
-                }
-            }
-            session = session.copy(steps = lighterSteps, isDiscounted = true)
-            notes += "Dialed loads −1 step for fatigue"
-        } else if (txt.contains("strong") || txt.contains("fresh") || txt.contains("great")) {
-            val heavierSteps = session.steps.map { st ->
-                if (st.type == "lift") {
-                    val m = FloorCatalog.getMachineById(st.stationId)
-                    st.copy(
-                        sets = st.sets.map { s ->
-                            if (s.kind == "work" && !s.done && m != null) {
-                                s.copy(weightKg = ScienceEngine.nudgeWeightKg(m, s.weightKg, +1))
-                            } else {
-                                s
-                            }
-                        },
-                    )
-                } else {
-                    st
-                }
-            }
-            session = session.copy(steps = heavierSteps)
-            notes += "Boosted working loads +1 step"
-        }
-
-        if (txt.contains("skip cardio") || txt.contains("no cardio")) {
-            val noCardio = session.steps.filterNot { it.type == "cardio" }
-            session = session.copy(steps = noCardio, estimatedMin = estimateSessionMinutes(noCardio))
-            notes += "Removed cardio finisher"
-        }
-        if (txt.contains("glute")) {
-            nextState = nextState.copy(activeSession = session)
-            nextState = appendExtensionStep(nextState, "m_hip_thrust")
-            session = nextState.activeSession!!
-            notes += "Added Hip Thrust focus"
-        }
-        if (txt.contains("core") || txt.contains("abs")) {
-            nextState = nextState.copy(activeSession = session)
-            nextState = appendExtensionStep(nextState, "m_ab_crunch")
-            session = nextState.activeSession!!
-            notes += "Added Ab Crunch finisher"
-        }
-
-        return nextState.copy(
-            activeSession = session.copy(
-                feedbackNote = rawFeedback,
-                adaptations = (session.adaptations + notes).distinct().takeLast(6),
-            ),
-        )
+        val base = state.activeSession ?: createDynamicSession(state)
+        val st0 = state.copy(activeSession = base)
+        val plan = SessionTweakEngine.parseFeedbackLocally(txt, st0)
+        val nextTweaks = SessionTweakEngine.applyPlan(base.tweaks, plan)
+        val rebuilt = rebuildPreservingProgress(st0, nextTweaks)
+        return st0.copy(activeSession = rebuilt.copy(feedbackNote = txt))
     }
+
 
     fun appendExtensionStep(state: WeightsState, stationId: String, customMinutes: Int? = null): WeightsState {
         val session = state.activeSession ?: return state
@@ -999,12 +1291,22 @@ object PlannerEngine {
         }
         val nextIndex = list.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: list.lastIndex
         val nextPhase = if (session.phase == "summary") "active" else session.phase
+        val t = session.tweaks
+        val nextTweaks = if (newStep.type == "lift") {
+            t.copy(
+                addedStationIds = (t.addedStationIds + machine.id).distinct(),
+                removedStationIds = t.removedStationIds - machine.id,
+            )
+        } else {
+            t
+        }
         return state.copy(
             activeSession = session.copy(
                 steps = list,
                 currentStepIndex = if (session.phase == "summary") nextIndex else session.currentStepIndex,
                 phase = nextPhase,
                 estimatedMin = estimateSessionMinutes(list),
+                tweaks = nextTweaks,
             ),
         )
     }

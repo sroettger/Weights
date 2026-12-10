@@ -294,7 +294,32 @@ data class WorkoutSession(
     val steps: List<WorkoutStep> = emptyList(),
     val bpmSamples: List<Int> = emptyList(),
     val activeGroupSecret: String? = null,
+    val tweaks: SessionTweaks = SessionTweaks(),
 )
+
+/**
+ * User-requested modifications for today's session. Stored on the session so that every
+ * regeneration (Health Connect refresh, profile edits, further tweaks) re-applies them
+ * instead of silently wiping them.
+ */
+@Serializable
+data class SessionTweaks(
+    val durationMin: Int? = null,
+    val splitId: String? = null,
+    val tired: Boolean = false,
+    val feelStrong: Boolean = false,
+    val skipCardio: Boolean = false,
+    val cardioMode: String? = null, // "zone2" | "vo2_4x3" | null = auto
+    val loadStepDelta: Int = 0,
+    val avoidJoints: List<String> = emptyList(), // fingers | shoulder | knee | lower_back
+    val addedStationIds: List<String> = emptyList(),
+    val removedStationIds: List<String> = emptyList(),
+    val swaps: Map<String, String> = emptyMap(),
+    val coachReply: String = "",
+) {
+    val isDefault: Boolean
+        get() = copy(coachReply = "") == SessionTweaks()
+}
 
 @Serializable
 data class CardioHrPoint(

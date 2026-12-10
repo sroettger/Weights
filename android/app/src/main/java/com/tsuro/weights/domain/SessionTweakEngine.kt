@@ -1,0 +1,500 @@
+package com.tsuro.weights.domain
+
+import com.tsuro.weights.model.SessionTweaks
+import com.tsuro.weights.model.WeightsState
+import com.tsuro.weights.model.WorkoutSession
+import com.tsuro.weights.model.WorkoutStep
+import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
+
+/** One swap instruction from the coach: replace station [from] with [to] (catalog ids). */
+@Serializable
+data class AiSwap(
+    val from: String = "",
+    val to: String = "",
+)
+
+/**
+ * Structured interpretation of free-text coach feedback. Produced either by the Gemini coach
+ * (JSON schema constrained) or by the on-device [SessionTweakEngine.parseFeedbackLocally] fallback.
+ * Tri-state fields use "on" | "off" | "unchanged".
+ */
+@Serializable
+data class AiTweakPlan(
+    val reset: Boolean = false,
+    val durationMin: Int = 0, // 0 = unchanged
+    val split: String = "unchanged", // "unchanged" | "auto" | split id
+    val tired: String = "unchanged",
+    val feelStrong: String = "unchanged",
+    val skipCardio: String = "unchanged",
+    val cardioMode: String = "unchanged", // "unchanged" | "auto" | "zone2" | "vo2_4x3"
+    val loadStepDelta: Int = 0, // relative change, -2..2
+    val avoidJoints: List<String> = emptyList(),
+    val clearJoints: List<String> = emptyList(),
+    val addStations: List<String> = emptyList(),
+    val removeStations: List<String> = emptyList(),
+    val swaps: List<AiSwap> = emptyList(),
+    val reply: String = "",
+    val understood: Boolean = true,
+)
+
+object SessionTweakEngine {
+    private val STATION_ALIASES: List<Pair<String, String>> = listOf(
+        "seated leg press" to "m_seated_leg_press",
+        "seat leg press" to "m_seated_leg_press",
+        "leg press" to "m_leg_press",
+        "smith" to "m_smith_incline",
+        "incline" to "m_smith_incline",
+        "cable row" to "m_low_row",
+        "low row" to "m_low_row",
+        "seated row" to "m_low_row",
+        "rows" to "m_low_row",
+        "row" to "m_low_row",
+        "lat pulldown" to "m_lat_pull",
+        "lat pull" to "m_lat_pull",
+        "pulldown" to "m_lat_pull",
+        "pull down" to "m_lat_pull",
+        "close pull" to "m_pullup",
+        "pull-up" to "m_pullup",
+        "pullup" to "m_pullup",
+        "pull up" to "m_pullup",
+        "chin" to "m_pullup",
+        "calf" to "m_calf",
+        "calves" to "m_calf",
+        "leg extension" to "m_leg_ext",
+        "leg ext" to "m_leg_ext",
+        "quads" to "m_leg_ext",
+        "leg curl" to "m_leg_curl",
+        "hamstring" to "m_leg_curl",
+        "back extension" to "m_lower_back",
+        "back ext" to "m_lower_back",
+        "hyperextension" to "m_lower_back",
+        "chest press" to "m_chest_press",
+        "chest" to "m_chest_press",
+        "bench" to "m_chest_press",
+        "butterfly" to "m_butterfly",
+        "pec deck" to "m_butterfly",
+        "pec fly" to "m_butterfly",
+        "reverse fly" to "m_reverse_fly",
+        "rev fly" to "m_reverse_fly",
+        "rear delt" to "m_reverse_fly",
+        "ab crunch" to "m_ab_crunch",
+        "crunch" to "m_ab_crunch",
+        "abs" to "m_ab_crunch",
+        "core" to "m_ab_crunch",
+        "shoulder press" to "m_shoulder_press",
+        "overhead press" to "m_shoulder_press",
+        "ohp" to "m_shoulder_press",
+        "hip thrust" to "m_hip_thrust",
+        "glute" to "m_hip_thrust",
+        "mat core" to "m_abs_mat",
+        "plank" to "m_abs_mat",
+    ).sortedByDescending { it.first.length }
+
+    /** Muscle-group words that only mean "a station" when the athlete asks to add them. */
+    private val ADD_ONLY_ALIASES: List<Pair<String, String>> = listOf(
+        "upper back" to "m_low_row",
+        "shoulders" to "m_shoulder_press",
+        "legs" to "m_leg_ext",
+        "back" to "m_low_row",
+        "lats" to "m_lat_pull",
+        "pull" to "m_lat_pull",
+        "push" to "m_chest_press",
+    ).sortedByDescending { it.first.length }
+
+    private val CARDIO_WORDS = listOf("cardio", "run", "running", "treadmill", "bike", "rower", "stairs", "finisher", "conditioning")
+    private val VO2_WORDS = listOf("vo2", "vo₂", "interval", "hiit", "sprint")
+
+    fun matchStations(fragment: String, includeAddOnly: Boolean = false): List<String> {
+        var rest = " ${fragment.lowercase()} "
+        val out = mutableListOf<String>()
+        val aliases = if (includeAddOnly) (STATION_ALIASES + ADD_ONLY_ALIASES).sortedByDescending { it.first.length } else STATION_ALIASES
+        for ((alias, id) in aliases) {
+            val rx = Regex("(?<![a-z])${Regex.escape(alias)}s?(?![a-z])")
+            if (rx.containsMatchIn(rest)) {
+                if (id !in out) out += id
+                rest = rx.replace(rest, " ")
+            }
+        }
+        // Exact catalog names as a final fallback
+        for (m in FloorCatalog.GYM_MACHINES) {
+            if (m.loadType == "cardio" || m.id in out) continue
+            if (rest.contains(m.shortName.lowercase()) || rest.contains(m.name.lowercase())) out += m.id
+        }
+        return out
+    }
+
+    private fun containsAny(t: String, words: List<String>): Boolean = words.any { t.contains(it) }
+
+    private fun splitFor(kind: String, state: WeightsState): String? {
+        val days = state.athlete.daysPerWeek
+        return when (kind) {
+            "upper" -> if (days >= 4) "upper_a" else "upper_push_pull"
+            "lower" -> if (days >= 4) "lower_a" else "finger_safe_lower"
+            "full" -> if (state.athlete.lastSplitId == "full_body_a") "full_body_b" else "full_body_a"
+            "recovery" -> "cardio_core"
+            "vo2" -> "power_vo2"
+            else -> null
+        }
+    }
+
+    /**
+     * Rule-based, offline interpretation of the athlete's note. Honest about what it understood:
+     * returns `understood = false` with a hint when nothing matched.
+     */
+    fun parseFeedbackLocally(text: String, state: WeightsState): AiTweakPlan {
+        val raw = text.lowercase().replace('’', '\'').trim()
+        if (raw.isEmpty()) return AiTweakPlan(understood = false, reply = "Type how you feel or what to change.")
+        val session = state.activeSession
+        val notes = mutableListOf<String>()
+
+        var reset = false
+        var durationMin = 0
+        var split = "unchanged"
+        var tired = "unchanged"
+        var strong = "unchanged"
+        var skipCardio = "unchanged"
+        var cardioMode = "unchanged"
+        var loadDelta = 0
+        val avoid = linkedSetOf<String>()
+        val clear = linkedSetOf<String>()
+        val add = linkedSetOf<String>()
+        val remove = linkedSetOf<String>()
+        val swaps = mutableListOf<AiSwap>()
+
+        if (Regex("\\b(reset|start over|undo (all|everything)|back to normal|original plan)\\b").containsMatchIn(raw)) {
+            reset = true
+            notes += "Reset to the original plan"
+        }
+
+        // ---- Grip / forearm fatigue is a joint flag, not general tiredness ----
+        var t = raw
+        val gripRx = Regex("(grip|fingers?|wrists?|forearms?|hands?|elbows?|pulleys?)\\s+(are\\s+|is\\s+|feel\\s+|feels\\s+)?(tired|fried|sore|toast|cooked|hurt|hurts|aching|achy|tweaky|pumped)|(tired|sore|tweaky|achy)\\s+(grip|fingers?|wrists?|forearms?|hands?|elbows?)")
+        if (gripRx.containsMatchIn(t)) {
+            avoid += "fingers"
+            t = gripRx.replace(t, " ")
+        }
+
+        // ---- Clause-level add / remove / swap ----
+        val clauses = t.split(Regex("[,.;!?\\n]|\\band\\b|\\bbut\\b|\\bthen\\b|\\balso\\b")).map { it.trim() }.filter { it.isNotEmpty() }
+        val leftover = mutableListOf<String>()
+        for (c in clauses) {
+            val swapM = Regex("(?:swap|replace|switch|change)\\s+(?:the\\s+)?(.+?)\\s+(?:for|with|to|into)\\s+(?:the\\s+|a\\s+)?(.+)").find(c)
+            val insteadM = Regex("(.+?)\\s+instead of\\s+(?:the\\s+)?(.+)").find(c)
+            if (swapM != null || insteadM != null) {
+                val (fromTxt, toTxt) = if (swapM != null) swapM.groupValues[1] to swapM.groupValues[2] else insteadM!!.groupValues[2] to insteadM.groupValues[1]
+                val from = matchStations(fromTxt).firstOrNull()
+                val to = matchStations(toTxt, includeAddOnly = true).firstOrNull()
+                if (from != null && to != null && from != to) {
+                    swaps += AiSwap(from, to)
+                    notes += "Swap ${shortName(from)} → ${shortName(to)}"
+                    continue
+                }
+            }
+            val removeM = Regex("\\b(?:skip|remove|drop|no|without|cut|leave out|don't want|dont want|ditch|not doing|no time for)\\b\\s+(?:the\\s+|any\\s+)?(.+)").find(c)
+            if (removeM != null) {
+                val frag = removeM.groupValues[1]
+                when {
+                    containsAny(frag, VO2_WORDS) -> {
+                        cardioMode = "zone2"
+                        notes += "Easy Zone 2 instead of intervals"
+                        continue
+                    }
+                    containsAny(frag, CARDIO_WORDS) -> {
+                        skipCardio = "on"
+                        notes += "Cardio skipped"
+                        continue
+                    }
+                    else -> {
+                        val ids = matchStations(frag)
+                        if (ids.isNotEmpty()) {
+                            remove += ids
+                            notes += "Removed ${ids.joinToString(", ") { shortName(it) }}"
+                            continue
+                        }
+                    }
+                }
+            }
+            val addM = Regex("\\b(?:add|more|extra|include|plus|throw in|focus on|do some|some)\\b\\s+(?:some\\s+|a\\s+|an\\s+|the\\s+)?(.+)").find(c)
+            if (addM != null) {
+                val frag = addM.groupValues[1]
+                when {
+                    containsAny(frag, VO2_WORDS) -> {
+                        cardioMode = "vo2_4x3"
+                        skipCardio = "off"
+                        notes += "VO₂max intervals"
+                        continue
+                    }
+                    containsAny(frag, CARDIO_WORDS) || frag.contains("zone 2") -> {
+                        skipCardio = "off"
+                        notes += "Cardio back in"
+                        continue
+                    }
+                    else -> {
+                        val ids = matchStations(frag, includeAddOnly = true)
+                        if (ids.isNotEmpty()) {
+                            add += ids
+                            notes += "Added ${ids.joinToString(", ") { shortName(it) }}"
+                            continue
+                        }
+                    }
+                }
+            }
+            leftover += c
+        }
+        t = leftover.joinToString(" , ")
+
+        // ---- Duration ----
+        val current = session?.tweaks?.durationMin ?: session?.durationTargetMin ?: state.athlete.targetMinutes
+        val minM = Regex("(\\d{2,3})\\s*(?:-?\\s*)(?:min|mins|minutes|m\\b|')").find(t)
+        val bareM = Regex("\\b(?:only|just|have|got|max|about)\\s+(\\d{2,3})\\b").find(t)
+        val hourM = Regex("(\\d(?:[.,]\\d)?)\\s*(?:h\\b|hr|hrs|hour|hours)").find(t)
+        when {
+            minM != null -> durationMin = minM.groupValues[1].toInt()
+            bareM != null -> durationMin = bareM.groupValues[1].toInt()
+            hourM != null -> durationMin = (hourM.groupValues[1].replace(',', '.').toDouble() * 60).roundToInt()
+            Regex("hour and a half|1\\.5 ?h").containsMatchIn(t) -> durationMin = 90
+            Regex("half an? hour|half hour").containsMatchIn(t) -> durationMin = 30
+            Regex("\\b(an|one) hour\\b").containsMatchIn(t) -> durationMin = 60
+            Regex("short on time|in a hurry|quick (one|session|workout)|\\bquick\\b|rushed|little time|not much time|limited time|have to leave").containsMatchIn(t) ->
+                durationMin = minOf(30, current - 15).coerceAtLeast(PlannerEngine.MIN_SESSION_MIN)
+            Regex("more time|longer|extra time|plenty of time|lots of time").containsMatchIn(t) ->
+                durationMin = (current + 15).coerceAtMost(PlannerEngine.MAX_SESSION_MIN)
+        }
+        if (durationMin > 0) {
+            durationMin = durationMin.coerceIn(PlannerEngine.MIN_SESSION_MIN, PlannerEngine.MAX_SESSION_MIN)
+            notes += "$durationMin min"
+        }
+
+        // ---- Energy ----
+        val notTired = Regex("not (that |very |too )?tired|no longer tired|feel(ing)? (fine|better|ok|okay) now|recovered")
+        val negStrong = Regex("not (feeling )?(great|good|strong|fresh|100)")
+        when {
+            notTired.containsMatchIn(t) -> {
+                tired = "off"
+                notes += "Back to full session"
+            }
+            negStrong.containsMatchIn(t) ||
+                Regex("tired|exhausted|fatigued|wiped|drained|wrecked|knackered|no energy|low energy|poor sleep|bad sleep|slept (badly|poorly|bad)|didn't sleep|didnt sleep|little sleep|barely slept|sleepy|run down|rundown|\\bsick\\b|very sore|so sore|everything hurts|\\bdoms\\b").containsMatchIn(t) -> {
+                tired = "on"
+                strong = "off"
+                notes += "Tired: shorter session, Zone 2 instead of VO₂max"
+            }
+            Regex("\\bstrong\\b|\\bfresh\\b|great|energi[sz]ed|feel(ing)? good|pumped|motivated|rested|slept (great|well)").containsMatchIn(t) -> {
+                strong = "on"
+                tired = "off"
+                notes += "Feeling strong: loads +1 step"
+            }
+        }
+        if (Regex("heavier|go heavy|more weight|push (the )?weights?").containsMatchIn(t)) {
+            loadDelta = 1
+            notes += "Loads +1 step"
+        } else if (Regex("lighter|go light|less weight|easier weights?|drop (the )?weights?").containsMatchIn(t)) {
+            loadDelta = -1
+            notes += "Loads −1 step"
+        }
+
+        // ---- Cardio flavour (non-negated mentions) ----
+        if (cardioMode == "unchanged" && skipCardio == "unchanged") {
+            when {
+                Regex("zone ?2|easy cardio|easy run|steady cardio|low intensity").containsMatchIn(t) -> {
+                    cardioMode = "zone2"
+                    notes += "Cardio: easy Zone 2"
+                }
+                containsAny(t, VO2_WORDS) -> {
+                    cardioMode = "vo2_4x3"
+                    notes += "Cardio: VO₂max intervals"
+                }
+            }
+        }
+
+        // ---- Joints ----
+        val fineRx = "(is |are |feels? )?(fine|better|ok|okay|good now|healed|no longer hurts)"
+        fun jointCheck(id: String, pattern: String) {
+            if (Regex("($pattern)\\s+$fineRx").containsMatchIn(t)) {
+                clear += id
+                avoid -= id
+            } else if (Regex(pattern).containsMatchIn(t)) {
+                avoid += id
+            }
+        }
+        jointCheck("knee", "knees?")
+        jointCheck("shoulder", "shoulders?")
+        jointCheck("fingers", "grip|fingers?|wrists?|forearms?|elbows?|pulleys?|climb(ed|ing)? (yesterday|today|hard|a lot)")
+        if (Regex("lower back|back (pain|hurts|is sore|sore|tight|is tight|tweak)|my back|sore back|tight back|bad back").containsMatchIn(t)) {
+            if (Regex("back\\s+$fineRx").containsMatchIn(t)) clear += "lower_back" else avoid += "lower_back"
+        }
+        if (avoid.isNotEmpty()) notes += "Protecting ${avoid.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }}"
+        if (clear.isNotEmpty()) notes += "Cleared ${clear.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }} protection"
+
+        // ---- Split ----
+        val splitKind = when {
+            Regex("\\b(auto|normal) (split|plan)\\b|\\bwhatever'?s next\\b").containsMatchIn(t) -> "auto"
+            Regex("full[ -]?body").containsMatchIn(t) -> "full"
+            Regex("recovery|easy day|rest day|light day|deload").containsMatchIn(t) -> "recovery"
+            Regex("upper( body| day)?\\b").containsMatchIn(t) -> "upper"
+            Regex("lower(?! back)( body| day)?\\b|leg day").containsMatchIn(t) -> "lower"
+            else -> null
+        }
+        if (splitKind == "auto") {
+            split = "auto"
+            notes += "Back to the scheduled split"
+        } else if (splitKind != null) {
+            val id = splitFor(splitKind, state)
+            if (id != null && id != session?.splitId) {
+                split = id
+                notes += "Split → ${PlannerEngine.SPLIT_TEMPLATES[id]?.name ?: id}"
+            }
+        }
+
+        val understood = notes.isNotEmpty()
+        return AiTweakPlan(
+            reset = reset,
+            durationMin = durationMin,
+            split = split,
+            tired = tired,
+            feelStrong = strong,
+            skipCardio = skipCardio,
+            cardioMode = cardioMode,
+            loadStepDelta = loadDelta,
+            avoidJoints = avoid.toList(),
+            clearJoints = clear.toList(),
+            addStations = add.toList(),
+            removeStations = remove.toList(),
+            swaps = swaps,
+            reply = if (understood) {
+                notes.distinct().joinToString(" · ")
+            } else {
+                "Didn't catch that. Try e.g. \"only 30 min, knee hurts, skip cardio\"."
+            },
+            understood = understood,
+        )
+    }
+
+    private fun shortName(id: String): String = FloorCatalog.getMachineById(id)?.shortName ?: id
+
+    private fun triState(value: String, current: Boolean): Boolean = when (value.lowercase()) {
+        "on", "true", "yes" -> true
+        "off", "false", "no" -> false
+        else -> current
+    }
+
+    private fun isLiftId(id: String): Boolean = FloorCatalog.getMachineById(id)?.let { it.loadType != "cardio" } == true
+
+    /** Merges a coach plan into the existing tweaks. Unknown ids / values are ignored. */
+    fun applyPlan(current: SessionTweaks, plan: AiTweakPlan): SessionTweaks {
+        var t = if (plan.reset) SessionTweaks() else current
+        if (plan.durationMin > 0) {
+            t = t.copy(durationMin = plan.durationMin.coerceIn(PlannerEngine.MIN_SESSION_MIN, PlannerEngine.MAX_SESSION_MIN))
+        }
+        when {
+            plan.split == "auto" -> t = t.copy(splitId = null)
+            PlannerEngine.SPLIT_TEMPLATES.containsKey(plan.split) -> t = t.copy(splitId = plan.split)
+        }
+        var tired = triState(plan.tired, t.tired)
+        var strong = triState(plan.feelStrong, t.feelStrong)
+        if (plan.tired.lowercase() == "on") strong = false
+        if (plan.feelStrong.lowercase() == "on") tired = false
+        t = t.copy(tired = tired, feelStrong = strong)
+        t = t.copy(skipCardio = triState(plan.skipCardio, t.skipCardio))
+        when (plan.cardioMode) {
+            "auto" -> t = t.copy(cardioMode = null)
+            "zone2", "vo2_4x3" -> t = t.copy(cardioMode = plan.cardioMode, skipCardio = if (plan.skipCardio.lowercase() == "on") true else false)
+        }
+        if (plan.loadStepDelta != 0) {
+            t = t.copy(loadStepDelta = (t.loadStepDelta + plan.loadStepDelta.coerceIn(-2, 2)).coerceIn(-3, 3))
+        }
+        val joints = (t.avoidJoints + plan.avoidJoints.filter { it in PlannerEngine.JOINT_IDS }).distinct() - plan.clearJoints.toSet()
+        t = t.copy(avoidJoints = joints)
+
+        var added = t.addedStationIds
+        var removed = t.removedStationIds
+        var swaps = t.swaps
+        for (id in plan.removeStations.filter { isLiftId(it) }) {
+            added = added - id
+            removed = (removed + id).distinct()
+        }
+        for (id in plan.addStations.filter { isLiftId(it) }) {
+            removed = removed - id
+            added = (added + id).distinct()
+        }
+        for (s in plan.swaps) {
+            if (!isLiftId(s.from) || !isLiftId(s.to) || s.from == s.to) continue
+            if (s.from in added) {
+                added = added.map { if (it == s.from) s.to else it }.distinct()
+            } else {
+                swaps = swaps + (s.from to s.to)
+            }
+            removed = removed - s.to
+        }
+        return t.copy(
+            addedStationIds = added,
+            removedStationIds = removed,
+            swaps = swaps,
+            coachReply = plan.reply.take(400),
+        )
+    }
+
+    private fun cardioLabel(s: WorkoutSession): String {
+        val c = s.steps.lastOrNull { it.type == "cardio" } ?: return "no cardio"
+        val mode = if (c.cardioMode == "vo2_4x3") "VO₂max" else "Zone 2"
+        return "$mode ${c.durationSec / 60}m"
+    }
+
+    private fun liftIds(steps: List<WorkoutStep>): List<String> = steps.filter { it.type == "lift" }.map { it.stationId }
+
+    /** Short, honest description of what actually changed between two versions of the plan. */
+    fun describeDiff(before: WorkoutSession?, after: WorkoutSession): String {
+        if (before == null) return "Plan ready · ~${after.estimatedMin} min"
+        val parts = mutableListOf<String>()
+        if (before.splitId != after.splitId) parts += after.splitName
+        if (before.estimatedMin != after.estimatedMin) parts += "~${before.estimatedMin}→${after.estimatedMin} min"
+        val bIds = liftIds(before.steps)
+        val aIds = liftIds(after.steps)
+        val added = aIds.filter { it !in bIds }
+        val dropped = bIds.filter { it !in aIds }
+        if (added.isNotEmpty()) parts += "+" + added.joinToString(", ") { shortName(it) }
+        if (dropped.isNotEmpty()) parts += "−" + dropped.joinToString(", ") { shortName(it) }
+        val bSets = before.steps.sumOf { st -> st.sets.count { it.kind == "work" } }
+        val aSets = after.steps.sumOf { st -> st.sets.count { it.kind == "work" } }
+        if (added.isEmpty() && dropped.isEmpty() && bSets != aSets) parts += "$bSets→$aSets sets"
+        val bc = cardioLabel(before)
+        val ac = cardioLabel(after)
+        if (bc != ac) parts += "cardio: $ac"
+        val bLoad = before.steps.flatMap { it.sets }.filter { it.kind == "work" }.sumOf { it.weightKg }
+        val aLoad = after.steps.flatMap { it.sets }.filter { it.kind == "work" }.sumOf { it.weightKg }
+        if (added.isEmpty() && dropped.isEmpty() && bSets == aSets && kotlin.math.abs(aLoad - bLoad) > 0.1) {
+            parts += if (aLoad > bLoad) "loads up" else "loads down"
+        }
+        return if (parts.isEmpty()) "No change to the plan" else parts.joinToString(" · ")
+    }
+
+    /** Compact plain-text context for the LLM coach: today's plan, tweaks and the station catalog. */
+    fun buildCoachContext(state: WeightsState): String {
+        val s = state.activeSession
+        val a = state.athlete
+        return buildString {
+            appendLine("ATHLETE: goals=${a.goals.joinToString("/")}, cardioGoal=${a.cardioGoal}, focus=${a.focusAreas.joinToString("/")}, defaultMinutes=${a.targetMinutes}, daysPerWeek=${a.daysPerWeek}, climber=${ScienceEngine.isClimberAthlete(a)}")
+            if (s != null) {
+                appendLine("TODAY: split=${s.splitId} (${s.splitName}), estimatedMin=${s.estimatedMin}, readiness=${s.readiness.status}")
+                appendLine("CURRENT TWEAKS: durationMin=${s.tweaks.durationMin ?: "default"}, tired=${s.tweaks.tired}, feelStrong=${s.tweaks.feelStrong}, skipCardio=${s.tweaks.skipCardio}, cardioMode=${s.tweaks.cardioMode ?: "auto"}, loadStepDelta=${s.tweaks.loadStepDelta}, avoidJoints=${s.tweaks.avoidJoints}, added=${s.tweaks.addedStationIds}, removed=${s.tweaks.removedStationIds}")
+                appendLine("CURRENT STEPS:")
+                for (st in s.steps) {
+                    val desc = if (st.type == "lift") {
+                        val w = st.sets.filter { it.kind == "work" }
+                        "${w.size} work sets ${w.firstOrNull()?.repMin ?: 0}-${w.firstOrNull()?.repMax ?: 0} reps"
+                    } else {
+                        "${st.durationSec / 60} min ${st.cardioMode}"
+                    }
+                    appendLine("- [${st.type}] ${st.stationId}: ${st.stationName} · $desc${if (st.done) " (done)" else ""}")
+                }
+            }
+            appendLine("SPLITS (id: name): " + PlannerEngine.SPLIT_TEMPLATES.values.joinToString("; ") { "${it.id}: ${it.name}" })
+            appendLine("LIFT STATIONS (id: name · muscles):")
+            for (m in FloorCatalog.GYM_MACHINES.filter { it.loadType != "cardio" }) {
+                appendLine("- ${m.id}: ${m.name} · ${m.muscles.keys.joinToString("/")}")
+            }
+            appendLine("JOINT IDS: ${PlannerEngine.JOINT_IDS.joinToString(", ")}")
+        }
+    }
+}
