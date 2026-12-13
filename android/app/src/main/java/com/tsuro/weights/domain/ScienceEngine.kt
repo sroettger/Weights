@@ -183,9 +183,10 @@ object ScienceEngine {
         "ultra_180" to List(20) { (it + 1) * 9.0 },
         // Matrix Ultra G7-S79 Hip Thrust (189 kg / 420 lbs): 21 × 9.0 kg (+ top dial 2.3 / 4.5 / 6.8 kg → 195.8 kg)
         "ultra_189" to List(21) { (it + 1) * 9.0 },
-        // MG-5STACK Lat Pulldown & Low Row + MG-946: 7 upper plates (4.5..45 kg) + 10 lower 20-lb plates (54..135 kg) + 2×2.3 kg rubber add-ons
+        // MG-5STACK Lat Pulldown & Low Row (verified directly from Manegg Motion stack photo: 10 lbs / 4.5 kg top + 19×15 lb plates to 295 lbs / 134 kg + 2×2.3 kg rubber add-ons)
         "magnum_heavy" to listOf(
-            4.5, 11.0, 18.0, 25.0, 32.0, 39.0, 45.0, 54.0, 63.0, 72.0, 81.0, 90.0, 99.0, 108.0, 117.0, 126.0, 135.0,
+            4.5, 11.0, 18.0, 25.0, 32.0, 39.0, 45.0,
+            52.0, 59.0, 66.0, 73.0, 79.0, 86.0, 93.0, 100.0, 107.0, 113.0, 120.0, 127.0, 134.0,
         ),
         // MG-5STACK Triceps Pushdown tower: 20 × 4.5 kg = 90 kg / 200 lbs (+ 2.3 kg rubber add-on → 92.3 kg)
         "magnum_triceps" to List(20) { (it + 1) * 4.5 },

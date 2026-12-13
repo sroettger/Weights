@@ -40,14 +40,19 @@ class ScienceAndPlannerTest {
     @Test
     fun matrixStackLaddersAndSledTareMatchManeggMotion() {
         val latPull = FloorCatalog.getMachineById("m_lat_pull")!!
-        // MG-5STACK Lat Pulldown uses whole-number upper pins (18, 25, 32, 39, 45 kg) then +9 kg 20-lb plates (54, 63, 72... kg)
-        assertFalse(ScienceEngine.MATRIX_STACK_PINS.getValue("magnum_heavy").contains(24.8))
+        // MG-5STACK Lat Pulldown uses uniform 15-lb plates all the way down: 4.5, 11, 18, 25, 32, 39, 45, 52, 59, 66, ..., 134 kg
+        val heavyPins = ScienceEngine.MATRIX_STACK_PINS.getValue("magnum_heavy")
+        assertFalse(heavyPins.contains(24.8))
+        assertFalse(heavyPins.contains(54.0))
+        assertFalse(heavyPins.contains(63.0))
         assertEquals(25.0, ScienceEngine.snapMachineLoadKg(latPull, 24.8, mainPinOnly = true), 0.01)
         assertEquals(39.0, ScienceEngine.snapMachineLoadKg(latPull, 38.3), 0.01)
         val nudged = ScienceEngine.nudgeWeightKg(latPull, 39.0, +1)
         assertEquals(41.3, nudged, 0.01) // Pin 39 + 1 × 2.3 kg rubber add-on
-        assertEquals(54.0, ScienceEngine.snapMachineLoadKg(latPull, 53.0, mainPinOnly = true), 0.01)
-        assertEquals(63.0, ScienceEngine.snapMachineLoadKg(latPull, 62.5, mainPinOnly = true), 0.01)
+        assertEquals(52.0, ScienceEngine.snapMachineLoadKg(latPull, 53.0, mainPinOnly = true), 0.01)
+        assertEquals(59.0, ScienceEngine.snapMachineLoadKg(latPull, 58.6, mainPinOnly = true), 0.01)
+        assertEquals(66.0, ScienceEngine.snapMachineLoadKg(latPull, 65.0, mainPinOnly = true), 0.01)
+        assertEquals(134.0, heavyPins.last(), 0.01)
 
         // Legacy persisted 24.8 kg warm-up & 38.3 kg work set heal automatically via resnapStateToCatalog
         val legacySession = com.tsuro.weights.model.WorkoutSession(
