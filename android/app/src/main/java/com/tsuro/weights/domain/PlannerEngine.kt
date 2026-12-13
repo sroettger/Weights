@@ -120,6 +120,23 @@ object PlannerEngine {
         ),
     )
 
+    /**
+     * Block 2 / alternate-cycle variants drawn from the full 55-station Manegg Motion catalog.
+     * Kept consistent within each 4-week block for clean progressive overload, then rotated across blocks
+     * (unless the athlete explicitly pinned or swapped a slot).
+     */
+    val BLOCK2_VARIANT_MAP: Map<String, String> = mapOf(
+        "m_lat_pull" to "m_ultra_lat",
+        "m_low_row" to "m_ultra_row",
+        "m_chest_press" to "m_vert_chest_press",
+        "m_smith_incline" to "m_db_incline_press",
+        "m_reverse_fly" to "m_face_pull",
+        "m_seated_leg_press" to "m_perfect_squat",
+        "m_lower_back" to "m_rev_hyper",
+        "m_butterfly" to "m_cable_fly",
+        "m_abs_mat" to "m_func_trainer",
+    )
+
     fun activePainJoints(athlete: AthleteProfile, nowMs: Long = System.currentTimeMillis()): Set<String> {
         val sevenDays = 7 * 86_400_000L
         return athlete.jointFlags.filter { (_, ts) -> ts > 0 && nowMs - ts < sevenDays }.keys
@@ -130,6 +147,90 @@ object PlannerEngine {
             if ((machine.jointStress[joint] ?: 0.0) > 0.30) return false
         }
         return true
+    }
+
+    /**
+     * Estimates rolling [windowDays]-day weighted working sets per muscle from logged lift histories.
+     * Used to protect neglected/under-dosed muscles during time trimming and bonus-station selection.
+     */
+    fun computeRecentMuscleSets(
+        athlete: AthleteProfile,
+        nowMs: Long = System.currentTimeMillis(),
+        windowDays: Int = 7,
+    ): Map<String, Double> {
+        val cutoff = nowMs - windowDays * 86_400_000L
+        val totals = mutableMapOf<String, Double>()
+        for ((machineId, rec) in athlete.lifts) {
+            val m = FloorCatalog.getMachineById(machineId) ?: continue
+            if (m.loadType == "cardio") continue
+            val recentHits = rec.history.count { it.date in cutoff..nowMs }
+            val sessions = when {
+                recentHits > 0 -> recentHits
+                rec.calibrated && (rec.lastAt ?: 0L) in cutoff..nowMs -> 1
+                else -> 0
+            }
+            if (sessions == 0) continue
+            val setsPerSession = rec.lastReps.size.takeIf { it > 0 }?.coerceIn(1, 5) ?: 3
+            val totalSets = sessions * setsPerSession
+            for ((muscle, weight) in m.muscles) {
+                totals[muscle] = (totals[muscle] ?: 0.0) + totalSets * weight
+            }
+        }
+        return totals
+    }
+
+    /** Days since [machineId] was actually trained (returns 30.0 if uncalibrated / never trained). */
+    fun daysSinceMachineTrained(
+        athlete: AthleteProfile,
+        machineId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Double {
+        val rec = athlete.lifts[machineId] ?: return 30.0
+        if (!rec.calibrated) return 30.0
+        val lastAt = rec.lastAt ?: return 30.0
+        return ((nowMs - lastAt) / 86_400_000.0).coerceIn(0.0, 30.0)
+    }
+
+    /**
+     * Orders lift steps to minimize back-and-forth wing walking at Manegg Motion while strictly
+     * preserving biomechanics fatigue priority:
+     *   Tier 0: primary compounds (t1_upper / t2_lean_legs)
+     *   Tier 1: secondary / posterior compounds & hinges (t3_posterior or other compound)
+     *   Tier 2: isolations & core (t4_iso)
+     */
+    fun optimizeLiftOrderForFloor(
+        lifts: List<WorkoutStep>,
+        startStationId: String?,
+        overrides: Map<String, FloorOverride> = emptyMap(),
+    ): List<WorkoutStep> {
+        if (lifts.size <= 2) return lifts
+        fun tierOf(st: WorkoutStep): Int {
+            val m = FloorCatalog.getMachineById(st.stationId) ?: return 1
+            return when {
+                m.compound && (m.tier == "t1_upper" || m.tier == "t2_lean_legs") -> 0
+                m.compound || m.tier == "t3_posterior" -> 1
+                else -> 2
+            }
+        }
+        val grouped = lifts.groupBy { tierOf(it) }
+        val result = mutableListOf<WorkoutStep>()
+        var cursorId = startStationId
+        for (tier in listOf(0, 1, 2)) {
+            val pool = grouped[tier]?.toMutableList() ?: continue
+            while (pool.isNotEmpty()) {
+                val nextIdx = if (cursorId == null) {
+                    0
+                } else {
+                    pool.indices.minByOrNull { i ->
+                        FloorCatalog.walkingDistanceMeters(cursorId, pool[i].stationId, overrides)
+                    } ?: 0
+                }
+                val chosen = pool.removeAt(nextIdx)
+                result += chosen
+                cursorId = chosen.stationId
+            }
+        }
+        return result
     }
 
     private fun pickNextSplit(
@@ -161,12 +262,8 @@ object PlannerEngine {
             else -> listOf("finger_safe_lower", "upper_push_pull", "power_vo2")
         }
 
-        val activePains = activePainJoints(athlete, nowMs)
-        val climbedRecently = athlete.recentClimbingAt?.let { (nowMs - it) < 24 * 3_600_000L } == true
-        if ((activePains.contains("fingers") || climbedRecently) && rotation.contains("finger_safe_lower") && athlete.lastSplitId != "finger_safe_lower") {
-            return SPLIT_TEMPLATES.getValue("finger_safe_lower") to "Grip-sparing lower & posterior rotation"
-        }
-
+        // Climbing load only gates HangboardEngine; explicit joint flags swap individual stressful
+        // stations inside createDynamicSession so the full A -> C (VO2max) -> B rotation stays intact.
         val lastIdx = rotation.indexOf(athlete.lastSplitId)
         val nextId = if (lastIdx >= 0) rotation[(lastIdx + 1) % rotation.size] else rotation.first()
         val tpl = SPLIT_TEMPLATES.getValue(nextId)
@@ -230,6 +327,10 @@ object PlannerEngine {
         val tweakJoints = tw.avoidJoints.filter { it in JOINT_IDS }.distinct()
         val activePains = activePainJoints(athlete, nowMs) + tweakJoints
         val climber = ScienceEngine.isClimberAthlete(athlete)
+        val recentMuscleSets = computeRecentMuscleSets(athlete, nowMs, windowDays = 7)
+        val useBlock2Variants = !isRecovery && (
+            meso.block >= 2 || (meso.totalWeeks == 5 && (athlete.mesocycle.totalCompleted / 15) % 2 == 1)
+            )
 
         val hoursSinceLast = athlete.lastWorkoutAt?.let { (nowMs - it) / 3_600_000.0 } ?: 72.0
         val rustMult = if (hoursSinceLast > 14 * 24.0) 0.96 else 1.0
@@ -248,12 +349,17 @@ object PlannerEngine {
             return cur
         }
 
-        // ---- 1. Template stations (with user swaps, form-note swaps & joint protection) ----
+        // ---- 1. Template stations (with Block 2 variant rotation, user swaps & joint protection) ----
         val templateMachines = mutableListOf<GymMachine>()
         for (rawId in split.stations) {
             if (rawId in blocked) continue
             val preferred = athlete.formNotes[rawId]?.preferSwapId?.takeIf { it.isNotBlank() }
-            val startId = if (tw.swaps.containsKey(rawId)) rawId else (preferred ?: rawId)
+            val rotated = if (useBlock2Variants && preferred == null && !tw.swaps.containsKey(rawId)) {
+                BLOCK2_VARIANT_MAP[rawId] ?: rawId
+            } else {
+                rawId
+            }
+            val startId = if (tw.swaps.containsKey(rawId)) rawId else (preferred ?: rotated)
             val resolvedId = resolveSwap(startId)
             if (resolvedId in blocked) continue
             var cand = FloorCatalog.getMachineById(resolvedId) ?: continue
@@ -288,7 +394,7 @@ object PlannerEngine {
             if (templateMachines.none { it.id == m.id } && forcedMachines.none { it.id == m.id }) forcedMachines += m
         }
 
-        // ---- 3. Extras ranked by fit with today's split & focus areas (fill longer sessions) ----
+        // ---- 3. Extras ranked by fit, focus areas, 7-day muscle deficit & staleness ----
         val baseMachines = templateMachines + forcedMachines
         val templateMuscles = mutableMapOf<String, Double>()
         for (m in baseMachines) {
@@ -315,15 +421,20 @@ object PlannerEngine {
                     .sortedByDescending { m ->
                         val overlap = m.muscles.entries.sumOf { (k, w) -> w * (templateMuscles[k] ?: 0.0) }
                         val focus = m.muscles.entries.sumOf { (k, w) -> if (k in focusMuscles) w else 0.0 }
+                        val deficit = m.muscles.entries.sumOf { (k, w) ->
+                            val target = if (k in focusMuscles) 10.0 else 6.0
+                            w * max(0.0, target - (recentMuscleSets[k] ?: 0.0)) / target
+                        }
+                        val staleness = min(1.5, daysSinceMachineTrained(athlete, m.id, nowMs) / 14.0)
                         val dupMove = if (baseMachines.any { it.movement == m.movement }) 2.5 else 0.0
-                        overlap + focus * 1.5 - dupMove
+                        overlap + focus * 1.4 + deficit * 1.6 + staleness - dupMove
                     }
             },
         )
 
         val loadDelta = (tw.loadStepDelta + if (tw.feelStrong) 1 else 0).coerceIn(-3, 3)
         fun buildLift(m: GymMachine): WorkoutStep {
-            val step = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, targetMin)
+            val step = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, targetMin, activePains)
             if (loadDelta == 0 || m.loadType == "bodyweight") return step
             return step.copy(
                 sets = step.sets.map { s ->
@@ -380,13 +491,25 @@ object PlannerEngine {
             buildZone2Step(cardioMachine, mins)
         }
 
-        // ---- Time-budget solver ----
+        // ---- Time-budget solver (protects compounds, focus areas, and neglected muscles) ----
         val lifts = baseMachines.map { buildLift(it) }.toMutableList()
-        fun assemble(): List<WorkoutStep> = listOfNotNull(warmupStep) + lifts + listOfNotNull(cardioStep)
+        fun assemble(list: List<WorkoutStep> = lifts): List<WorkoutStep> = listOfNotNull(warmupStep) + list + listOfNotNull(cardioStep)
         fun estMin(): Int = (estimateSessionSeconds(assemble()) / 60.0).roundToInt()
         fun workCount(st: WorkoutStep): Int = st.sets.count { it.kind == "work" }
         fun isCompound(st: WorkoutStep): Boolean = FloorCatalog.getMachineById(st.stationId)?.compound == true
-        fun lastDroppable(): Int? = lifts.indices.reversed().firstOrNull { lifts[it].stationId !in forcedIds }
+        fun keepScore(idx: Int): Double {
+            val st = lifts[idx]
+            val m = FloorCatalog.getMachineById(st.stationId) ?: return 0.0
+            val compScore = if (m.compound) 10.0 else 0.0
+            val focusScore = if (m.muscles.keys.any { it in focusMuscles }) 6.0 else 0.0
+            val staleScore = min(5.0, daysSinceMachineTrained(athlete, m.id, nowMs) / 3.0)
+            val primaryMuscle = m.muscles.maxByOrNull { it.value }?.key
+            val recentSets = primaryMuscle?.let { recentMuscleSets[it] ?: 0.0 } ?: 0.0
+            return compScore + focusScore + staleScore - 0.35 * recentSets - 0.1 * idx
+        }
+        fun pickStationToDrop(): Int? = lifts.indices
+            .filter { lifts[it].stationId !in forcedIds }
+            .minByOrNull { keepScore(it) }
         val minLifts = if (isRecovery) 1 else 2
         val tolerance = 2
 
@@ -394,29 +517,33 @@ object PlannerEngine {
         while (guard++ < 80) {
             val over = estMin() - budgetMin
             if (over <= tolerance) break
-            // a) trim isolation work sets down to 2
-            val isoIdx = lifts.indices.reversed().firstOrNull { workCount(lifts[it]) > 2 && !isCompound(lifts[it]) }
+            // a) trim lowest-priority isolation work sets down to 2
+            val isoIdx = lifts.indices
+                .filter { workCount(lifts[it]) > 2 && !isCompound(lifts[it]) }
+                .minByOrNull { keepScore(it) }
             if (isoIdx != null) {
                 lifts[isoIdx] = removeLastWorkSet(lifts[isoIdx])
                 continue
             }
-            // b) clearly over → drop trailing stations while more than 3 remain
+            // b) clearly over → drop lowest-priority / most-recently-trained accessory while more than 3 remain
             if (over > 4 && lifts.size > max(3, minLifts)) {
-                val idx = lastDroppable()
+                val idx = pickStationToDrop()
                 if (idx != null) {
                     lifts.removeAt(idx)
                     continue
                 }
             }
-            // c) trim compound work sets down to 2
-            val cIdx = lifts.indices.reversed().firstOrNull { workCount(lifts[it]) > 2 }
+            // c) trim lowest-priority compound work sets down to 2
+            val cIdx = lifts.indices
+                .filter { workCount(lifts[it]) > 2 }
+                .minByOrNull { keepScore(it) }
             if (cIdx != null) {
                 lifts[cIdx] = removeLastWorkSet(lifts[cIdx])
                 continue
             }
-            // d) drop stations down to the minimum
+            // d) drop lowest-priority stations down to the minimum
             if (lifts.size > minLifts) {
-                val idx = lastDroppable()
+                val idx = pickStationToDrop()
                 if (idx != null) {
                     lifts.removeAt(idx)
                     continue
@@ -483,7 +610,8 @@ object PlannerEngine {
             break
         }
 
-        val steps = assemble()
+        val orderedLifts = optimizeLiftOrderForFloor(lifts, warmupStep?.stationId, state.floorOverrides)
+        val steps = assemble(orderedLifts)
         val finalSteps = if (state.partner.enabled) {
             attachCoLocatedPartnerSteps(steps, state.partner, state.floorOverrides)
         } else {
@@ -675,6 +803,7 @@ object PlannerEngine {
         readiness: com.tsuro.weights.model.ReadinessSnapshot,
         rustMult: Double = 1.0,
         targetMinutes: Int = 45,
+        activePains: Set<String> = emptySet(),
     ): WorkoutStep {
         val primaryGoalId = ScienceEngine.derivePrimaryGoalId(ScienceEngine.normalizeAthleteGoals(athlete))
         val goalProfile = ScienceEngine.GOAL_PROFILES[primaryGoalId] ?: ScienceEngine.GOAL_PROFILES.getValue("max_strength")
@@ -726,7 +855,9 @@ object PlannerEngine {
             0.0
         } else {
             val e1rm = ScienceEngine.resolveMachineE1rm(machine, existingRec)
-            val effectiveLoadMult = (1.0 + meso.loadDelta) * readiness.loadMult * rustMult
+            val sameOrHigherReps = existingRec == null || existingRec.lastRepMax <= 0 || repMax >= existingRec.lastRepMax
+            val stepDownDamper = if (!meso.deload && existingRec?.progressionState == "step_down" && !sameOrHigherReps) 0.94 else 1.0
+            val effectiveLoadMult = (1.0 + meso.loadDelta) * readiness.loadMult * rustMult * stepDownDamper
             val targetTotalKg = ScienceEngine.inverseEpleyKg(e1rm * effectiveLoadMult, targetReps, meso.rir)
             val rawDisp = ScienceEngine.displayedFromTotalKg(machine, targetTotalKg)
             var snapped = ScienceEngine.snapMachineLoadKg(machine, rawDisp)
@@ -738,7 +869,9 @@ object PlannerEngine {
                     snapped = ScienceEngine.nudgeWeightKg(machine, prevW, +1)
                 }
             }
-            if (!meso.deload && existingRec?.progressionState == "step_down") {
+            // Only enforce strict < lastWorkingKg step_down when staying in the same or higher rep range
+            // (moving down to a heavier low-rep week uses the 0.94 caution damper above instead).
+            if (!meso.deload && sameOrHigherReps && existingRec?.progressionState == "step_down") {
                 val prevW = existingRec.lastWorkingKg
                 if (prevW > 0.0 && snapped >= prevW - 1e-4) {
                     snapped = ScienceEngine.nudgeWeightKg(machine, prevW, -1)
@@ -803,7 +936,7 @@ object PlannerEngine {
         val bwBonus = if (machine.loadType == "bodyweight") (existingRec?.repBonus ?: 0) else 0
         for (idx in 1..rawWorkSets) {
             val isFinalSet = idx == rawWorkSets
-            val gripSensitive = climber && (machine.jointStress["fingers"] ?: 0.0) >= 0.45
+            val gripSensitive = "fingers" in activePains && (machine.jointStress["fingers"] ?: 0.0) >= 0.45
             val allowFailureLast =
                 isFinalSet && !meso.deload && !machine.compound && machine.id != "m_lower_back" && !gripSensitive &&
                     (primaryGoalId == "hypertrophy" || primaryGoalId == "fat_loss")

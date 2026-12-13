@@ -729,23 +729,23 @@ private fun machineMatchesCategory(m: GymMachine, category: String): Boolean = w
     "All" -> true
     "Cardio" -> m.loadType == "cardio"
     "Push" -> m.loadType != "cardio" && (
-        m.movement in setOf("h_push", "v_push", "lateral_raise") ||
-            m.muscles.keys.any { it in setOf("chest", "front_delts", "side_delts") }
+        m.movement in setOf("horiz_push", "vert_push", "lateral_raise") ||
+            m.muscles.keys.any { it in setOf("chest", "shoulders") }
         )
     "Pull" -> m.loadType != "cardio" && (
-        m.movement in setOf("h_pull", "v_pull", "scapular") ||
-            m.muscles.keys.any { it in setOf("lats", "upper_back", "rear_delts") }
+        m.movement in setOf("horiz_pull", "vert_pull", "scapular") ||
+            m.muscles.keys.any { it in setOf("lats", "upper_back", "rear_delt") }
         )
     "Legs & Glutes" -> m.loadType != "cardio" && (
         m.movement in setOf("squat", "hinge", "knee_ext", "knee_flex", "calf", "hip_add", "hip_abd") ||
-            m.muscles.keys.any { it in setOf("quads", "hamstrings", "glutes", "calves") }
+            m.muscles.keys.any { it in setOf("quads", "hamstrings", "glutes", "calves", "adductors") }
         )
     "Arms" -> m.loadType != "cardio" && (
         m.movement in setOf("elbow_flex", "elbow_ext") ||
             m.muscles.keys.any { it in setOf("biceps", "triceps", "forearms") }
         )
     "Core" -> m.loadType != "cardio" && (
-        m.movement == "core" || m.muscles.containsKey("abs") || m.muscles.containsKey("erectors")
+        m.movement == "core" || m.muscles.containsKey("core") || m.muscles.containsKey("lower_back")
         )
     "Free Weights" -> m.loadType in setOf("plate_per_side", "dumbbell", "bodyweight")
     "Cables" -> m.zoneCode == "M2" || m.matrixCode in setOf("MG-5STACK", "MG-924", "VS-VFT")

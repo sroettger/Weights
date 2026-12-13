@@ -427,7 +427,7 @@ object SessionTweakEngine {
         }
         jointCheck("knee", "knees?")
         jointCheck("shoulder", "shoulders?")
-        jointCheck("fingers", "grip|fingers?|wrists?|forearms?|elbows?|pulleys?|climb(ed|ing)? (yesterday|today|hard|a lot)")
+        jointCheck("fingers", "grip|fingers?|wrists?|forearms?|elbows?|pulleys?")
         if (Regex("lower back|back (pain|hurts|is sore|sore|tight|is tight|tweak)|my back|sore back|tight back|bad back").containsMatchIn(t)) {
             if (Regex("back\\s+$fineRx").containsMatchIn(t)) clear += "lower_back" else avoid += "lower_back"
         }

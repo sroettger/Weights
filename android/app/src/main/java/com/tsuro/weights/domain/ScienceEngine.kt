@@ -689,17 +689,8 @@ object ScienceEngine {
             }
         }
 
-        athlete.recentClimbingAt?.let { lastC ->
-            if (nowMs > lastC && nowMs - lastC < 18 * 3_600_000L) {
-                val pen = when {
-                    athlete.climbingMin72h >= 90 -> 11
-                    athlete.climbingMin72h in 1..39 -> 4
-                    else -> 8
-                }
-                score -= pen
-            }
-        }
-
+        // Climbing load is tracked for HangboardEngine (collagen window & max-hang gating),
+        // and does not penalize gym strength-training readiness.
         val clamped = score.coerceIn(30, 99)
         return when {
             clamped >= 85 -> ReadinessSnapshot(clamped, "prime", "Fresh", notes.joinToString(" · "), 1.0, 1.0)

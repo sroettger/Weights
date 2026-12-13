@@ -630,4 +630,135 @@ class ScienceAndPlannerTest {
         assertTrue(planSwap.understood)
         assertTrue(planSwap.swaps.any { it.from == "m_lat_pull" && it.to == "m_ultra_lat" })
     }
+
+    @Test
+    fun climbingOnlyAffectsHangboardAndExerciseSelectionUpgradesWork() {
+        val now = 1_797_164_552_418L
+        val baseAthlete = AthleteProfile(
+            onboarded = true,
+            name = "Stephen",
+            bodyweightKg = 70.0,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull", "core"),
+            daysPerWeek = 3,
+            targetMinutes = 60,
+            todayRhr = 70,
+            baselineRhr = 73,
+            todayHrv = 23.1,
+            baselineHrv = 20.2,
+            baselineHrvSd = 2.3,
+            sleepHours = 7.0,
+            sleepAvg7d = 7.0,
+            lastWorkoutAt = now - 48 * 3_600_000L,
+            lastSplitId = "upper_push_pull",
+            mesocycle = MesocycleState(week = 3, sessionInWeek = 2, totalCompleted = 8),
+            lifts = ScienceEngine.buildSeedLifts(now),
+        )
+
+        // 1. Recent climbing (92m, 1.5h ago) does NOT reduce strength readiness or hijack Split C -> Split B,
+        //    but STILL gates HangboardEngine to submax_daily!
+        val climbedAthlete = baseAthlete.copy(
+            recentClimbingAt = now - 90 * 60_000L,
+            climbingMin72h = 92,
+        )
+        assertEquals(
+            ScienceEngine.evaluateReadiness(baseAthlete, now).score,
+            ScienceEngine.evaluateReadiness(climbedAthlete, now).score,
+        )
+        val afterClimbSess = PlannerEngine.createDynamicSession(WeightsState(athlete = climbedAthlete), nowMs = now)
+        assertEquals("power_vo2", afterClimbSess.splitId)
+        val hbRec = HangboardEngine.recommendFingerProtocol(climbedAthlete, now)
+        assertEquals("submax_daily", hbRec.protocolId)
+
+        // 2. Explicit fingers joint flag still rotates to power_vo2 (keeps VO2max!), swapping only grip-heavy m_pullup
+        val fingerFlagAthlete = baseAthlete.copy(jointFlags = mapOf("fingers" to now - 24 * 3_600_000L))
+        val fingerSess = PlannerEngine.createDynamicSession(WeightsState(athlete = fingerFlagAthlete), nowMs = now)
+        assertEquals("power_vo2", fingerSess.splitId)
+        assertTrue(fingerSess.steps.none { it.stationId == "m_pullup" })
+        assertTrue(fingerSess.steps.any { it.type == "cardio" && it.cardioMode == "vo2_4x3" })
+
+        // 3. step_down from W2 (8-10 reps) does NOT falsely drop W3 Heavy (6-8 reps) below 5.0 kg/side on Smith Incline
+        val smithMachine = FloorCatalog.getMachineById("m_smith_incline")!!
+        val smithRec = LiftRecord(
+            e1rm = 34.76,
+            tareKg = 11.3,
+            lastWeight = 5.0,
+            lastWorkingKg = 5.0,
+            lastRepMax = 10,
+            progressionState = "step_down",
+            calibrated = true,
+            lastReps = listOf(7, 7, 8),
+            lastAt = now - 5 * 86_400_000L,
+        )
+        val athWithSmith = baseAthlete.copy(lifts = baseAthlete.lifts + ("m_smith_incline" to smithRec))
+        val readiness = ScienceEngine.evaluateReadiness(athWithSmith, now)
+        val w3HeavyStep = PlannerEngine.buildLiftStepForMachine(
+            machine = smithMachine,
+            athlete = athWithSmith,
+            meso = ScienceEngine.getMesocyclePhase(athWithSmith, 3), // 6-8 reps
+            readiness = readiness,
+        )
+        val w3WorkKg = w3HeavyStep.sets.first { it.kind == "work" }.weightKg
+        assertTrue("Expected W3 Heavy Smith Incline >= 6.25 kg/side, got $w3WorkKg", w3WorkKg >= 6.25)
+
+        val w2SameRepsStep = PlannerEngine.buildLiftStepForMachine(
+            machine = smithMachine,
+            athlete = athWithSmith,
+            meso = ScienceEngine.getMesocyclePhase(athWithSmith, 2), // 8-10 reps (same repMax=10)
+            readiness = readiness,
+        )
+        val w2WorkKg = w2SameRepsStep.sets.first { it.kind == "work" }.weightKg
+        assertEquals(3.75, w2WorkKg, 0.01)
+
+        // 4. Block 2 (Week 5) rotates template slots to fresh Manegg Motion variants from the 55-station catalog
+        val block2Ath = baseAthlete.copy(
+            lastSplitId = "finger_safe_lower",
+            mesocycle = MesocycleState(week = 5, sessionInWeek = 1, totalCompleted = 12),
+        )
+        val block2Upper = PlannerEngine.createDynamicSession(WeightsState(athlete = block2Ath), nowMs = now)
+        val b2Ids = block2Upper.steps.map { it.stationId }.toSet()
+        assertTrue("Expected m_ultra_lat in Block 2 upper, got $b2Ids", "m_ultra_lat" in b2Ids)
+        assertTrue("Expected m_vert_chest_press in Block 2 upper, got $b2Ids", "m_vert_chest_press" in b2Ids)
+        assertTrue("Expected m_ultra_row in Block 2 upper, got $b2Ids", "m_ultra_row" in b2Ids)
+
+        // 5. Focus-area & staleness-aware trimming protects focus core (m_abs_mat) over recently-trained non-focus leg curl
+        val recentLegCurl = LiftRecord(
+            e1rm = 60.0,
+            lastWorkingKg = 40.5,
+            calibrated = true,
+            lastReps = listOf(10, 10, 10),
+            lastAt = now - 24 * 3_600_000L,
+            history = listOf(
+                com.tsuro.weights.model.LiftHistoryPoint(date = now - 24 * 3_600_000L, e1rm = 60.0, weightKg = 40.5),
+                com.tsuro.weights.model.LiftHistoryPoint(date = now - 72 * 3_600_000L, e1rm = 60.0, weightKg = 40.5),
+            ),
+        )
+        val trimmedAth = baseAthlete.copy(lifts = baseAthlete.lifts + ("m_leg_curl" to recentLegCurl))
+        val trimmedPower = PlannerEngine.createDynamicSession(WeightsState(athlete = trimmedAth), nowMs = now)
+        val trimmedIds = trimmedPower.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue("Expected core-focus m_abs_mat protected in 60m power_vo2, got $trimmedIds", "m_abs_mat" in trimmedIds)
+
+        // 6. Floor-routing optimizer keeps primary compounds first while reducing zigzag walk distance
+        val zigzag = listOf("m_pullup", "m_seated_leg_press", "m_smith_incline", "m_leg_curl", "m_abs_mat").map { id ->
+            PlannerEngine.buildLiftStepForMachine(FloorCatalog.getMachineById(id)!!, baseAthlete, ScienceEngine.getMesocyclePhase(baseAthlete, 3), readiness)
+        }
+        val optimized = PlannerEngine.optimizeLiftOrderForFloor(zigzag, startStationId = "c_rower")
+        fun walkDist(list: List<com.tsuro.weights.model.WorkoutStep>): Int {
+            var prev = "c_rower"
+            var d = 0
+            for (st in list) {
+                d += FloorCatalog.walkingDistanceMeters(prev, st.stationId)
+                prev = st.stationId
+            }
+            return d
+        }
+        assertTrue("Optimized walk ${walkDist(optimized)}m should be <= zigzag ${walkDist(zigzag)}m", walkDist(optimized) <= walkDist(zigzag))
+        // Primary compounds (Tier 0) must all come before Tier 1/2 accessories
+        val firstNonCompound = optimized.indexOfFirst { FloorCatalog.getMachineById(it.stationId)?.compound != true }
+        val lastPrimaryCompound = optimized.indexOfLast {
+            val m = FloorCatalog.getMachineById(it.stationId)
+            m?.compound == true && (m.tier == "t1_upper" || m.tier == "t2_lean_legs")
+        }
+        assertTrue(lastPrimaryCompound < firstNonCompound)
+    }
 }
