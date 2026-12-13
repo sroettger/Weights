@@ -549,10 +549,17 @@ fun BriefingStage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 itemsIndexed(sess.steps) { idx, step ->
+                    val canMoveUp = !step.done && idx > 0 && !sess.steps[idx - 1].done
+                    val canMoveDown = !step.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
                     BriefingStepRow(
                         index = idx + 1,
                         step = step,
                         unit = state.settings.unit,
+                        canMoveUp = canMoveUp,
+                        canMoveDown = canMoveDown,
+                        onMoveUp = { viewModel.moveStep(idx, idx - 1) },
+                        onMoveDown = { viewModel.moveStep(idx, idx + 1) },
+                        onSwap = { viewModel.openModal("options", stepIndex = idx) },
                         onClick = { viewModel.openModal("form", stepIndex = idx, initialTab = "setup") },
                     )
                 }
@@ -665,6 +672,11 @@ private fun BriefingStepRow(
     index: Int,
     step: WorkoutStep,
     unit: String,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onSwap: () -> Unit,
     onClick: () -> Unit,
 ) {
     val c = LocalDeckColors.current
@@ -689,52 +701,110 @@ private fun BriefingStepRow(
         }
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .background(if (step.done) c.successSoft else c.surface2)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(if (step.done) c.success else c.surface3),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
             ) {
-                if (step.done) {
-                    Icon(Icons.Default.Check, contentDescription = null, tint = c.accentFg, modifier = Modifier.size(15.dp))
-                } else {
-                    Text(index.toString(), style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (step.done) c.success else c.surface3),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (step.done) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = c.accentFg, modifier = Modifier.size(15.dp))
+                    } else {
+                        Text(index.toString(), style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                    }
+                }
+                Column {
+                    Text(step.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                    Text(
+                        text = "Zone ${step.zoneCode} · ${step.gymLabel}",
+                        fontSize = 11.sp,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-            Column {
-                Text(step.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
-                Text(
-                    text = "Zone ${step.zoneCode} · ${step.gymLabel}",
-                    fontSize = 11.sp,
-                    color = c.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = prescription,
+                style = TabularMonoStyle,
+                fontSize = 12.sp,
+                color = if (step.done) c.success else c.accent,
+            )
+        }
+
+        if (!step.done) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.border),
+                    modifier = Modifier.clickable(enabled = canMoveUp) { onMoveUp() },
+                ) {
+                    Text(
+                        text = "↑",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (canMoveUp) c.text else c.textMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(5.dp))
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.border),
+                    modifier = Modifier.clickable(enabled = canMoveDown) { onMoveDown() },
+                ) {
+                    Text(
+                        text = "↓",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (canMoveDown) c.text else c.textMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier.clickable { onSwap() },
+                ) {
+                    Text(
+                        text = "⇄ Swap",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.warning,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
             }
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = prescription,
-            style = TabularMonoStyle,
-            fontSize = 12.sp,
-            color = if (step.done) c.success else c.accent,
-        )
     }
 }
 

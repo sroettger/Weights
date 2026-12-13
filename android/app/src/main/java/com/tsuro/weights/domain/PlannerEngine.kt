@@ -20,6 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 data class SplitTemplate(
     val id: String,
@@ -610,7 +611,14 @@ object PlannerEngine {
             break
         }
 
-        val orderedLifts = optimizeLiftOrderForFloor(lifts, warmupStep?.stationId, state.floorOverrides)
+        val orderedLifts = if (tw.customOrder.isNotEmpty()) {
+            val rank = tw.customOrder.withIndex().associate { (i, id) -> id to i }
+            lifts.withIndex()
+                .sortedWith(compareBy<IndexedValue<WorkoutStep>> { rank[it.value.stationId] ?: (1000 + it.index) })
+                .map { it.value }
+        } else {
+            optimizeLiftOrderForFloor(lifts, warmupStep?.stationId, state.floorOverrides)
+        }
         val steps = assemble(orderedLifts)
         val finalSteps = if (state.partner.enabled) {
             attachCoLocatedPartnerSteps(steps, state.partner, state.floorOverrides)
@@ -1066,25 +1074,48 @@ object PlannerEngine {
         return totalSec
     }
 
+    private fun cosineMuscleSimilarity(a: Map<String, Double>, b: Map<String, Double>): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val dot = a.entries.sumOf { (k, w) -> w * (b[k] ?: 0.0) }
+        val na = sqrt(a.values.sumOf { it * it })
+        val nb = sqrt(b.values.sumOf { it * it })
+        return if (na > 0.0 && nb > 0.0) dot / (na * nb) else 0.0
+    }
+
+    /**
+     * Scores how well [cand] substitutes for [current] (returns null if biomechanically unrelated).
+     * Weights exact movement match + primary-muscle hit + cosine muscle similarity so unrelated
+     * same-tier isolations (e.g. Pec Fly for Calves or Calf Press for Triceps) are never proposed.
+     */
+    private fun scoreSwapCandidate(current: GymMachine, cand: GymMachine): Double? {
+        val sameMove = if (cand.movement == current.movement) 8.0 else 0.0
+        val primaryMuscle = current.muscles.maxByOrNull { it.value }?.key
+        val primaryHit = primaryMuscle?.let { (cand.muscles[it] ?: 0.0) * 6.0 } ?: 0.0
+        val sim = cosineMuscleSimilarity(current.muscles, cand.muscles)
+        if (sameMove == 0.0 && sim < 0.15 && primaryHit < 1.0) return null
+        val sameCompound = if (cand.compound == current.compound) 1.5 else 0.0
+        val sameTier = if (cand.tier == current.tier) 1.0 else 0.0
+        val sameLoad = if (sameMove > 0.0 && cand.loadType == current.loadType) 0.6 else 0.0
+        return sameMove + primaryHit + sim * 6.0 + sameCompound + sameTier + sameLoad
+    }
+
     fun findSafeAlternative(
         current: GymMachine,
         excludeIds: Set<String>,
         activePains: Set<String>,
     ): GymMachine? {
-        return FloorCatalog.GYM_MACHINES
-            .filter { cand ->
-                cand.id != current.id &&
-                    cand.loadType != "cardio" &&
-                    !excludeIds.contains(cand.id) &&
-                    (cand.sharedSeatGroup == null || cand.sharedSeatGroup != current.sharedSeatGroup) &&
-                    isJointSafe(cand, activePains)
-            }
-            .sortedByDescending { cand ->
-                val sameMovement = if (cand.movement == current.movement) 10.0 else 0.0
-                val overlap = current.muscles.entries.sumOf { (k, v) -> v * (cand.muscles[k] ?: 0.0) }
-                sameMovement + overlap * 4.0
-            }
-            .firstOrNull()
+        val eligible = FloorCatalog.GYM_MACHINES.filter { cand ->
+            cand.id != current.id &&
+                cand.loadType != "cardio" &&
+                !excludeIds.contains(cand.id) &&
+                (cand.sharedSeatGroup == null || cand.sharedSeatGroup != current.sharedSeatGroup) &&
+                isJointSafe(cand, activePains)
+        }
+        return eligible
+            .mapNotNull { cand -> scoreSwapCandidate(current, cand)?.let { cand to it } }
+            .maxByOrNull { it.second }
+            ?.first
+            ?: eligible.maxByOrNull { cand -> cosineMuscleSimilarity(current.muscles, cand.muscles) }
     }
 
     fun buildStationSwapProposals(
@@ -1121,19 +1152,14 @@ object PlannerEngine {
                     (cand.sharedSeatGroup == null || cand.sharedSeatGroup != current.sharedSeatGroup) &&
                     isJointSafe(cand, activePains)
             }
+            .mapNotNull { cand -> scoreSwapCandidate(current, cand)?.let { cand to it } }
             .sortedWith(
-                compareByDescending<GymMachine> { cand ->
-                    val sameMove = if (cand.movement == current.movement) 8.0 else 0.0
-                    val sameTier = if (cand.tier == current.tier) 3.0 else 0.0
-                    val muscleOverlap = current.muscles.entries.sumOf { (m, w) -> w * (cand.muscles[m] ?: 0.0) }
-                    sameMove + sameTier + muscleOverlap * 4.0
-                }.thenBy { cand ->
-                    FloorCatalog.walkingDistanceMeters(current.id, cand.id, state.floorOverrides)
-                },
+                compareByDescending<Pair<GymMachine, Double>> { it.second }
+                    .thenBy { FloorCatalog.walkingDistanceMeters(current.id, it.first.id, state.floorOverrides) },
             )
             .take(3)
-            .map { cand ->
-                val previewStep = buildLiftStepForMachine(cand, state.athlete, meso, session.readiness)
+            .map { (cand, _) ->
+                val previewStep = buildLiftStepForMachine(cand, state.athlete, meso, session.readiness, activePains = activePains)
                 val workSets = previewStep.sets.filter { it.kind == "work" }
                 val first = workSets.firstOrNull()
                 val suffix = ScienceEngine.loadUnitSuffix(cand)
@@ -1319,6 +1345,43 @@ object PlannerEngine {
         ) to "Queued ${busyStep.stationName} for later · routed to ${nowUp.stationName}"
     }
 
+    /**
+     * Reorders an undone step from [fromIndex] to [toIndex] and records the athlete's custom lift order
+     * in [SessionTweaks.customOrder] so rebuilds preserve the manual arrangement.
+     */
+    fun moveStep(
+        state: WeightsState,
+        fromIndex: Int,
+        toIndex: Int,
+    ): WeightsState {
+        val session = state.activeSession ?: return state
+        val list = session.steps.toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return state
+        if (list[fromIndex].done || list[toIndex].done) return state
+
+        val currentStep = list.getOrNull(session.currentStepIndex)
+        val hasCurrentProgress = currentStep != null && currentStep.sets.any { it.done }
+
+        val moved = list.removeAt(fromIndex)
+        list.add(toIndex, moved)
+
+        val nextIdx = when {
+            session.phase == "briefing" -> 0
+            hasCurrentProgress && currentStep != null ->
+                list.indexOfFirst { it.id == currentStep.id }.takeIf { it >= 0 } ?: session.currentStepIndex
+            else -> list.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: 0
+        }
+
+        val nextOrder = list.filter { it.type == "lift" }.map { it.stationId }.distinct()
+        return state.copy(
+            activeSession = session.copy(
+                steps = list,
+                currentStepIndex = nextIdx,
+                tweaks = session.tweaks.copy(customOrder = nextOrder),
+            ),
+        )
+    }
+
     fun swapStepToMachine(
         state: WeightsState,
         stepIndex: Int,
@@ -1361,19 +1424,32 @@ object PlannerEngine {
         val t = session.tweaks
         val templateIds = SPLIT_TEMPLATES[session.splitId]?.stations.orEmpty()
         val isTemplateSlot = oldStep.stationId in templateIds || oldStep.stationId in t.swaps.values
+        val updatedOrder = if (t.customOrder.isNotEmpty()) {
+            t.customOrder.map { if (it == oldStep.stationId) machine.id else it }.distinct()
+        } else {
+            t.customOrder
+        }
         val nextTweaks = if (oldStep.type == "lift" && newStep.type == "lift" && oldStep.stationId != machine.id) {
             if (oldStep.stationId in t.addedStationIds) {
-                t.copy(addedStationIds = t.addedStationIds.map { if (it == oldStep.stationId) machine.id else it }.distinct())
+                t.copy(
+                    addedStationIds = t.addedStationIds.map { if (it == oldStep.stationId) machine.id else it }.distinct(),
+                    customOrder = updatedOrder,
+                )
             } else if (isTemplateSlot) {
-                t.copy(swaps = t.swaps + (oldStep.stationId to machine.id), removedStationIds = t.removedStationIds - machine.id)
+                t.copy(
+                    swaps = t.swaps + (oldStep.stationId to machine.id),
+                    removedStationIds = t.removedStationIds - machine.id,
+                    customOrder = updatedOrder,
+                )
             } else {
                 t.copy(
                     removedStationIds = (t.removedStationIds - machine.id + oldStep.stationId).distinct(),
                     addedStationIds = (t.addedStationIds + machine.id).distinct(),
+                    customOrder = updatedOrder,
                 )
             }
         } else {
-            t
+            t.copy(customOrder = updatedOrder)
         }
         return state.copy(
             activeSession = session.copy(

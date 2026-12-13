@@ -938,6 +938,18 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         showToast("Swapped to $name")
     }
 
+    fun moveStep(fromIndex: Int, toIndex: Int) {
+        val cur = _state.value
+        val next = PlannerEngine.moveStep(cur, fromIndex, toIndex)
+        if (next === cur) return
+        if (_inspectedStepIndex.value == fromIndex) {
+            _inspectedStepIndex.value = toIndex
+        } else if (_inspectedStepIndex.value == toIndex) {
+            _inspectedStepIndex.value = fromIndex
+        }
+        commit(next)
+    }
+
     fun compressShortOnTime() {
         val cur = _state.value
         val sess = cur.activeSession ?: return

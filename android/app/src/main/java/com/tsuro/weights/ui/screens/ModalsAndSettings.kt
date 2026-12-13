@@ -580,12 +580,14 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                     "${work.size} × $reps @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: 0.0, state.settings.unit)}$suffix"
                 }
             }
+            val canMoveUp = !st.done && idx > 0 && !sess.steps[idx - 1].done
+            val canMoveDown = !st.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (st.done) c.successSoft else c.surface2)
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -598,9 +600,69 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                     )
                     Text(prescription, fontSize = 12.sp, color = c.textSecondary, style = TabularMonoStyle)
                 }
-                if (!st.done && st.type != "warmup") {
-                    TextButton(onClick = { viewModel.removeStepAt(idx) }) {
-                        Text("✕", color = c.danger, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (!st.done) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface1,
+                            border = BorderStroke(1.dp, c.border),
+                            modifier = Modifier.clickable(enabled = canMoveUp) { viewModel.moveStep(idx, idx - 1) },
+                        ) {
+                            Text(
+                                "↑",
+                                color = if (canMoveUp) c.text else c.textMuted.copy(alpha = 0.35f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface1,
+                            border = BorderStroke(1.dp, c.border),
+                            modifier = Modifier.clickable(enabled = canMoveDown) { viewModel.moveStep(idx, idx + 1) },
+                        ) {
+                            Text(
+                                "↓",
+                                color = if (canMoveDown) c.text else c.textMuted.copy(alpha = 0.35f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface1,
+                            border = BorderStroke(1.dp, c.borderStrong),
+                            modifier = Modifier.clickable { viewModel.openModal("options", stepIndex = idx) },
+                        ) {
+                            Text(
+                                "⇄",
+                                color = c.warning,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (st.type != "warmup") {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = c.surface1,
+                                border = BorderStroke(1.dp, c.border),
+                                modifier = Modifier.clickable { viewModel.removeStepAt(idx) },
+                            ) {
+                                Text(
+                                    "✕",
+                                    color = c.danger,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -776,8 +838,11 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
     val currentMachine = FloorCatalog.getMachineById(step.stationId)
     val isCardioStep = step.type == "cardio" || step.type == "warmup" || currentMachine?.loadType == "cardio"
     val proposals = remember(state, idx) { PlannerEngine.buildStationSwapProposals(state, idx) }
-    var showAllMachines by remember(idx) { mutableStateOf(false) }
-    var swapQuery by remember(idx) { mutableStateOf("") }
+    val inPlanIds = remember(sess.steps) { sess.steps.map { it.stationId }.toSet() }
+    val canMoveUp = !step.done && idx > 0 && !sess.steps[idx - 1].done
+    val canMoveDown = !step.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
+    var swapQuery by remember(step.id) { mutableStateOf("") }
+    var swapCategory by remember(step.id) { mutableStateOf(if (isCardioStep) "Cardio" else "All") }
 
     Column(
         modifier = Modifier
@@ -786,18 +851,59 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("MACHINE OCCUPIED? SWAP ${step.stationName.uppercase()}", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.warning)
-        Button(
-            onClick = { viewModel.rerouteBusyCurrentStation() },
-            colors = ButtonDefaults.buttonColors(containerColor = c.warning, contentColor = c.bg),
-            shape = RoundedCornerShape(12.dp),
+        Text(
+            text = "STEP ${idx + 1}/${sess.steps.size} · ${step.stationName.uppercase()}",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = c.warning,
+        )
+
+        // Reorder & Busy Deferral Controls
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Save ${step.stationName} for Later & Route Next →", fontWeight = FontWeight.ExtraBold)
+            OutlinedButton(
+                onClick = { viewModel.moveStep(idx, idx - 1) },
+                enabled = canMoveUp,
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    "↑ Move Earlier",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (canMoveUp) c.text else c.textMuted,
+                )
+            }
+            OutlinedButton(
+                onClick = { viewModel.moveStep(idx, idx + 1) },
+                enabled = canMoveDown,
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    "↓ Move Later",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (canMoveDown) c.text else c.textMuted,
+                )
+            }
+        }
+
+        if (sess.phase != "briefing" && idx == sess.currentStepIndex) {
+            Button(
+                onClick = { viewModel.rerouteBusyCurrentStation() },
+                colors = ButtonDefaults.buttonColors(containerColor = c.warning, contentColor = c.bg),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Machine Busy? Save for Later & Route Next →", fontWeight = FontWeight.ExtraBold)
+            }
         }
 
         if (proposals.isNotEmpty()) {
-            Text("TOP COMPATIBLE OPEN ALTERNATIVES", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            Text("TOP RECOMMENDED SWAPS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
             proposals.forEach { prop ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -815,7 +921,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
                         Column(modifier = Modifier.weight(1f)) {
                             Text(prop.machine.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
                             Text(
-                                "Walk ${prop.walkMeters}m · ${prop.machine.matrixCode} · ${prop.machine.gymLabel}",
+                                "Walk ${prop.walkMeters}m · ${prop.machine.matrixCode} · ${prop.machine.muscleTag}",
                                 fontSize = 11.sp,
                                 color = c.textSecondary,
                             )
@@ -826,74 +932,97 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
             }
         }
 
-        OutlinedButton(
-            onClick = { showAllMachines = !showAllMachines },
-            shape = RoundedCornerShape(11.dp),
+        HorizontalDivider(color = c.border)
+        Text(
+            text = "OR SWAP WITH ANY MACHINE (${FloorCatalog.GYM_MACHINES.size - 1})",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = c.teal,
+        )
+        OutlinedTextField(
+            value = swapQuery,
+            onValueChange = { swapQuery = it },
+            placeholder = { Text("Search any machine, Matrix code, or muscle…", fontSize = 13.sp) },
+            singleLine = true,
+            trailingIcon = if (swapQuery.isNotEmpty()) {
+                {
+                    TextButton(onClick = { swapQuery = "" }) {
+                        Text("✕", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            val poolLabel = if (isCardioStep) "all cardio machines" else "all Manegg Motion stations"
-            Text(
-                if (showAllMachines) "Hide full machine list ▲" else "Browse $poolLabel ▼",
-                color = c.teal,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-            )
+            STATION_CATEGORIES.forEach { cat ->
+                DeckChip(
+                    label = cat,
+                    selected = swapCategory == cat,
+                    onClick = { swapCategory = cat },
+                )
+            }
         }
 
-        if (showAllMachines) {
-            OutlinedTextField(
-                value = swapQuery,
-                onValueChange = { swapQuery = it },
-                placeholder = { Text("Search by name, Matrix code, or muscle…", fontSize = 13.sp) },
-                singleLine = true,
-                trailingIcon = if (swapQuery.isNotEmpty()) {
-                    {
-                        TextButton(onClick = { swapQuery = "" }) {
-                            Text("✕", color = c.textSecondary, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                } else {
-                    null
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val allCandidates = remember(step.stationId, isCardioStep, swapQuery, state.floorOverrides) {
-                FloorCatalog.GYM_MACHINES
-                    .filter { m ->
-                        m.id != step.stationId &&
-                            (if (isCardioStep) m.loadType == "cardio" else m.loadType != "cardio") &&
-                            machineMatchesQuery(m, swapQuery)
-                    }
-                    .sortedBy { m -> FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides) }
-            }
-            if (allCandidates.isEmpty()) {
-                Text("No matching machines for \"$swapQuery\"", fontSize = 12.sp, color = c.textSecondary)
-            } else {
-                allCandidates.forEach { m ->
-                    val walk = FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = c.surface2,
-                        border = BorderStroke(1.dp, c.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { viewModel.swapStepStation(idx, m.id) },
+        val allCandidates = remember(step.stationId, swapCategory, swapQuery, state.floorOverrides) {
+            FloorCatalog.GYM_MACHINES
+                .filter { m ->
+                    m.id != step.stationId &&
+                        machineMatchesCategory(m, swapCategory) &&
+                        machineMatchesQuery(m, swapQuery)
+                }
+                .sortedBy { m -> FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides) }
+        }
+        if (allCandidates.isEmpty()) {
+            Text("No matching machines for \"$swapQuery\"", fontSize = 12.sp, color = c.textSecondary)
+        } else {
+            allCandidates.forEach { m ->
+                val walk = FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides)
+                val alreadyInPlan = m.id in inPlanIds
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.surface2,
+                    border = BorderStroke(1.dp, if (alreadyInPlan) c.teal.copy(alpha = 0.5f) else c.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.swapStepStation(idx, m.id) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(m.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
-                                Text(
-                                    "${m.matrixCode} · Zone ${m.zoneCode} · ${walk}m · ${m.muscleTag}",
-                                    fontSize = 11.sp,
-                                    color = c.textSecondary,
-                                )
+                                if (alreadyInPlan) {
+                                    Surface(shape = RoundedCornerShape(5.dp), color = c.tealSoft) {
+                                        Text(
+                                            text = "In plan",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.teal,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
                             }
-                            Text("Swap", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = c.accent)
+                            Text(
+                                "${m.matrixCode} · Zone ${m.zoneCode} · ${walk}m · ${m.muscleTag} · ${machineLoadBadge(m)}",
+                                fontSize = 11.sp,
+                                color = c.textSecondary,
+                            )
                         }
+                        Text("Swap", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = c.accent)
                     }
                 }
             }
@@ -1392,17 +1521,77 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                 }
             }
             sess.steps.forEachIndexed { idx, st ->
+                val canMoveUp = !st.done && idx > 0 && !sess.steps[idx - 1].done
+                val canMoveDown = !st.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (idx == sess.currentStepIndex) c.surface3 else c.surface2)
                         .clickable { viewModel.jumpToStep(idx) }
-                        .padding(11.dp),
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("${idx + 1}. ${st.stationName}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
-                    Text(if (st.done) "✓ Done" else "Jump →", fontSize = 12.sp, color = if (st.done) c.success else c.accent)
+                    Text(
+                        "${idx + 1}. ${st.stationName}",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = c.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (st.done) {
+                        Text("✓ Done", fontSize = 12.sp, color = c.success)
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = c.surface1,
+                                border = BorderStroke(1.dp, c.border),
+                                modifier = Modifier.clickable(enabled = canMoveUp) { viewModel.moveStep(idx, idx - 1) },
+                            ) {
+                                Text(
+                                    "↑",
+                                    color = if (canMoveUp) c.text else c.textMuted.copy(alpha = 0.35f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = c.surface1,
+                                border = BorderStroke(1.dp, c.border),
+                                modifier = Modifier.clickable(enabled = canMoveDown) { viewModel.moveStep(idx, idx + 1) },
+                            ) {
+                                Text(
+                                    "↓",
+                                    color = if (canMoveDown) c.text else c.textMuted.copy(alpha = 0.35f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = c.surface1,
+                                border = BorderStroke(1.dp, c.borderStrong),
+                                modifier = Modifier.clickable { viewModel.openModal("options", stepIndex = idx) },
+                            ) {
+                                Text(
+                                    "⇄",
+                                    color = c.warning,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
+                            Text("Jump →", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                        }
+                    }
                 }
             }
         }

@@ -761,4 +761,95 @@ class ScienceAndPlannerTest {
         }
         assertTrue(lastPrimaryCompound < firstNonCompound)
     }
+
+    @Test
+    fun reorderPersistsAcrossRebuildsAndSwapRecommendationsAreBiomechanicallySound() {
+        val now = 1_797_164_552_418L
+        val baseState = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("max_strength"),
+                targetMinutes = 60,
+                lifts = ScienceEngine.buildSeedLifts(now),
+            ),
+        )
+        val sess = PlannerEngine.createDynamicSession(baseState, requestedSplitId = "upper_push_pull", nowMs = now)
+        val liftIndices = sess.steps.indices.filter { sess.steps[it].type == "lift" }
+        assertTrue(liftIndices.size >= 3)
+        val firstLiftIdx = liftIndices[0]
+        val secondLiftIdx = liftIndices[1]
+        val firstId = sess.steps[firstLiftIdx].stationId
+        val secondId = sess.steps[secondLiftIdx].stationId
+
+        // Move second lift ahead of first lift
+        val moved = PlannerEngine.moveStep(baseState.copy(activeSession = sess), secondLiftIdx, firstLiftIdx)
+        val movedSteps = moved.activeSession!!.steps
+        assertEquals(secondId, movedSteps[firstLiftIdx].stationId)
+        assertEquals(firstId, movedSteps[secondLiftIdx].stationId)
+        assertTrue(moved.activeSession!!.tweaks.customOrder.indexOf(secondId) < moved.activeSession!!.tweaks.customOrder.indexOf(firstId))
+
+        // Manual order survives rebuildPreservingProgress
+        val rebuilt = PlannerEngine.rebuildPreservingProgress(moved, moved.activeSession!!.tweaks, now)
+        val rebuiltLiftIds = rebuilt.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue(rebuiltLiftIds.indexOf(secondId) < rebuiltLiftIds.indexOf(firstId))
+
+        // Swapping with ANY arbitrary machine (e.g., biceps curl) keeps exact custom-ordered slot
+        val swapped = PlannerEngine.swapStepToMachine(moved, firstLiftIdx, "m_biceps_curl")
+        assertEquals("m_biceps_curl", swapped.activeSession!!.steps[firstLiftIdx].stationId)
+        assertEquals(firstId, swapped.activeSession!!.steps[secondLiftIdx].stationId)
+
+        // Cannot move into a completed step
+        val withDone = moved.copy(
+            activeSession = moved.activeSession!!.copy(
+                steps = movedSteps.mapIndexed { i, st -> if (i == 0) st.copy(done = true) else st },
+            ),
+        )
+        val blockedMove = PlannerEngine.moveStep(withDone, 1, 0)
+        assertEquals(withDone.activeSession!!.steps[0].stationId, blockedMove.activeSession!!.steps[0].stationId)
+
+        // Audit swap recommendations across ALL 47 lift stations: zero unrelated swaps!
+        fun proposalsFor(id: String): List<String> {
+            val m = FloorCatalog.getMachineById(id)!!
+            val s = com.tsuro.weights.model.WorkoutSession(
+                steps = listOf(
+                    com.tsuro.weights.model.WorkoutStep(type = "lift", stationId = m.id, stationName = m.name),
+                ),
+            )
+            return PlannerEngine.buildStationSwapProposals(baseState.copy(activeSession = s), 0).map { it.machine.id }
+        }
+
+        val calfSwaps = proposalsFor("m_calf")
+        assertTrue("Calf swaps should be non-empty: $calfSwaps", calfSwaps.isNotEmpty())
+        assertFalse("Calf must not recommend butterfly: $calfSwaps", "m_butterfly" in calfSwaps)
+        assertFalse("Calf must not recommend reverse fly: $calfSwaps", "m_reverse_fly" in calfSwaps)
+
+        val triSwaps = proposalsFor("m_cable_triceps")
+        assertTrue("Cable triceps should recommend triceps press: $triSwaps", "m_triceps_press" in triSwaps)
+        assertFalse("Cable triceps must not recommend calf: $triSwaps", "m_calf" in triSwaps)
+        assertFalse("Cable triceps must not recommend leg ext: $triSwaps", "m_leg_ext" in triSwaps)
+
+        val latRaiseSwaps = proposalsFor("m_lat_raise")
+        assertTrue("Lat raise should recommend DB lat raise: $latRaiseSwaps", "m_db_lat_raise" in latRaiseSwaps)
+        assertTrue("Lat raise should recommend shoulder press: $latRaiseSwaps", "m_shoulder_press" in latRaiseSwaps)
+        assertFalse("Lat raise must not recommend butterfly: $latRaiseSwaps", "m_butterfly" in latRaiseSwaps)
+
+        val chestSwaps = proposalsFor("m_chest_press")
+        assertTrue("Chest press should include vert chest press or bench: $chestSwaps", "m_vert_chest_press" in chestSwaps || "m_bb_bench" in chestSwaps)
+
+        val hipSwaps = proposalsFor("m_hip_thrust")
+        assertTrue("Hip thrust should recommend glute kickback: $hipSwaps", "m_glute_kickback" in hipSwaps)
+
+        for (m in FloorCatalog.GYM_MACHINES.filter { it.loadType != "cardio" }) {
+            val swaps = proposalsFor(m.id)
+            assertTrue("Expected >= 1 swap for ${m.id}", swaps.isNotEmpty())
+            for (candId in swaps) {
+                val cand = FloorCatalog.getMachineById(candId)!!
+                val sharedMuscle = m.muscles.keys.any { cand.muscles.containsKey(it) }
+                assertTrue(
+                    "Unrelated swap ${m.id} -> ${cand.id} (no shared muscle or movement)",
+                    cand.movement == m.movement || sharedMuscle,
+                )
+            }
+        }
+    }
 }

@@ -182,7 +182,7 @@ object FloorCatalog {
             baselineReps = 8,
             setup = "Feet shoulder-width mid-sled (75.7 kg empty sled) · Press up & rotate side safety handles outward",
             cue = "Lower sled 2s to ~90° knees (keep tailbone glued down) · Drive without locking knees",
-            muscles = mapOf("quads" to 1.0, "glutes" to 0.75, "adductors" to 0.4),
+            muscles = mapOf("quads" to 1.0, "glutes" to 0.75, "adductors" to 0.4, "calves" to 0.25),
             jointStress = mapOf("fingers" to 0.0, "shoulder" to 0.0, "lower_back" to 0.2, "knee" to 0.65),
         ),
         GymMachine(
