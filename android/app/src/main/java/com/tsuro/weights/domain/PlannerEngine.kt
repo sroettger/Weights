@@ -315,7 +315,7 @@ object PlannerEngine {
                     .sortedByDescending { m ->
                         val overlap = m.muscles.entries.sumOf { (k, w) -> w * (templateMuscles[k] ?: 0.0) }
                         val focus = m.muscles.entries.sumOf { (k, w) -> if (k in focusMuscles) w else 0.0 }
-                        val dupMove = if (baseMachines.any { it.movement == m.movement }) 1.2 else 0.0
+                        val dupMove = if (baseMachines.any { it.movement == m.movement }) 2.5 else 0.0
                         overlap + focus * 1.5 - dupMove
                     }
             },
@@ -859,6 +859,11 @@ object PlannerEngine {
                 val myMachine = FloorCatalog.getMachineById(step.stationId)
                 if (myMachine != null && myMachine.loadType != "plate_per_side") {
                     val pKg = ScienceEngine.snapMachineLoadKg(myMachine, myMachine.baselineWorkKg * 0.78)
+                    val pRx = when (myMachine.loadType) {
+                        "bodyweight" -> "Alternate sets · BW"
+                        "dumbbell" -> "2×${ScienceEngine.formatKgNumber(pKg)} kg DB"
+                        else -> "Alternate pin @ ${ScienceEngine.formatKgNumber(pKg)} kg"
+                    }
                     step.copy(
                         partner = PartnerStepInfo(
                             name = partner.name,
@@ -866,7 +871,7 @@ object PlannerEngine {
                             stationName = myMachine.shortName,
                             distanceM = 0.0,
                             shared = true,
-                            prescription = "Alternate pin @ ${ScienceEngine.formatKgNumber(pKg)} kg",
+                            prescription = pRx,
                         ),
                     )
                 } else {
@@ -876,6 +881,7 @@ object PlannerEngine {
                     if (nearby != null) {
                         val dist = FloorCatalog.walkingDistanceMeters(step.stationId, nearby.id, overrides).toDouble()
                         val pKg = ScienceEngine.snapMachineLoadKg(nearby, max(4.5, nearby.baselineWorkKg * 0.8))
+                        val nearbySuffix = ScienceEngine.loadUnitSuffix(nearby)
                         step.copy(
                             partner = PartnerStepInfo(
                                 name = partner.name,
@@ -883,7 +889,11 @@ object PlannerEngine {
                                 stationName = nearby.shortName,
                                 distanceM = dist,
                                 shared = false,
-                                prescription = "3×10 @ ${ScienceEngine.formatKgNumber(pKg)} kg",
+                                prescription = if (nearby.loadType == "bodyweight") {
+                                    "3×10 BW"
+                                } else {
+                                    "3×10 @ ${ScienceEngine.formatKgNumber(pKg)} kg$nearbySuffix"
+                                },
                             ),
                         )
                     } else {
@@ -955,6 +965,21 @@ object PlannerEngine {
         val activePains = activePainJoints(state.athlete)
         val meso = ScienceEngine.getMesocyclePhase(state.athlete, session.mesoWeek)
 
+        if (current.loadType == "cardio") {
+            val mins = (step.durationSec / 60).coerceAtLeast(1)
+            return FloorCatalog.GYM_MACHINES
+                .filter { cand -> cand.id != current.id && cand.loadType == "cardio" && isJointSafe(cand, activePains) }
+                .sortedBy { cand -> FloorCatalog.walkingDistanceMeters(current.id, cand.id, state.floorOverrides) }
+                .take(3)
+                .map { cand ->
+                    SwapProposal(
+                        machine = cand,
+                        walkMeters = FloorCatalog.walkingDistanceMeters(current.id, cand.id, state.floorOverrides),
+                        prescriptionPreview = "${mins}m · ${step.targetHrZone}",
+                    )
+                }
+        }
+
         return FloorCatalog.GYM_MACHINES
             .filter { cand ->
                 cand.id != current.id &&
@@ -978,10 +1003,11 @@ object PlannerEngine {
                 val previewStep = buildLiftStepForMachine(cand, state.athlete, meso, session.readiness)
                 val workSets = previewStep.sets.filter { it.kind == "work" }
                 val first = workSets.firstOrNull()
+                val suffix = ScienceEngine.loadUnitSuffix(cand)
                 val previewText = if (cand.loadType == "bodyweight") {
                     "${workSets.size}×${first?.targetReps ?: 12} BW"
                 } else {
-                    "${workSets.size}×${first?.repMin ?: 8}–${first?.repMax ?: 10} @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: cand.baselineWorkKg, state.settings.unit)}"
+                    "${workSets.size}×${first?.repMin ?: 8}–${first?.repMax ?: 10} @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: cand.baselineWorkKg, state.settings.unit)}$suffix"
                 }
                 SwapProposal(
                     machine = cand,
@@ -1167,27 +1193,36 @@ object PlannerEngine {
     ): WeightsState {
         val session = state.activeSession ?: return state
         val machine = FloorCatalog.getMachineById(newMachineId) ?: return state
+        val list = session.steps.toMutableList()
+        if (stepIndex !in list.indices) return state
+        val oldStep = list[stepIndex]
         val meso = ScienceEngine.getMesocyclePhase(state.athlete, session.mesoWeek)
         val newStep = if (machine.loadType == "cardio") {
+            val isWarmup = oldStep.type == "warmup"
+            val mode = if (oldStep.type == "cardio") oldStep.cardioMode.ifBlank { "zone2" } else "zone2"
+            val dur = if (oldStep.type == "warmup" || oldStep.type == "cardio") oldStep.durationSec else 12 * 60
+            val hrZone = if (oldStep.type == "warmup" || oldStep.type == "cardio") oldStep.targetHrZone else "Z2"
+            val title = when {
+                isWarmup -> "${machine.name} · Warm-up"
+                mode == "vo2_4x3" -> "${machine.name} · VO₂ Intervals"
+                else -> "${machine.name} · Zone 2"
+            }
             WorkoutStep(
                 id = "step_cd_${UUID.randomUUID().toString().take(8)}",
-                type = "cardio",
+                type = if (isWarmup) "warmup" else "cardio",
                 stationId = machine.id,
-                stationName = "${machine.name} · Zone 2",
+                stationName = title,
                 gymLabel = machine.gymLabel,
                 zoneCode = machine.zoneCode,
                 setup = machine.setup,
-                cue = machine.cue,
-                durationSec = 12 * 60,
-                cardioMode = "zone2",
-                targetHrZone = "Z2",
+                cue = if (isWarmup) oldStep.cue else machine.cue,
+                durationSec = dur,
+                cardioMode = if (isWarmup) "" else mode,
+                targetHrZone = hrZone,
             )
         } else {
             buildLiftStepForMachine(machine, state.athlete, meso, session.readiness)
         }
-        val list = session.steps.toMutableList()
-        if (stepIndex !in list.indices) return state
-        val oldStep = list[stepIndex]
         val oldName = oldStep.stationName
         list[stepIndex] = newStep
         val t = session.tweaks
@@ -1430,7 +1465,7 @@ object PlannerEngine {
             )
 
             val gain = round((updatedE1rm - prevE1rm) * 10.0) / 10.0
-            val suffix = if (machine.loadType == "plate_per_side") "/side" else ""
+            val suffix = ScienceEngine.loadUnitSuffix(machine)
             highlights += WorkoutHighlight(
                 name = machine.name,
                 summary = "${doneWork.size}×[${repsArr.joinToString(",")}] @ ${ScienceEngine.formatKgNumber(lastWorkW)} kg$suffix",

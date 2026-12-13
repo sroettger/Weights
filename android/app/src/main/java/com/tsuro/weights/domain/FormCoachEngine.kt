@@ -386,17 +386,52 @@ object FormCoachEngine {
         val pattern = when {
             m == null -> "press"
             m.loadType == "cardio" -> "cardio"
-            m.movement.contains("squat") || m.movement.contains("knee") || m.movement == "calf" -> "squat"
-            m.movement.contains("pull") -> "pull"
+            m.movement.contains("squat") || m.movement.contains("knee") || m.movement == "calf" || m.movement == "hip_add" || m.movement == "hip_abd" -> "squat"
+            m.movement.contains("pull") || m.movement == "elbow_flex" -> "pull"
+            m.movement == "scapular" -> "row"
             m.movement == "hinge" -> "hinge"
             m.movement == "core" -> "core"
             else -> "press"
+        }
+        val (fallbackCause, fallbackFixes, fallbackPinCue) = when (m?.loadType) {
+            "dumbbell" -> Triple(
+                "Dumbbells slightly too heavy causing torso swing or shoulder shrug.",
+                listOf(
+                    "Drop one dumbbell step on the MG-A538 rack and lock your torso/bench angle",
+                    "Use a smooth 2-second lowering tempo and pause cleanly at the stretched bottom",
+                ),
+                "Drop 1 DB step · Lock torso · Smooth 2s eccentric",
+            )
+            "plate_per_side" -> Triple(
+                "Bar/sled path or stance alignment slightly off, or working load 1 plate step above strict control.",
+                listOf(
+                    "Recheck stance width, grip width, and safety catches before the next set",
+                    "Drop 1.25–2.5 kg per side and keep a controlled 2-second eccentric",
+                ),
+                "Check stance & bar path · Smooth 2s eccentric",
+            )
+            "bodyweight" -> Triple(
+                "Range of motion or bracing tension breaking down late in the set.",
+                listOf(
+                    "Slow down to a strict 2-second eccentric and pause 1s at the bottom/top",
+                    "Reduce reps by 2–3 per set to keep every rep clean and joint-friendly",
+                ),
+                "Strict tempo · Brace ribs down · Zero momentum",
+            )
+            else -> Triple(
+                "Seat/pulley alignment off by 1 notch or working pin 1 step above strict control.",
+                listOf(
+                    "Align working joint with the Matrix red pivot dot (or match pulley height to line of pull)",
+                    "Drop 1 pin/dial step and use a smooth 2-second lowering tempo",
+                ),
+                "Check pivot/pulley alignment · Smooth 2s eccentric",
+            )
         }
         return MachineFormGuide(
             machineId = m?.id ?: machineId,
             pivot = m?.setup ?: "Align joint axis with Matrix red cam pivot dot",
             steps = listOf(
-                m?.setup ?: "Adjust seat height so working joint aligns with pivot indicator",
+                m?.setup ?: "Adjust setup so working joint aligns cleanly with the line of resistance",
                 m?.cue ?: "Control 2s eccentric and pause 1s at peak contraction",
                 "Stop 1–2 reps shy of form breakdown",
             ),
@@ -408,13 +443,10 @@ object FormCoachEngine {
                     id = "generic_joint",
                     chip = "Feels awkward or joint tension",
                     keywords = listOf("pain", "awkward", "joint", "pinch", "heavy"),
-                    cause = "Seat alignment off by 1 notch or working pin 1 step above strict control.",
-                    fixes = listOf(
-                        "Align joint directly with red Matrix pivot dot on frame",
-                        "Drop 1 pin/dial step and use a smooth 2-second lowering tempo",
-                    ),
-                    pinCue = "Check red pivot alignment · Smooth 2s eccentric",
-                    suggestDropLoad = true,
+                    cause = fallbackCause,
+                    fixes = fallbackFixes,
+                    pinCue = fallbackPinCue,
+                    suggestDropLoad = m?.loadType != "bodyweight",
                 ),
             ),
         )

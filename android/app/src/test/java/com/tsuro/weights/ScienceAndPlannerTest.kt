@@ -507,4 +507,127 @@ class ScienceAndPlannerTest {
         assertEquals(1080, upgraded.activeSession!!.steps.first().durationSec)
         assertEquals("Z4–Z5", upgraded.activeSession!!.steps.first().targetHrZone)
     }
+
+    @Test
+    fun maneggMotionCompleteCatalogAndVerifiedMatrixStacksAreExact() {
+        val machines = FloorCatalog.GYM_MACHINES
+        assertEquals(55, machines.size)
+        assertEquals(55, machines.map { it.id }.toSet().size)
+        assertEquals(47, machines.count { it.loadType != "cardio" })
+        assertEquals(8, machines.count { it.loadType == "cardio" })
+
+        // Every loaded station must produce a non-empty ladder and snap its baseline cleanly
+        for (m in machines) {
+            if (m.loadType == "stack") {
+                assertTrue("Unknown stackMode ${m.stackMode} on ${m.id}", ScienceEngine.MATRIX_STACK_PINS.containsKey(m.stackMode))
+            }
+            if (m.loadType in setOf("stack", "plate_per_side", "dumbbell")) {
+                val ladder = ScienceEngine.getMachineLoadLadder(m)
+                assertTrue("Empty ladder on ${m.id}", ladder.isNotEmpty())
+                val snapped = ScienceEngine.snapMachineLoadKg(m, m.baselineWorkKg)
+                assertEquals("Baseline ${m.baselineWorkKg} on ${m.id} should be on ladder", m.baselineWorkKg, snapped, 0.02)
+            }
+        }
+
+        fun maxKg(id: String) = ScienceEngine.getMachineLoadLadder(FloorCatalog.getMachineById(id)!!).last().kg
+        fun mainPins(id: String) = ScienceEngine.getMachineLoadLadder(FloorCatalog.getMachineById(id)!!, mainPinOnly = true).map { it.kg }
+
+        // Exact verified Matrix Ultra G7-S stack caps & mixed upper/lower plate profiles
+        assertEquals(66.4, maxKg("m_glute_kickback"), 0.01) // G7-S78: 14×4.5 + 3.4
+        assertEquals(93.4, maxKg("m_shoulder_press"), 0.01) // G7-S23: 20×4.5 + 3.4
+        assertEquals(93.4, maxKg("m_leg_curl"), 0.01)       // G7-S72: 20×4.5 + 3.4
+        assertEquals(111.4, maxKg("m_chest_press"), 0.01)   // G7-S13: 24×4.5 + 3.4
+        assertEquals(111.4, maxKg("m_lower_back"), 0.01)    // G7-S52: 24×4.5 + 3.4
+
+        // G7-S42 Triceps Press: 16×4.5 kg (4.5..72) + 7×6.8 kg (78.8..120) + 3.4 dial = 123.4 kg
+        val tricepsPins = mainPins("m_triceps_press")
+        assertEquals(23, tricepsPins.size)
+        assertTrue(tricepsPins.contains(72.0))
+        assertTrue(tricepsPins.contains(78.8))
+        assertFalse(tricepsPins.contains(76.5))
+        assertEquals(123.4, maxKg("m_triceps_press"), 0.01)
+
+        // G7-S22 Pec Fly / Rear Delt: 10×4.5 kg (4.5..45) + 10×9.0 kg (54..135) + 3.4 dial = 138.4 kg
+        val flyPins = mainPins("m_butterfly")
+        assertEquals(20, flyPins.size)
+        assertTrue(flyPins.contains(45.0))
+        assertTrue(flyPins.contains(54.0))
+        assertFalse(flyPins.contains(49.5))
+        assertFalse(flyPins.contains(58.5))
+        assertEquals(138.4, maxKg("m_butterfly"), 0.01)
+
+        // G7-S70 Seated Leg Press (180 kg) vs G7-S79 Hip Thrust (189 kg)
+        val seatedLpPins = mainPins("m_seated_leg_press")
+        assertEquals(180.0, seatedLpPins.last(), 0.01)
+        assertFalse(seatedLpPins.contains(189.0))
+        assertEquals(186.8, maxKg("m_seated_leg_press"), 0.01)
+
+        val hipThrustPins = mainPins("m_hip_thrust")
+        assertEquals(189.0, hipThrustPins.last(), 0.01)
+        assertEquals(195.8, maxKg("m_hip_thrust"), 0.01)
+
+        // Magnum & Versa cable stacks
+        assertEquals(92.3, maxKg("m_cable_triceps"), 0.01) // MG-5STACK Triceps 90 + 2.3
+        assertEquals(45.0, mainPins("m_face_pull").last(), 0.01)
+        assertEquals(46.1, maxKg("m_face_pull"), 0.01)     // MG-924 2:1 45 + 1.1
+        assertEquals(47.5, mainPins("m_func_trainer").last(), 0.01)
+        assertEquals(48.6, maxKg("m_func_trainer"), 0.01)  // VS-VFT Heavy Stack 47.5 + 1.1
+
+        // 1.25 kg Olympic micro-plate support on Smith / barbell / preacher
+        val smith = FloorCatalog.getMachineById("m_smith_incline")!!
+        assertEquals(8.75, ScienceEngine.nudgeWeightKg(smith, 7.5, +1), 0.01)
+        assertEquals("8.75", ScienceEngine.formatKgNumber(8.75))
+        assertEquals("/side", ScienceEngine.loadUnitSuffix(smith))
+
+        // MG-A538 Dumbbells (1..10 kg + 12.5..35 kg)
+        val dbIncline = FloorCatalog.getMachineById("m_db_incline_press")!!
+        assertEquals(ScienceEngine.DUMBBELL_KG_LADDER, mainPins("m_db_incline_press"))
+        assertEquals("/hand", ScienceEngine.loadUnitSuffix(dbIncline))
+        assertEquals(12.5, ScienceEngine.nudgeWeightKg(dbIncline, 10.0, +1), 0.01)
+        assertTrue(ScienceEngine.describeMachineSetupLoad(dbIncline, 17.5).contains("17.5 kg per hand"))
+    }
+
+    @Test
+    fun extendSwapAndTweakParserWorkWithNewStationsAndCardio() {
+        val state = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                lifts = ScienceEngine.buildSeedLifts(1_700_000_000_000L),
+            ),
+        )
+        val baseSess = PlannerEngine.createDynamicSession(state, requestedSplitId = "upper_push_pull", nowMs = 1_700_000_000_000L)
+        val st0 = state.copy(activeSession = baseSess)
+
+        // Extending with new lift, dumbbell, and cardio stations
+        val st1 = PlannerEngine.appendExtensionStep(st0, "m_ultra_lat")
+        val st2 = PlannerEngine.appendExtensionStep(st1, "m_db_incline_press")
+        val st3 = PlannerEngine.appendExtensionStep(st2, "c_airbike", customMinutes = 12)
+        val ids = st3.activeSession!!.steps.map { it.stationId }
+        assertTrue(ids.contains("m_ultra_lat"))
+        assertTrue(ids.contains("m_db_incline_press"))
+        assertTrue(ids.contains("c_airbike"))
+        val airbikeStep = st3.activeSession!!.steps.last { it.stationId == "c_airbike" }
+        assertEquals("vo2_4x3", airbikeStep.cardioMode)
+
+        // Cardio swap proposals and swap preserving warmup type/duration
+        val warmupIdx = st3.activeSession!!.steps.indexOfFirst { it.type == "warmup" }
+        assertTrue(warmupIdx >= 0)
+        val cardioProposals = PlannerEngine.buildStationSwapProposals(st3, warmupIdx)
+        assertEquals(3, cardioProposals.size)
+        val swappedWarmup = PlannerEngine.swapStepToMachine(st3, warmupIdx, "c_elliptical")
+        val newWarmup = swappedWarmup.activeSession!!.steps[warmupIdx]
+        assertEquals("warmup", newWarmup.type)
+        assertEquals("c_elliptical", newWarmup.stationId)
+        assertEquals(st3.activeSession!!.steps[warmupIdx].durationSec, newWarmup.durationSec)
+
+        // Offline coach parser recognizes new Manegg Motion stations
+        val planAdd = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally("add biceps curl and face pull", st0)
+        assertTrue(planAdd.understood)
+        assertTrue(planAdd.addStations.contains("m_biceps_curl"))
+        assertTrue(planAdd.addStations.contains("m_face_pull"))
+
+        val planSwap = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally("swap lat pulldown for ultra lat", st0)
+        assertTrue(planSwap.understood)
+        assertTrue(planSwap.swaps.any { it.from == "m_lat_pull" && it.to == "m_ultra_lat" })
+    }
 }

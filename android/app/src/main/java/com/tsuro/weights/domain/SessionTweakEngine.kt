@@ -44,16 +44,27 @@ object SessionTweakEngine {
         "seat leg press" to "m_seated_leg_press",
         "leg press" to "m_leg_press",
         "smith" to "m_smith_incline",
-        "incline" to "m_smith_incline",
+        "incline smith" to "m_smith_incline",
+        "ultra lat" to "m_ultra_lat",
+        "diverging lat" to "m_ultra_lat",
+        "ultra row" to "m_ultra_row",
+        "diverging row" to "m_ultra_row",
+        "chest-supported row" to "m_ultra_row",
+        "chest supported row" to "m_ultra_row",
         "cable row" to "m_low_row",
         "low row" to "m_low_row",
         "seated row" to "m_low_row",
+        "dumbbell row" to "m_db_row",
+        "db row" to "m_db_row",
         "rows" to "m_low_row",
         "row" to "m_low_row",
         "lat pulldown" to "m_lat_pull",
         "lat pull" to "m_lat_pull",
         "pulldown" to "m_lat_pull",
         "pull down" to "m_lat_pull",
+        "bar pull-up" to "m_bar_pullup",
+        "rack pull-up" to "m_bar_pullup",
+        "bodyweight pull-up" to "m_bar_pullup",
         "close pull" to "m_pullup",
         "pull-up" to "m_pullup",
         "pullup" to "m_pullup",
@@ -66,27 +77,98 @@ object SessionTweakEngine {
         "quads" to "m_leg_ext",
         "leg curl" to "m_leg_curl",
         "hamstring" to "m_leg_curl",
+        "reverse hyper" to "m_rev_hyper",
+        "reverse back" to "m_rev_hyper",
         "back extension" to "m_lower_back",
         "back ext" to "m_lower_back",
         "hyperextension" to "m_lower_back",
+        "ghd" to "m_ghd",
+        "glute ham" to "m_ghd",
+        "vertical chest press" to "m_vert_chest_press",
+        "plate chest press" to "m_vert_chest_press",
         "chest press" to "m_chest_press",
+        "incline bench" to "m_bb_incline",
+        "barbell incline" to "m_bb_incline",
+        "dumbbell incline" to "m_db_incline_press",
+        "db incline" to "m_db_incline_press",
+        "dumbbell press" to "m_db_incline_press",
+        "db press" to "m_db_incline_press",
+        "barbell bench" to "m_bb_bench",
+        "flat bench" to "m_bb_bench",
+        "bench press" to "m_bb_bench",
+        "incline" to "m_smith_incline",
         "chest" to "m_chest_press",
-        "bench" to "m_chest_press",
+        "bench" to "m_bb_bench",
+        "cable fly" to "m_cable_fly",
+        "cable crossover" to "m_cable_fly",
+        "crossover" to "m_cable_fly",
         "butterfly" to "m_butterfly",
         "pec deck" to "m_butterfly",
         "pec fly" to "m_butterfly",
+        "face pull" to "m_face_pull",
         "reverse fly" to "m_reverse_fly",
         "rev fly" to "m_reverse_fly",
         "rear delt" to "m_reverse_fly",
+        "rotary torso" to "m_rotary_torso",
+        "obliques" to "m_rotary_torso",
+        "torso rotation" to "m_rotary_torso",
         "ab crunch" to "m_ab_crunch",
         "crunch" to "m_ab_crunch",
         "abs" to "m_ab_crunch",
         "core" to "m_ab_crunch",
+        "barbell overhead" to "m_bb_ohp",
+        "barbell ohp" to "m_bb_ohp",
+        "military press" to "m_bb_ohp",
         "shoulder press" to "m_shoulder_press",
         "overhead press" to "m_shoulder_press",
         "ohp" to "m_shoulder_press",
+        "dumbbell lateral" to "m_db_lat_raise",
+        "db lateral" to "m_db_lat_raise",
+        "lateral raise" to "m_lat_raise",
+        "lat raise" to "m_lat_raise",
+        "side delt" to "m_lat_raise",
+        "preacher curl" to "m_preacher_curl",
+        "scott curl" to "m_preacher_curl",
+        "ez bar curl" to "m_preacher_curl",
+        "cable curl" to "m_cable_curl",
+        "dumbbell curl" to "m_db_curl",
+        "db curl" to "m_db_curl",
+        "biceps curl" to "m_biceps_curl",
+        "bicep curl" to "m_biceps_curl",
+        "biceps" to "m_biceps_curl",
+        "bicep" to "m_biceps_curl",
+        "triceps pushdown" to "m_cable_triceps",
+        "tricep pushdown" to "m_cable_triceps",
+        "cable triceps" to "m_cable_triceps",
+        "cable tricep" to "m_cable_triceps",
+        "pushdown" to "m_cable_triceps",
+        "triceps press" to "m_triceps_press",
+        "tricep press" to "m_triceps_press",
+        "triceps dip" to "m_triceps_press",
+        "triceps" to "m_triceps_press",
+        "tricep" to "m_triceps_press",
+        "glute kickback" to "m_glute_kickback",
+        "glute machine" to "m_glute_kickback",
+        "kickback" to "m_glute_kickback",
+        "hip adductor" to "m_hip_adductor",
+        "adductor" to "m_hip_adductor",
+        "inner thigh" to "m_hip_adductor",
+        "hip abductor" to "m_hip_abductor",
+        "abductor" to "m_hip_abductor",
+        "outer thigh" to "m_hip_abductor",
         "hip thrust" to "m_hip_thrust",
         "glute" to "m_hip_thrust",
+        "perfect squat" to "m_perfect_squat",
+        "hack squat" to "m_perfect_squat",
+        "split squat" to "m_db_split_squat",
+        "bulgarian" to "m_db_split_squat",
+        "barbell squat" to "m_bb_squat",
+        "back squat" to "m_bb_squat",
+        "squat" to "m_bb_squat",
+        "deadlift" to "m_bb_deadlift",
+        "rdl" to "m_bb_deadlift",
+        "functional trainer" to "m_func_trainer",
+        "pallof" to "m_func_trainer",
         "mat core" to "m_abs_mat",
         "plank" to "m_abs_mat",
     ).sortedByDescending { it.first.length }
@@ -95,6 +177,8 @@ object SessionTweakEngine {
     private val ADD_ONLY_ALIASES: List<Pair<String, String>> = listOf(
         "upper back" to "m_low_row",
         "shoulders" to "m_shoulder_press",
+        "arms" to "m_biceps_curl",
+        "glutes" to "m_hip_thrust",
         "legs" to "m_leg_ext",
         "back" to "m_low_row",
         "lats" to "m_lat_pull",
@@ -102,7 +186,7 @@ object SessionTweakEngine {
         "push" to "m_chest_press",
     ).sortedByDescending { it.first.length }
 
-    private val CARDIO_WORDS = listOf("cardio", "run", "running", "treadmill", "bike", "rower", "stairs", "finisher", "conditioning")
+    private val CARDIO_WORDS = listOf("cardio", "run", "running", "treadmill", "bike", "air bike", "airbike", "elliptical", "ascent", "recumbent", "krank", "krankcycle", "rower", "stairs", "finisher", "conditioning")
     private val VO2_WORDS = listOf("vo2", "vo₂", "interval", "hiit", "sprint")
 
     fun matchStations(fragment: String, includeAddOnly: Boolean = false): List<String> {
@@ -178,6 +262,8 @@ object SessionTweakEngine {
         // ---- Clause-level add / remove / swap ----
         val clauses = t.split(Regex("[,.;!?\\n]|\\band\\b|\\bbut\\b|\\bthen\\b|\\balso\\b")).map { it.trim() }.filter { it.isNotEmpty() }
         val leftover = mutableListOf<String>()
+        var lastStationVerb: String? = null
+        val nonStationCueRx = Regex("\\b(min|mins|minutes|tired|exhausted|strong|fresh|hurt|hurts|pain|sore|achy|tweaky|cardio|upper|lower|full|recovery|heavier|lighter|easier|harder|reset)\\b|\\d")
         for (c in clauses) {
             val swapM = Regex("(?:swap|replace|switch|change)\\s+(?:the\\s+)?(.+?)\\s+(?:for|with|to|into)\\s+(?:the\\s+|a\\s+)?(.+)").find(c)
             val insteadM = Regex("(.+?)\\s+instead of\\s+(?:the\\s+)?(.+)").find(c)
@@ -188,6 +274,7 @@ object SessionTweakEngine {
                 if (from != null && to != null && from != to) {
                     swaps += AiSwap(from, to)
                     notes += "Swap ${shortName(from)} → ${shortName(to)}"
+                    lastStationVerb = null
                     continue
                 }
             }
@@ -198,11 +285,13 @@ object SessionTweakEngine {
                     containsAny(frag, VO2_WORDS) -> {
                         cardioMode = "zone2"
                         notes += "Easy Zone 2 instead of intervals"
+                        lastStationVerb = null
                         continue
                     }
                     containsAny(frag, CARDIO_WORDS) -> {
                         skipCardio = "on"
                         notes += "Cardio skipped"
+                        lastStationVerb = null
                         continue
                     }
                     else -> {
@@ -210,6 +299,7 @@ object SessionTweakEngine {
                         if (ids.isNotEmpty()) {
                             remove += ids
                             notes += "Removed ${ids.joinToString(", ") { shortName(it) }}"
+                            lastStationVerb = "remove"
                             continue
                         }
                     }
@@ -223,11 +313,13 @@ object SessionTweakEngine {
                         cardioMode = "vo2_4x3"
                         skipCardio = "off"
                         notes += "VO₂max intervals"
+                        lastStationVerb = null
                         continue
                     }
                     containsAny(frag, CARDIO_WORDS) || frag.contains("zone 2") -> {
                         skipCardio = "off"
                         notes += "Cardio back in"
+                        lastStationVerb = null
                         continue
                     }
                     else -> {
@@ -235,11 +327,26 @@ object SessionTweakEngine {
                         if (ids.isNotEmpty()) {
                             add += ids
                             notes += "Added ${ids.joinToString(", ") { shortName(it) }}"
+                            lastStationVerb = "add"
                             continue
                         }
                     }
                 }
             }
+            if (lastStationVerb != null && !nonStationCueRx.containsMatchIn(c) && c.split(Regex("\\s+")).size <= 4) {
+                val ids = matchStations(c, includeAddOnly = lastStationVerb == "add")
+                if (ids.isNotEmpty()) {
+                    if (lastStationVerb == "add") {
+                        add += ids
+                        notes += "Added ${ids.joinToString(", ") { shortName(it) }}"
+                    } else {
+                        remove += ids
+                        notes += "Removed ${ids.joinToString(", ") { shortName(it) }}"
+                    }
+                    continue
+                }
+            }
+            lastStationVerb = null
             leftover += c
         }
         t = leftover.joinToString(" , ")

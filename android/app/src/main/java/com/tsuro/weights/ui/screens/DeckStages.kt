@@ -683,7 +683,7 @@ private fun BriefingStepRow(
                 } else {
                     "${firstWork?.targetReps ?: 8}"
                 }
-                val suffix = if (machine?.loadType == "plate_per_side") "/side" else ""
+                val suffix = ScienceEngine.loadUnitSuffix(machine)
                 "${workSets.size} × $repStr @ ${ScienceEngine.formatLoadWithUnit(firstWork?.weightKg ?: 0.0, unit)}$suffix"
             }
         }
@@ -906,7 +906,7 @@ fun ActiveDeckStage(
                             DeckSetRow(
                                 set = set,
                                 isCurrent = sIdx == nextSetIndex,
-                                isPlatePerSide = machine?.loadType == "plate_per_side",
+                                loadSuffix = ScienceEngine.loadUnitSuffix(machine),
                                 isBodyweight = machine?.loadType == "bodyweight",
                                 unit = state.settings.unit,
                             )
@@ -995,7 +995,7 @@ fun ActiveDeckStage(
                     WarmupSetDockContent(
                         set = activeSet,
                         unit = state.settings.unit,
-                        isPlatePerSide = machine?.loadType == "plate_per_side",
+                        loadSuffix = ScienceEngine.loadUnitSuffix(machine),
                         onLogWarmup = { viewModel.logSetReps(activeSet.targetReps) },
                     )
                 }
@@ -1016,7 +1016,7 @@ fun ActiveDeckStage(
 private fun DeckSetRow(
     set: LiftSet,
     isCurrent: Boolean,
-    isPlatePerSide: Boolean,
+    loadSuffix: String,
     isBodyweight: Boolean,
     unit: String,
 ) {
@@ -1060,8 +1060,7 @@ private fun DeckSetRow(
             val loadStr = if (isBodyweight) {
                 "Bodyweight"
             } else {
-                val suffix = if (isPlatePerSide) "/side" else ""
-                "${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$suffix"
+                "${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix"
             }
             Text(loadStr, style = TabularMonoStyle, fontSize = 14.sp, color = c.text)
         }
@@ -1193,11 +1192,10 @@ private fun RestingDockContent(
 private fun WarmupSetDockContent(
     set: LiftSet,
     unit: String,
-    isPlatePerSide: Boolean,
+    loadSuffix: String,
     onLogWarmup: () -> Unit,
 ) {
     val c = LocalDeckColors.current
-    val suffix = if (isPlatePerSide) "/side" else ""
     Column(
         modifier = Modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1217,7 +1215,7 @@ private fun WarmupSetDockContent(
                 .height(48.dp),
         ) {
             Text(
-                text = "Log ${set.targetReps} Warm-up Reps @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$suffix",
+                text = "Log ${set.targetReps} Warm-up Reps @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix",
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 14.sp,
             )

@@ -7,10 +7,12 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,6 +59,7 @@ import com.tsuro.weights.data.GeminiCoachClient
 import com.tsuro.weights.data.GoogleCloudSyncClient
 import com.tsuro.weights.domain.FloorCatalog
 import com.tsuro.weights.domain.FormCoachEngine
+import com.tsuro.weights.domain.GymMachine
 import com.tsuro.weights.domain.PlannerEngine
 import com.tsuro.weights.domain.ScienceEngine
 import com.tsuro.weights.model.WeightsState
@@ -153,7 +156,7 @@ fun WeightsModalRouter(
                 "settings" -> SettingsHubSheet(state, viewModel)
                 "tweak" -> TweakTodaySheet(state, viewModel)
                 "options" -> StationOptionsSheet(state, viewModel)
-                "extend" -> ExtendWorkoutSheet(viewModel)
+                "extend" -> ExtendWorkoutSheet(state, viewModel)
                 "form" -> StationFormAndMapSheet(state, viewModel)
                 "goal" -> ProgramAndProfileSheet(state, viewModel)
                 "plan" -> QueueAndHistorySheet(state, viewModel)
@@ -573,7 +576,7 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                     "${work.size} × ${first?.targetReps ?: 12} BW"
                 } else {
                     val reps = if (first != null && first.repMin != first.repMax) "${first.repMin}–${first.repMax}" else "${first?.targetReps ?: 8}"
-                    val suffix = if (machine?.loadType == "plate_per_side") "/side" else ""
+                    val suffix = ScienceEngine.loadUnitSuffix(machine)
                     "${work.size} × $reps @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: 0.0, state.settings.unit)}$suffix"
                 }
             }
@@ -710,13 +713,71 @@ private fun AiCoachSettingsCard(viewModel: WeightsViewModel) {
     }
 }
 
+private val STATION_CATEGORIES = listOf(
+    "All",
+    "Push",
+    "Pull",
+    "Legs & Glutes",
+    "Arms",
+    "Core",
+    "Free Weights",
+    "Cables",
+    "Cardio",
+)
+
+private fun machineMatchesCategory(m: GymMachine, category: String): Boolean = when (category) {
+    "All" -> true
+    "Cardio" -> m.loadType == "cardio"
+    "Push" -> m.loadType != "cardio" && (
+        m.movement in setOf("h_push", "v_push", "lateral_raise") ||
+            m.muscles.keys.any { it in setOf("chest", "front_delts", "side_delts") }
+        )
+    "Pull" -> m.loadType != "cardio" && (
+        m.movement in setOf("h_pull", "v_pull", "scapular") ||
+            m.muscles.keys.any { it in setOf("lats", "upper_back", "rear_delts") }
+        )
+    "Legs & Glutes" -> m.loadType != "cardio" && (
+        m.movement in setOf("squat", "hinge", "knee_ext", "knee_flex", "calf", "hip_add", "hip_abd") ||
+            m.muscles.keys.any { it in setOf("quads", "hamstrings", "glutes", "calves") }
+        )
+    "Arms" -> m.loadType != "cardio" && (
+        m.movement in setOf("elbow_flex", "elbow_ext") ||
+            m.muscles.keys.any { it in setOf("biceps", "triceps", "forearms") }
+        )
+    "Core" -> m.loadType != "cardio" && (
+        m.movement == "core" || m.muscles.containsKey("abs") || m.muscles.containsKey("erectors")
+        )
+    "Free Weights" -> m.loadType in setOf("plate_per_side", "dumbbell", "bodyweight")
+    "Cables" -> m.zoneCode == "M2" || m.matrixCode in setOf("MG-5STACK", "MG-924", "VS-VFT")
+    else -> true
+}
+
+private fun machineMatchesQuery(m: GymMachine, query: String): Boolean {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return true
+    val haystack = "${m.name} ${m.shortName} ${m.matrixCode} ${m.gymLabel} ${m.muscleTag} zone ${m.zoneCode} ${m.loadType}".lowercase()
+    return tokens.all { haystack.contains(it) }
+}
+
+private fun machineLoadBadge(m: GymMachine): String = when (m.loadType) {
+    "cardio" -> "Cardio"
+    "dumbbell" -> "DB"
+    "plate_per_side" -> "Plates"
+    "bodyweight" -> "BW"
+    else -> "Stack"
+}
+
 @Composable
 private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     val sess = state.activeSession ?: return
     val idx = viewModel.inspectedStepIndex.collectAsState().value ?: sess.currentStepIndex
     val step = sess.steps.getOrNull(idx) ?: return
+    val currentMachine = FloorCatalog.getMachineById(step.stationId)
+    val isCardioStep = step.type == "cardio" || step.type == "warmup" || currentMachine?.loadType == "cardio"
     val proposals = remember(state, idx) { PlannerEngine.buildStationSwapProposals(state, idx) }
+    var showAllMachines by remember(idx) { mutableStateOf(false) }
+    var swapQuery by remember(idx) { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -753,9 +814,86 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(prop.machine.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
-                            Text("Walk ${prop.walkMeters}m · ${prop.machine.gymLabel}", fontSize = 11.sp, color = c.textSecondary)
+                            Text(
+                                "Walk ${prop.walkMeters}m · ${prop.machine.matrixCode} · ${prop.machine.gymLabel}",
+                                fontSize = 11.sp,
+                                color = c.textSecondary,
+                            )
                         }
                         Text(prop.prescriptionPreview, style = TabularMonoStyle, fontSize = 12.sp, color = c.accent)
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = { showAllMachines = !showAllMachines },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val poolLabel = if (isCardioStep) "all cardio machines" else "all Manegg Motion stations"
+            Text(
+                if (showAllMachines) "Hide full machine list ▲" else "Browse $poolLabel ▼",
+                color = c.teal,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+            )
+        }
+
+        if (showAllMachines) {
+            OutlinedTextField(
+                value = swapQuery,
+                onValueChange = { swapQuery = it },
+                placeholder = { Text("Search by name, Matrix code, or muscle…", fontSize = 13.sp) },
+                singleLine = true,
+                trailingIcon = if (swapQuery.isNotEmpty()) {
+                    {
+                        TextButton(onClick = { swapQuery = "" }) {
+                            Text("✕", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val allCandidates = remember(step.stationId, isCardioStep, swapQuery, state.floorOverrides) {
+                FloorCatalog.GYM_MACHINES
+                    .filter { m ->
+                        m.id != step.stationId &&
+                            (if (isCardioStep) m.loadType == "cardio" else m.loadType != "cardio") &&
+                            machineMatchesQuery(m, swapQuery)
+                    }
+                    .sortedBy { m -> FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides) }
+            }
+            if (allCandidates.isEmpty()) {
+                Text("No matching machines for \"$swapQuery\"", fontSize = 12.sp, color = c.textSecondary)
+            } else {
+                allCandidates.forEach { m ->
+                    val walk = FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.surface2,
+                        border = BorderStroke(1.dp, c.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.swapStepStation(idx, m.id) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(m.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+                                Text(
+                                    "${m.matrixCode} · Zone ${m.zoneCode} · ${walk}m · ${m.muscleTag}",
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary,
+                                )
+                            }
+                            Text("Swap", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = c.accent)
+                        }
                     }
                 }
             }
@@ -803,47 +941,185 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
 }
 
 @Composable
-private fun ExtendWorkoutSheet(viewModel: WeightsViewModel) {
+private fun ExtendWorkoutSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
+    var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    val inPlanIds = remember(state.activeSession?.steps) {
+        state.activeSession?.steps?.map { it.stationId }?.toSet().orEmpty()
+    }
+    val matchingMachines = remember(query, selectedCategory) {
+        FloorCatalog.GYM_MACHINES.filter { m ->
+            machineMatchesCategory(m, selectedCategory) && machineMatchesQuery(m, query)
+        }
+    }
+    val matchingLifts = remember(matchingMachines) { matchingMachines.filter { it.loadType != "cardio" } }
+    val matchingCardio = remember(matchingMachines) { matchingMachines.filter { it.loadType == "cardio" } }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("CARDIO FINISHERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_bike", 10) }, modifier = Modifier.weight(1f)) {
-                Text("+10m Zone 2 Bike", fontSize = 12.sp)
-            }
-            OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_treadmill", 12) }, modifier = Modifier.weight(1f)) {
-                Text("+12m VO₂ Run", fontSize = 12.sp)
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search ${FloorCatalog.GYM_MACHINES.size} machines (e.g. G7-S33, biceps, dumbbell, bike…)", fontSize = 13.sp) },
+            singleLine = true,
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    TextButton(onClick = { query = "" }) {
+                        Text("✕", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            STATION_CATEGORIES.forEach { cat ->
+                DeckChip(
+                    label = cat,
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                )
             }
         }
 
-        Text("ALL MANEGG MOTION STATIONS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-        FloorCatalog.GYM_MACHINES.filter { it.loadType != "cardio" }.forEach { m ->
-            Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = c.surface1,
-                border = BorderStroke(1.dp, c.borderStrong),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { viewModel.extendWorkoutWith(m.id) },
+        // Quick cardio finishers when viewing All with no search filter
+        if (selectedCategory == "All" && query.isBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(m.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
-                        Text("Zone ${m.zoneCode} · ${m.muscleTag}", fontSize = 11.sp, color = c.textSecondary)
-                    }
-                    Text("+ Add", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.accent)
+                Text("QUICK CARDIO FINISHERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Text(
+                    text = "All ${FloorCatalog.GYM_MACHINES.count { it.loadType == "cardio" }} cardio →",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.teal,
+                    modifier = Modifier.clickable { selectedCategory = "Cardio" },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_bike", 10) }, modifier = Modifier.weight(1f)) {
+                    Text("+10m Z2 Bike", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_treadmill", 12) }, modifier = Modifier.weight(1f)) {
+                    Text("+12m VO₂ Run", fontSize = 12.sp)
                 }
             }
+        }
+
+        // Full Cardio section when Cardio tab is selected or search matches cardio machines
+        if (matchingCardio.isNotEmpty() && (selectedCategory == "Cardio" || query.isNotBlank())) {
+            Text("CARDIO MACHINES (${matchingCardio.size})", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            matchingCardio.forEach { m ->
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(m.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                            Text("${m.matrixCode} · Zone ${m.zoneCode} · ${m.muscleTag}", fontSize = 11.sp, color = c.textSecondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { viewModel.extendWorkoutWith(m.id, 10) },
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(9.dp),
+                            ) {
+                                Text("+10m Z2", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.teal)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.extendWorkoutWith(m.id, 12) },
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(9.dp),
+                            ) {
+                                Text("+12m VO₂", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (matchingLifts.isNotEmpty()) {
+            Text(
+                text = "MANEGG MOTION STATIONS (${matchingLifts.size})",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = c.textMuted,
+            )
+            matchingLifts.forEach { m ->
+                val alreadyInPlan = m.id in inPlanIds
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, if (alreadyInPlan) c.teal.copy(alpha = 0.55f) else c.borderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.extendWorkoutWith(m.id) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(m.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                if (alreadyInPlan) {
+                                    Surface(shape = RoundedCornerShape(5.dp), color = c.tealSoft) {
+                                        Text(
+                                            text = "In plan",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.teal,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                "${m.matrixCode} · Zone ${m.zoneCode} · ${m.muscleTag} · ${machineLoadBadge(m)}",
+                                fontSize = 11.sp,
+                                color = c.textSecondary,
+                            )
+                        }
+                        Text("+ Add", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.accent)
+                    }
+                }
+            }
+        }
+
+        if (matchingLifts.isEmpty() && matchingCardio.isEmpty()) {
+            Text(
+                text = "No Manegg Motion stations match \"$query\".",
+                fontSize = 13.sp,
+                color = c.textSecondary,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
         }
     }
 }

@@ -156,21 +156,50 @@ object ScienceEngine {
         5 to MesocyclePhase(5, 5, 1, "Recovery Deload", "Deload W5", "Deload · W5/5", "Recovery deload (−45% sets, −10% load)", 8 to 8, 10 to 10, 12 to 12, -0.10, 0.5, 3, true),
     )
 
+    /** Manegg Motion MG-A538 dumbbell rack (verified directly from floor photos: 1–10 kg hex + 12.5–35 kg Matrix urethane). */
+    val DUMBBELL_KG_LADDER: List<Double> = listOf(
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0,
+        12.5, 15.0, 17.5, 20.0, 22.5, 25.0, 27.5, 30.0, 32.5, 35.0,
+    )
+
     val MATRIX_STACK_PINS: Map<String, List<Double>> = mapOf(
-        // MG-5STACK Lat Pulldown & Low Row: 7 upper plates (10 lb + 6×15 lb rounded whole-kg decals: 4.5..45 kg)
-        // followed by 10 thicker 20 lb (9 kg) lower plates (54..135 kg) + up to 2 × 2.3 kg rubber add-ons
+        // Matrix Ultra G7-S78 Glute: 14 × 10 lb (4.5 kg) = 63 kg / 140 lbs (+ top dial 1.1 / 2.3 / 3.4 kg → 66.4 kg)
+        "ultra_63" to List(14) { (it + 1) * 4.5 },
+        // Matrix Ultra 90 kg / 200 lb machines (G7-S21, S23, S40, S55, S72, S74, S75): 20 × 4.5 kg (+ dial → 93.4 kg)
+        "ultra_90" to List(20) { (it + 1) * 4.5 },
+        // Matrix Ultra 108 kg / 240 lb machines (G7-S13, S33, S34, S51, S52, S71): 24 × 4.5 kg (+ dial → 111.4 kg)
+        "ultra_108" to List(24) { (it + 1) * 4.5 },
+        // Matrix Ultra G7-S42 Triceps Press (120 kg / 265 lbs): official Matrix spec 16 upper × 4.5 kg + 7 lower × 6.8 kg (+ dial → 123.4 kg)
+        "ultra_120" to (
+            List(16) { (it + 1) * 4.5 } +
+                listOf(78.8, 85.6, 92.4, 99.2, 106.0, 112.8, 120.0)
+            ),
+        // Matrix Ultra G7-S22 Pec Fly / Rear Delt (135 kg / 300 lbs): 20 plates in 53" shroud = 10 × 4.5 kg + 10 × 9.0 kg (+ dial → 138.4 kg)
+        "ultra_135" to (
+            List(10) { (it + 1) * 4.5 } +
+                List(10) { 45.0 + (it + 1) * 9.0 }
+            ),
+        // Matrix Ultra G7-S70 Seated Leg Press (180 kg / 400 lbs): 20 × 9.0 kg (+ top dial 2.3 / 4.5 / 6.8 kg → 186.8 kg)
+        "ultra_180" to List(20) { (it + 1) * 9.0 },
+        // Matrix Ultra G7-S79 Hip Thrust (189 kg / 420 lbs): 21 × 9.0 kg (+ top dial 2.3 / 4.5 / 6.8 kg → 195.8 kg)
+        "ultra_189" to List(21) { (it + 1) * 9.0 },
+        // MG-5STACK Lat Pulldown & Low Row + MG-946: 7 upper plates (4.5..45 kg) + 10 lower 20-lb plates (54..135 kg) + 2×2.3 kg rubber add-ons
         "magnum_heavy" to listOf(
             4.5, 11.0, 18.0, 25.0, 32.0, 39.0, 45.0, 54.0, 63.0, 72.0, 81.0, 90.0, 99.0, 108.0, 117.0, 126.0, 135.0,
         ),
-        "ultra_standard" to listOf(
-            4.5, 9.0, 13.5, 18.0, 22.5, 27.0, 31.5, 36.0, 40.5, 45.0, 49.5, 54.0, 58.5, 63.0, 67.5, 72.0, 76.5, 81.0, 85.5, 90.0, 94.5, 99.0, 103.5, 108.0, 112.5, 117.0, 121.5, 126.0, 130.5, 135.0,
-        ),
-        "ultra_leg_press" to listOf(
-            9.0, 18.0, 27.0, 36.0, 45.0, 54.0, 63.0, 72.0, 81.0, 90.0, 99.0, 108.0, 117.0, 126.0, 135.0, 144.0, 153.0, 162.0, 171.0, 180.0, 189.0,
-        ),
+        // MG-5STACK Triceps Pushdown tower: 20 × 4.5 kg = 90 kg / 200 lbs (+ 2.3 kg rubber add-on → 92.3 kg)
+        "magnum_triceps" to List(20) { (it + 1) * 4.5 },
+        // MG-5STACK Adjustable Pulley & MG-924 Cable Crossover (2:1 ratio): 20 plates 2.3..45.0 kg effective (+ 1.1 kg eff rubber → 46.1 kg)
         "crossover_2to1" to listOf(
-            2.3, 4.5, 6.8, 9.0, 11.3, 13.5, 15.8, 18.0, 20.3, 22.5, 24.8, 27.0, 29.3, 31.5, 33.8, 36.0, 38.3, 40.5, 42.8, 45.0, 47.3, 49.5, 51.8, 54.0,
+            2.3, 4.5, 6.8, 9.0, 11.3, 13.5, 15.8, 18.0, 20.3, 22.5, 24.8, 27.0, 29.3, 31.5, 33.8, 36.0, 38.3, 40.5, 42.8, 45.0,
         ),
+        // Matrix Versa VS-VFT Functional Trainer Heavy Stack (95 kg / 210 lbs, 1:2 ratio): 21 plates 2.3..47.5 kg effective (+ 1.1 kg eff → 48.6 kg)
+        "versa_ft_2to1" to listOf(
+            2.3, 4.5, 6.8, 9.0, 11.3, 13.5, 15.8, 18.0, 20.3, 22.5, 24.8, 27.0, 29.3, 31.5, 33.8, 36.0, 38.3, 40.5, 42.8, 45.0, 47.5,
+        ),
+        // Legacy aliases kept for backwards compatibility
+        "ultra_standard" to List(24) { (it + 1) * 4.5 },
+        "ultra_leg_press" to List(20) { (it + 1) * 9.0 },
     )
 
     fun derivePrimaryGoalId(goalIds: List<String>): String {
@@ -291,27 +320,40 @@ object ScienceEngine {
         allowZero: Boolean = canUseZeroPlates(machine),
     ): List<LadderEntry> {
         if (machine.loadType == "cardio" || machine.loadType == "bodyweight") return emptyList()
+        if (machine.loadType == "dumbbell") {
+            return DUMBBELL_KG_LADDER.map { w -> LadderEntry(w, w, 0, 0.0) }
+        }
         if (machine.loadType == "plate_per_side") {
             val out = mutableListOf<LadderEntry>()
             if (allowZero) out += LadderEntry(0.0, 0.0, 0, 0.0)
-            var w = 2.5
-            while (w <= 180.0 + 1e-6) {
-                val clean = round(w * 10.0) / 10.0
+            val baseStep = if (machine.stepKg > 0.0) machine.stepKg else 1.25
+            val step = if (mainPinOnly) max(2.5, baseStep) else baseStep
+            val maxPerSide = when (machine.matrixCode) {
+                "MG-PL70" -> 200.0
+                "MG-405" -> 40.0
+                "MG-A62" -> 35.0
+                else -> 120.0
+            }
+            var w = step
+            while (w <= maxPerSide + 1e-6) {
+                val clean = round(w * 100.0) / 100.0
                 out += LadderEntry(clean, clean, 0, 0.0)
-                w += 2.5
+                w += step
             }
             return out
         }
 
         val mode = machine.stackMode
-        val pins = MATRIX_STACK_PINS[mode] ?: MATRIX_STACK_PINS.getValue("ultra_standard")
+        val pins = MATRIX_STACK_PINS[mode] ?: MATRIX_STACK_PINS.getValue("ultra_108")
         val dialOffsets = if (mainPinOnly) {
             listOf(0.0)
         } else {
             when (mode) {
-                "ultra_leg_press" -> listOf(0.0, 2.3, 4.5, 6.8)
+                "ultra_180", "ultra_189", "ultra_leg_press" -> listOf(0.0, 2.3, 4.5, 6.8)
+                "ultra_63", "ultra_90", "ultra_108", "ultra_120", "ultra_135", "ultra_standard" -> listOf(0.0, 1.1, 2.3, 3.4)
                 "magnum_heavy" -> listOf(0.0, 2.3, 4.6)
-                "ultra_standard" -> listOf(0.0, 1.1, 2.3, 3.4)
+                "magnum_triceps" -> listOf(0.0, 2.3)
+                "crossover_2to1", "versa_ft_2to1" -> listOf(0.0, 1.1)
                 else -> listOf(0.0)
             }
         }
@@ -375,11 +417,11 @@ object ScienceEngine {
     }
 
     fun formatKgNumber(value: Double): String {
-        val rounded = round(value * 10.0) / 10.0
-        return if (abs(rounded - rounded.roundToInt()) < 0.05) {
-            rounded.roundToInt().toString()
-        } else {
-            String.format(Locale.US, "%.1f", rounded)
+        val rounded2 = round(value * 100.0) / 100.0
+        return when {
+            abs(rounded2 - rounded2.roundToInt()) < 0.02 -> rounded2.roundToInt().toString()
+            abs(rounded2 * 10.0 - (rounded2 * 10.0).roundToInt()) < 0.02 -> String.format(Locale.US, "%.1f", rounded2)
+            else -> String.format(Locale.US, "%.2f", rounded2)
         }
     }
 
@@ -392,24 +434,37 @@ object ScienceEngine {
         }
     }
 
+    fun loadUnitSuffix(machine: GymMachine?): String = when (machine?.loadType) {
+        "plate_per_side" -> "/side"
+        "dumbbell" -> "/hand"
+        else -> ""
+    }
+
     fun describeMachineSetupLoad(machine: GymMachine, displayedKg: Double, unit: String = "kg"): String {
-        if (machine.loadType == "bodyweight") return "Bodyweight · Turf mat"
+        if (machine.loadType == "bodyweight") return "Bodyweight · ${machine.gymLabel}"
         if (machine.loadType == "cardio") return "Matrix Console"
+        if (machine.loadType == "dumbbell") {
+            val entry = findNearestLadderEntry(machine, displayedKg)
+            val w = entry?.kg ?: displayedKg
+            return "Dumbbells: ${formatLoadWithUnit(w, unit)} per hand"
+        }
         if (machine.loadType == "plate_per_side") {
             val total = totalMechanicalKg(machine, displayedKg)
             if (displayedKg <= 0.01) {
-                return "Empty sled/bar (${formatKgNumber(total)} kg total)"
+                return "Empty bar/sled (${formatKgNumber(total)} kg total)"
             }
             val plates = greedyPlateBreakdown(displayedKg)
             return "Each side: $plates · (${formatLoadWithUnit(total, unit)} total)"
         }
         val entry = findNearestLadderEntry(machine, displayedKg) ?: return formatLoadWithUnit(displayedKg, unit)
-        return if (entry.addonKg <= 0.01) {
-            "Pin at ${formatKgNumber(entry.pin)} kg"
-        } else if (machine.stackMode == "magnum_heavy") {
-            "Pin at ${formatKgNumber(entry.pin)} + ${entry.addons}×2.3 kg rubber (${formatLoadWithUnit(entry.kg, unit)})"
-        } else {
-            "Pin at ${formatKgNumber(entry.pin)} · top dial ${formatKgNumber(entry.addonKg)} kg (${formatLoadWithUnit(entry.kg, unit)})"
+        return when {
+            entry.addonKg <= 0.01 -> "Pin at ${formatKgNumber(entry.pin)} kg"
+            machine.stackMode == "magnum_heavy" || machine.stackMode == "magnum_triceps" ->
+                "Pin at ${formatKgNumber(entry.pin)} + ${entry.addons}×2.3 kg rubber (${formatLoadWithUnit(entry.kg, unit)})"
+            machine.stackMode == "crossover_2to1" || machine.stackMode == "versa_ft_2to1" ->
+                "Pin at ${formatKgNumber(entry.pin)} + 1.1 kg add-on (${formatLoadWithUnit(entry.kg, unit)})"
+            else ->
+                "Pin at ${formatKgNumber(entry.pin)} · top dial ${formatKgNumber(entry.addonKg)} kg (${formatLoadWithUnit(entry.kg, unit)})"
         }
     }
 
@@ -491,7 +546,7 @@ object ScienceEngine {
                 } else {
                     rec.lastWeight
                 }
-                rec.copy(lastWorkingKg = snappedWork, lastWeight = snappedLast)
+                rec.copy(tareKg = m.tareKg, lastWorkingKg = snappedWork, lastWeight = snappedLast)
             }
         }
 
