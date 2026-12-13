@@ -993,56 +993,138 @@ object PlannerEngine {
                         stationName = step.stationName,
                         distanceM = 0.0,
                         shared = true,
-                        prescription = "${(step.durationSec / 60).coerceAtLeast(1)} min together",
+                        prescription = "${(step.durationSec / 60).coerceAtLeast(1)} min side-by-side",
                     ),
                 )
             } else {
                 val myMachine = FloorCatalog.getMachineById(step.stationId)
-                if (myMachine != null && myMachine.loadType != "plate_per_side") {
-                    val pKg = ScienceEngine.snapMachineLoadKg(myMachine, myMachine.baselineWorkKg * 0.78)
-                    val pRx = when (myMachine.loadType) {
-                        "bodyweight" -> "Alternate sets · BW"
-                        "dumbbell" -> "2×${ScienceEngine.formatKgNumber(pKg)} kg DB"
-                        else -> "Alternate pin @ ${ScienceEngine.formatKgNumber(pKg)} kg"
-                    }
-                    step.copy(
-                        partner = PartnerStepInfo(
-                            name = partner.name,
-                            stationId = myMachine.id,
-                            stationName = myMachine.shortName,
-                            distanceM = 0.0,
-                            shared = true,
-                            prescription = pRx,
-                        ),
-                    )
-                } else {
-                    val nearby = FloorCatalog.GYM_MACHINES
-                        .filter { it.loadType != "cardio" && it.id != step.stationId && it.sharedSeatGroup == null }
-                        .minByOrNull { FloorCatalog.walkingDistanceMeters(step.stationId, it.id, overrides) }
-                    if (nearby != null) {
-                        val dist = FloorCatalog.walkingDistanceMeters(step.stationId, nearby.id, overrides).toDouble()
-                        val pKg = ScienceEngine.snapMachineLoadKg(nearby, max(4.5, nearby.baselineWorkKg * 0.8))
-                        val nearbySuffix = ScienceEngine.loadUnitSuffix(nearby)
-                        step.copy(
-                            partner = PartnerStepInfo(
-                                name = partner.name,
-                                stationId = nearby.id,
-                                stationName = nearby.shortName,
-                                distanceM = dist,
-                                shared = false,
-                                prescription = if (nearby.loadType == "bodyweight") {
-                                    "3×10 BW"
-                                } else {
-                                    "3×10 @ ${ScienceEngine.formatKgNumber(pKg)} kg$nearbySuffix"
-                                },
-                            ),
-                        )
-                    } else {
-                        step
-                    }
+                val rx = when (myMachine?.loadType) {
+                    "plate_per_side" -> "Work in together · swap plates between sets"
+                    "dumbbell" -> "Work in together · grab your own DBs"
+                    "bodyweight" -> "Alternate sets together"
+                    else -> "Share stack · flip pin between sets (+20s rest)"
                 }
+                step.copy(
+                    partner = PartnerStepInfo(
+                        name = partner.name,
+                        stationId = myMachine?.id ?: step.stationId,
+                        stationName = myMachine?.shortName ?: step.stationName,
+                        distanceM = 0.0,
+                        shared = true,
+                        prescription = rx,
+                    ),
+                )
             }
         }
+    }
+
+    /**
+     * Builds a workout that matches your partner's exact ordered station list (same machines, same order)
+     * while calculating YOUR OWN personalized working weights, warm-ups, rep targets, and RIR.
+     * Any steps you have already completed or started today are preserved.
+     */
+    fun buildSyncedPartnerSession(
+        state: WeightsState,
+        partnerName: String,
+        pairSecret: String,
+        partnerSplitId: String,
+        partnerSplitName: String,
+        partnerStationIds: List<String>,
+        partnerCardioMode: String = "zone2",
+        partnerCardioMin: Int = 12,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WorkoutSession {
+        val validMachines = partnerStationIds.mapNotNull { FloorCatalog.getMachineById(it) }
+        if (validMachines.isEmpty()) {
+            return createDynamicSession(
+                state = state,
+                requestedSplitId = partnerSplitId.takeIf { SPLIT_TEMPLATES.containsKey(it) },
+                nowMs = nowMs,
+            )
+        }
+        val athlete = state.athlete
+        val readiness = ScienceEngine.evaluateReadiness(athlete, nowMs)
+        val meso = ScienceEngine.getMesocyclePhase(athlete)
+        val activePains = activePainJoints(athlete, nowMs)
+        val hoursSinceLast = athlete.lastWorkoutAt?.let { (nowMs - it) / 3_600_000.0 } ?: 72.0
+        val rustMult = if (hoursSinceLast > 14 * 24.0) 0.96 else 1.0
+
+        val old = state.activeSession
+        val keptByStation = old?.steps
+            ?.filter { it.done || it.sets.any { s -> s.done } }
+            ?.associateBy { it.stationId }
+            .orEmpty()
+
+        val firstCardioIdx = validMachines.indexOfFirst { it.loadType == "cardio" }
+        val lastCardioIdx = validMachines.indexOfLast { it.loadType == "cardio" }
+
+        val builtSteps = validMachines.mapIndexed { idx, m ->
+            keptByStation[m.id]?.let { return@mapIndexed it }
+            if (m.loadType == "cardio") {
+                val isWarmup = idx == 0 && idx == firstCardioIdx && validMachines.size > 1
+                if (isWarmup) {
+                    WorkoutStep(
+                        id = "step_wu_${UUID.randomUUID().toString().take(8)}",
+                        type = "warmup",
+                        stationId = m.id,
+                        stationName = "${m.name} · Warm-up",
+                        gymLabel = m.gymLabel,
+                        zoneCode = m.zoneCode,
+                        setup = m.setup,
+                        cue = "4 min progressive pulse raise together",
+                        durationSec = 240,
+                        cardioMode = "warmup",
+                        targetHrZone = "Z1–Z2",
+                    )
+                } else if (idx == lastCardioIdx && partnerCardioMode == "vo2_4x3") {
+                    buildVo2Step(m, rounds = if (partnerCardioMin <= 14) 3 else 4)
+                } else {
+                    buildZone2Step(m, partnerCardioMin.coerceIn(6, 35))
+                }
+            } else {
+                buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, athlete.targetMinutes, activePains)
+            }
+        }
+
+        val partnerProfile = state.partner.copy(
+            enabled = true,
+            name = partnerName.ifBlank { state.partner.name },
+            pairSecret = pairSecret,
+        )
+        val finalSteps = attachCoLocatedPartnerSteps(builtSteps, partnerProfile, state.floorOverrides)
+        val tpl = SPLIT_TEMPLATES[partnerSplitId]
+        val liftOrder = finalSteps.filter { it.type == "lift" }.map { it.stationId }.distinct()
+        val firstUndoneIdx = finalSteps.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: 0
+        val keepActivePhase = old != null && old.phase != "briefing" && old.phase != "summary"
+
+        return WorkoutSession(
+            id = old?.id?.ifBlank { null } ?: "sess_${nowMs}_${UUID.randomUUID().toString().take(6)}",
+            createdAt = old?.createdAt?.takeIf { it > 0L } ?: nowMs,
+            startedAt = old?.startedAt,
+            phase = if (keepActivePhase) old!!.phase else "briefing",
+            splitId = tpl?.id ?: partnerSplitId.ifBlank { old?.splitId ?: "upper_push_pull" },
+            splitCode = tpl?.code ?: "SYNC",
+            splitName = partnerSplitName.ifBlank { tpl?.name ?: "Synced Partner Workout" },
+            splitReason = "Synced with ${partnerProfile.name} · exact same stations, your own weights",
+            mesoWeek = meso.week,
+            mesoBlock = meso.block,
+            mesoName = meso.name,
+            mesoHeaderTag = meso.headerTag,
+            mesoSummary = meso.summary,
+            isDeload = meso.deload,
+            isDiscounted = readiness.loadMult < 0.99 || rustMult < 0.99,
+            readiness = readiness,
+            durationTargetMin = athlete.targetMinutes,
+            estimatedMin = estimateSessionMinutes(finalSteps),
+            currentStepIndex = if (keepActivePhase) firstUndoneIdx else 0,
+            adaptations = listOf("Matched ${partnerProfile.name}'s ${finalSteps.size} stations (personalized loads)"),
+            steps = finalSteps,
+            activeGroupSecret = pairSecret.ifBlank { null },
+            tweaks = SessionTweaks(
+                splitId = tpl?.id,
+                customOrder = liftOrder,
+            ),
+        )
     }
 
     /** Rough minutes a station would take today (used when restoring a removed station). */

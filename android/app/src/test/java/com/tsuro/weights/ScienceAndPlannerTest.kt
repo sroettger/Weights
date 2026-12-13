@@ -857,4 +857,77 @@ class ScienceAndPlannerTest {
             }
         }
     }
+
+    @Test
+    fun twoPhonePartnerSyncMatchesExactStationsWithPersonalizedWeights() {
+        val now = 1_797_170_000_000L
+        val secret = "L7KDYMDHZH4UN2"
+        val stephenLifts = mapOf(
+            "m_lat_pull" to LiftRecord(e1rm = 80.0, lastWorkingKg = 59.0, calibrated = true, lastAt = now),
+            "m_chest_press" to LiftRecord(e1rm = 54.0, lastWorkingKg = 40.5, calibrated = true, lastAt = now),
+            "m_leg_press" to LiftRecord(e1rm = 150.0, tareKg = 75.7, lastWorkingKg = 15.0, calibrated = true, lastAt = now),
+        )
+        val yoshimiLifts = mapOf(
+            "m_lat_pull" to LiftRecord(e1rm = 42.0, lastWorkingKg = 32.0, calibrated = true, lastAt = now),
+            "m_chest_press" to LiftRecord(e1rm = 28.0, lastWorkingKg = 20.3, calibrated = true, lastAt = now),
+            "m_leg_press" to LiftRecord(e1rm = 105.0, tareKg = 75.7, lastWorkingKg = 5.0, calibrated = true, lastAt = now),
+        )
+        val stephenState0 = WeightsState(
+            updatedAt = now,
+            partnerSync = com.tsuro.weights.model.PartnerSyncMeta(deviceId = "dev_stephen"),
+            athlete = AthleteProfile(onboarded = true, name = "Stephen", bodyweightKg = 70.0, lifts = stephenLifts),
+            partner = com.tsuro.weights.model.PartnerProfile(enabled = true, name = "Yoshimi", pairSecret = secret),
+        )
+        val stephenSess = PlannerEngine.createDynamicSession(stephenState0, requestedSplitId = "upper_push_pull", nowMs = now)
+        val stephenState = stephenState0.copy(
+            activeSession = stephenSess.copy(phase = "resting", currentStepIndex = 1),
+            timer = com.tsuro.weights.model.TimerState(running = true, mode = "rest", endTime = now + 90_000L),
+        )
+
+        // 1. E2EE v2 snapshot round-trip carries full ordered station list + live status
+        val client = GoogleCloudSyncClient()
+        val rawJson = client.encodePartnerSnapshotJson(stephenState, now)
+        val enc = GoogleCloudSyncClient.encryptPartnerPayload(secret, rawJson)
+        val dec = GoogleCloudSyncClient.decryptPartnerPayload(secret, enc)!!
+        val friendEntry = com.tsuro.weights.model.FriendEntry(id = "fr_s", name = "Stephen", pairSecret = secret)
+        // Sender's own device ignores its own snapshot
+        assertEquals(null, client.parsePartnerSnapshotJson(dec, friendEntry, localDeviceId = "dev_stephen"))
+        // Yoshimi's device parses full v2 snapshot
+        val parsed = client.parsePartnerSnapshotJson(dec, friendEntry, localDeviceId = "dev_yoshimi")
+        assertNotNull(parsed)
+        assertEquals(stephenSess.steps.map { it.stationId }, parsed!!.planStationIds)
+        assertEquals(1, parsed.stepIndex)
+        assertEquals(now + 90_000L, parsed.restEndMs)
+        assertEquals(secret, parsed.pairSecret)
+
+        // Legacy v1 snapshot still parses gracefully
+        val legacy = client.parsePartnerSnapshotJson("""{"from":"dev_stephen","name":"Stephen","split":"Upper","step":2,"ts":$now}""", friendEntry, "dev_yoshimi")
+        assertNotNull(legacy)
+        assertEquals("Upper", legacy!!.splitName)
+        assertEquals(2, legacy.stepIndex)
+
+        // 2. Yoshimi syncs her workout to Stephen's exact stations -> identical station order, HER OWN weights!
+        val yoshimiState = WeightsState(
+            partnerSync = com.tsuro.weights.model.PartnerSyncMeta(deviceId = "dev_yoshimi"),
+            athlete = AthleteProfile(onboarded = true, name = "Yoshimi", bodyweightKg = 55.0, lifts = yoshimiLifts),
+        )
+        val syncedForYoshimi = PlannerEngine.buildSyncedPartnerSession(
+            state = yoshimiState,
+            partnerName = parsed.friendName,
+            pairSecret = parsed.pairSecret,
+            partnerSplitId = parsed.splitId,
+            partnerSplitName = parsed.splitName,
+            partnerStationIds = parsed.planStationIds,
+            partnerCardioMode = parsed.cardioMode,
+            partnerCardioMin = parsed.cardioMin,
+            nowMs = now,
+        )
+        assertEquals(stephenSess.steps.map { it.stationId }, syncedForYoshimi.steps.map { it.stationId })
+        // Every step shares the same station (never sends partner to a random different machine)
+        assertTrue(syncedForYoshimi.steps.all { it.partner?.shared == true && it.partner?.stationId == it.stationId })
+        // Lat Pulldown weights are personalized (Yoshimi lighter than Stephen!)
+        val stephenLatKg = stephenSess.steps.first { it.stationId == "m_lat_pull" }.sets.first { it.kind == "work" }.weightKg
+        val yoshimiLatKg = syncedForYoshimi.steps.first { it.stationId == "m_lat_pull" }.sets.first { it.kind == "work" }.weightKg
+        assertTrue("Expected Yoshimi Lat Pull ($yoshimiLatKg) < Stephen ($stephenLatKg)", yoshimiLatKg < stephenLatKg)
+    }
 }

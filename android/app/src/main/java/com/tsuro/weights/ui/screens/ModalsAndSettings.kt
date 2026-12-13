@@ -1314,6 +1314,12 @@ private fun StationFormAndMapSheet(state: WeightsState, viewModel: WeightsViewMo
                 }
             }
             "map" -> {
+                val liveSnaps by viewModel.partnerLiveSnapshots.collectAsState()
+                val livePartnerId = liveSnaps
+                    .filter { System.currentTimeMillis() - it.timestampMs < 45 * 60_000L }
+                    .firstOrNull { state.partner.pairSecret.isBlank() || it.pairSecret == state.partner.pairSecret }
+                    ?.stationId
+                    ?.takeIf { it.isNotBlank() }
                 val dist = FloorCatalog.walkingDistanceMeters(prevStep?.stationId, machineId, state.floorOverrides)
                 if (dist > 0) {
                     Text("📍 Corridor Walk Route: ${dist}m from ${prevStep?.stationName ?: "entrance"}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.accent)
@@ -1321,7 +1327,7 @@ private fun StationFormAndMapSheet(state: WeightsState, viewModel: WeightsViewMo
                 ManeggFloorMapCanvas(
                     activeStationId = machineId,
                     previousStationId = prevStep?.stationId,
-                    partnerStationId = step?.partner?.stationId,
+                    partnerStationId = livePartnerId ?: step?.partner?.stationId,
                     busyStationIds = sess?.busyIds?.toSet().orEmpty(),
                     floorOverrides = state.floorOverrides,
                 )
@@ -1992,11 +1998,15 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
     val c = LocalDeckColors.current
     val context = LocalContext.current
     val liveSnaps by viewModel.partnerLiveSnapshots.collectAsState()
-    var partnerName by remember { mutableStateOf(state.partner.name) }
     var invitePaste by remember { mutableStateOf("") }
     var myEmail by remember { mutableStateOf(state.partnerSync.localEmail.ifBlank { state.cloudSync.email }) }
     var friendName by remember { mutableStateOf("") }
     var friendEmail by remember { mutableStateOf("") }
+    var showAddFriend by remember { mutableStateOf(state.friends.isEmpty()) }
+    val myPlanIds = remember(state.activeSession?.steps) {
+        state.activeSession?.steps?.map { it.stationId }.orEmpty()
+    }
+    val nowMs = System.currentTimeMillis()
 
     Column(
         modifier = Modifier
@@ -2005,125 +2015,241 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("CO-LOCATED GYM PARTNER MODE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.teal)
-                Text("Pairs two athletes onto shared selectorized stacks or nearby stations (~3–7m apart) with matched rest timing.", fontSize = 12.sp, color = c.textSecondary)
-                OutlinedTextField(
-                    value = partnerName,
-                    onValueChange = { partnerName = it },
-                    label = { Text("Partner Name") },
-                    singleLine = true,
+        // Clear 3-step explanation of how 2-phone Partner Mode works
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("HOW 2-PHONE PARTNER MODE WORKS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.teal)
+                    if (state.friends.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.refreshPartnerSnapshots() }) {
+                            Text("↻ Refresh", fontSize = 11.sp, color = c.teal, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Text(
+                    text = "1. One person taps \"Broadcast My Workout\" to share today's station list & order.\n" +
+                        "2. The other person taps \"Match Stations\" — both phones get the exact same machines in the same order, each with your own personalized weights.\n" +
+                        "3. As you train, both phones auto-sync every 6s so you see each other's live station, set progress, rest countdown, and any swaps.",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { viewModel.togglePartnerMode(!state.partner.enabled, partnerName) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (state.partner.enabled) c.warning else c.accent,
-                            contentColor = c.accentFg,
-                        ),
+                if (state.partner.enabled) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.togglePartnerMode(false) },
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (state.partner.enabled) "Disable Co-Location Mode" else "Enable Partner Co-Location →", fontWeight = FontWeight.ExtraBold)
+                        Text("Exit Partner Mode (Back to Solo)", color = c.warning, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
         }
 
-        // E2EE Online Friend Pairing (AES-GCM-256 over ntfy.sh)
-        Surface(shape = RoundedCornerShape(14.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("E2EE LIVE FRIEND SYNC (WEB & ANDROID)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-                    if (state.friends.isNotEmpty()) {
-                        TextButton(onClick = { viewModel.refreshPartnerSnapshots() }) {
-                            Text("Refresh", fontSize = 11.sp, color = c.teal)
-                        }
-                    }
-                }
+        // Paired Partners (Live Status + 1-Tap Broadcast or Match)
+        if (state.friends.isNotEmpty()) {
+            Text("PAIRED GYM PARTNERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            state.friends.forEach { fr ->
+                val snap = liveSnaps.firstOrNull { it.pairSecret == fr.pairSecret }
+                val isFresh = snap != null && (nowMs - snap.timestampMs < 45 * 60_000L)
+                val isActivePartner = state.partner.enabled &&
+                    (state.partner.pairSecret == fr.pairSecret || state.partner.name.equals(fr.name, ignoreCase = true))
+                val isMatched = isFresh && snap != null &&
+                    snap.planStationIds.isNotEmpty() &&
+                    snap.planStationIds == myPlanIds
 
-                liveSnaps.forEach { snap ->
-                    Surface(shape = RoundedCornerShape(10.dp), color = c.successSoft, border = BorderStroke(1.dp, c.success), modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "● ${snap.friendName} active · ${snap.splitName.ifBlank { "Training" }} (Station ${snap.stepIndex + 1})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.success,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val link = GoogleCloudSyncClient.encodeFriendInvite(
-                            name = state.athlete.name,
-                            pairSecret = state.partnerSync.myInviteSecret,
-                            email = state.cloudSync.email,
-                        )
-                        sharePlainText(context, "Train together on Weights", link)
-                    },
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isMatched) c.successSoft else c.surface1,
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            isMatched -> c.success
+                            isFresh || isActivePartner -> c.teal
+                            else -> c.borderStrong
+                        },
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Share My Invite Link", color = c.accent, fontWeight = FontWeight.Bold)
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = invitePaste,
-                        onValueChange = { invitePaste = it },
-                        placeholder = { Text("Paste friend's #fr=... invite link") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = {
-                            viewModel.addFriendFromInviteString(invitePaste)
-                            invitePaste = ""
-                        },
-                    ) { Text("Pair") }
-                }
-
-                HorizontalDivider(color = c.border)
-                Text("OR PAIR DETERMINISTICALLY BY EMAIL", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-                OutlinedTextField(value = myEmail, onValueChange = { myEmail = it }, label = { Text("Your Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = friendName, onValueChange = { friendName = it }, label = { Text("Friend Name") }, singleLine = true, modifier = Modifier.weight(0.9f))
-                    OutlinedTextField(value = friendEmail, onValueChange = { friendEmail = it }, label = { Text("Friend Email") }, singleLine = true, modifier = Modifier.weight(1.1f))
-                }
-                OutlinedButton(
-                    onClick = {
-                        viewModel.addFriendByEmail(myEmail, friendName, friendEmail)
-                        friendName = ""
-                        friendEmail = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Pair by Email") }
-
-                state.friends.forEach { fr ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.surface2)
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("👥 ${fr.name}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
-                            if (fr.email.isNotBlank()) Text(fr.email, fontSize = 11.sp, color = c.textSecondary)
-                        }
-                        Row {
-                            TextButton(onClick = { viewModel.togglePartnerMode(true, fr.name) }) {
-                                Text("Train →", color = c.accent, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("👥 ${fr.name}", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = c.text)
+                                if (fr.email.isNotBlank()) {
+                                    Text(fr.email, fontSize = 11.sp, color = c.textSecondary)
+                                }
                             }
                             TextButton(onClick = { viewModel.removeFriend(fr.pairSecret) }) {
-                                Text("×", color = c.danger)
+                                Text("Remove", color = c.textMuted, fontSize = 11.sp)
+                            }
+                        }
+
+                        if (isFresh && snap != null) {
+                            val ageMin = ((nowMs - snap.timestampMs) / 60_000L).toInt()
+                            val ageStr = if (ageMin <= 0) "just now" else "${ageMin}m ago"
+                            val curStationLabel = snap.stationName.ifBlank {
+                                FloorCatalog.getMachineById(snap.stationId)?.shortName ?: "Step ${snap.stepIndex + 1}"
+                            }
+                            val setStr = if (snap.setsTotal > 0) " · Set ${snap.setsDone}/${snap.setsTotal}" else ""
+                            Text(
+                                text = "● Live ($ageStr): ${snap.splitName.ifBlank { "Workout" }} · On $curStationLabel$setStr",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isMatched) c.success else c.teal,
+                            )
+
+                            if (snap.planStationIds.isNotEmpty()) {
+                                val stationNames = snap.planStationIds.mapIndexed { i, id ->
+                                    "${i + 1}. ${FloorCatalog.getMachineById(id)?.shortName ?: id}"
+                                }.joinToString(" → ")
+                                Text(
+                                    text = stationNames,
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary,
+                                )
+                            }
+
+                            if (isMatched) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = c.success.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "✓ Your workout matches ${fr.name}'s exact ${myPlanIds.size} stations (with your own weights)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.success,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    )
+                                }
+                            } else if (snap.planStationIds.isNotEmpty()) {
+                                Button(
+                                    onClick = { viewModel.syncWorkoutToPartner(snap) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = c.bg),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        "Match ${fr.name}'s ${snap.planStationIds.size} Stations (My Weights) →",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = if (isActivePartner) {
+                                    "📡 Broadcasting your ${myPlanIds.size} stations to ${fr.name}… Have ${fr.name} open Weights and tap Match."
+                                } else {
+                                    "Not active in the last 45m · Broadcast your workout so ${fr.name} can join your exact stations."
+                                },
+                                fontSize = 12.sp,
+                                color = c.textSecondary,
+                            )
+                        }
+
+                        if (!isMatched) {
+                            OutlinedButton(
+                                onClick = { viewModel.startPartnerSessionWithFriend(fr) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (isActivePartner) "↻ Re-Broadcast My Workout to ${fr.name}" else "Broadcast My Workout to ${fr.name} →",
+                                    color = c.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                )
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Pair a New Friend (Invite Link or Email — collapsed by default once you already have a partner)
+        OutlinedButton(
+            onClick = { showAddFriend = !showAddFriend },
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                if (showAddFriend) "Hide Pair New Friend ▲" else "+ Pair a New Gym Partner ▼",
+                color = c.textSecondary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+            )
+        }
+
+        if (showAddFriend) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = c.surface1,
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("PAIR BY INVITE LINK (E2EE)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    OutlinedButton(
+                        onClick = {
+                            val link = GoogleCloudSyncClient.encodeFriendInvite(
+                                name = state.athlete.name,
+                                pairSecret = state.partnerSync.myInviteSecret,
+                                email = state.cloudSync.email,
+                            )
+                            sharePlainText(context, "Train together on Weights", link)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Share My Invite Link", color = c.accent, fontWeight = FontWeight.Bold)
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = invitePaste,
+                            onValueChange = { invitePaste = it },
+                            placeholder = { Text("Paste friend's #fr=... invite link") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.addFriendFromInviteString(invitePaste)
+                                invitePaste = ""
+                            },
+                        ) { Text("Pair") }
+                    }
+
+                    HorizontalDivider(color = c.border)
+                    Text("OR PAIR BY EMAIL (BOTH PHONES ENTER BOTH EMAILS)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    OutlinedTextField(value = myEmail, onValueChange = { myEmail = it }, label = { Text("Your Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = friendName, onValueChange = { friendName = it }, label = { Text("Partner Name") }, singleLine = true, modifier = Modifier.weight(0.9f))
+                        OutlinedTextField(value = friendEmail, onValueChange = { friendEmail = it }, label = { Text("Partner Email") }, singleLine = true, modifier = Modifier.weight(1.1f))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.addFriendByEmail(myEmail, friendName, friendEmail)
+                            friendName = ""
+                            friendEmail = ""
+                            showAddFriend = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Pair by Email") }
                 }
             }
         }

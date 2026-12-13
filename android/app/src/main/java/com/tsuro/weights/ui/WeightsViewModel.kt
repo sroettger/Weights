@@ -169,6 +169,20 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 tickWallClockTimer()
             }
         }
+
+        // Lightweight 6s partner sync poll while foregrounded on briefing, partner sheet, or active partner session
+        viewModelScope.launch {
+            while (isActive) {
+                delay(6_000L)
+                val cur = _state.value
+                val shouldPoll = isAppForegrounded &&
+                    cur.friends.isNotEmpty() &&
+                    (cur.partner.enabled || _activeModal.value == "partner" || cur.activeSession?.phase == "briefing")
+                if (shouldPoll) {
+                    refreshPartnerSnapshots()
+                }
+            }
+        }
     }
 
     fun showToast(message: String) {
@@ -222,6 +236,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         refreshTimerDisplay()
         if (_loaded.value) {
             refreshHealthConnectState(autoSyncIfStale = true)
+            if (_state.value.friends.isNotEmpty()) {
+                refreshPartnerSnapshots()
+            }
         }
     }
 
@@ -497,14 +514,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val sess = cur.activeSession ?: PlannerEngine.createDynamicSession(cur)
         val now = System.currentTimeMillis()
         val nextPhase = if (cur.timer.running && cur.timer.mode == "rest") "resting" else "active"
-        commit(
-            cur.copy(
-                activeSession = sess.copy(
-                    startedAt = sess.startedAt ?: now,
-                    phase = nextPhase,
-                ),
+        val next = cur.copy(
+            activeSession = sess.copy(
+                startedAt = sess.startedAt ?: now,
+                phase = nextPhase,
             ),
         )
+        commit(next)
+        broadcastPartnerSnapshot(next)
     }
 
     fun pauseBackToOverview() {
@@ -523,7 +540,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val base = cur.copy(activeSession = before)
         val nextTweaks = transform(before.tweaks)
         val rebuilt = PlannerEngine.rebuildPreservingProgress(base, nextTweaks)
-        commit(base.copy(activeSession = rebuilt))
+        val next = base.copy(activeSession = rebuilt)
+        commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
         val diff = SessionTweakEngine.describeDiff(before, rebuilt)
         showToast(if (prefix != null) "$prefix · $diff" else diff)
     }
@@ -675,16 +694,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val sess = cur.activeSession ?: return
         if (index !in sess.steps.indices) return
         dismissAllModals()
-        commit(
-            cur.copy(
-                timer = TimerState(running = false),
-                activeSession = sess.copy(
-                    currentStepIndex = index,
-                    startedAt = sess.startedAt ?: System.currentTimeMillis(),
-                    phase = "active",
-                ),
+        val next = cur.copy(
+            timer = TimerState(running = false),
+            activeSession = sess.copy(
+                currentStepIndex = index,
+                startedAt = sess.startedAt ?: System.currentTimeMillis(),
+                phase = "active",
             ),
         )
+        commit(next)
+        broadcastPartnerSnapshot(next)
     }
 
     fun nudgeCurrentStationWeight(stepsDelta: Int) {
@@ -737,13 +756,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val nextState = cur.copy(activeSession = updatedSession, timer = nextTimer)
         commit(nextState)
         refreshTimerDisplay()
-
-        // Broadcast encrypted snapshot if paired with friends
-        cur.friends.forEach { fr ->
-            if (fr.pairSecret.isNotBlank()) {
-                viewModelScope.launch { repository.cloudClient.publishPartnerSnapshot(fr.pairSecret, nextState) }
-            }
-        }
+        broadcastPartnerSnapshot(nextState)
     }
 
     fun applyFirstExposureCalibration(stepsDelta: Int) {
@@ -917,8 +930,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         lastVo2SegTickSecond = -1
         lastRecordedCardioSec = -1
         val updated = PlannerEngine.completeCurrentStep(sess)
-        commit(cur.copy(activeSession = updated, timer = TimerState(running = false)))
+        val next = cur.copy(activeSession = updated, timer = TimerState(running = false))
+        commit(next)
         refreshTimerDisplay()
+        broadcastPartnerSnapshot(next)
     }
 
     fun rerouteBusyCurrentStation() {
@@ -926,7 +941,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val sess = cur.activeSession ?: return
         val (nextSess, msg) = PlannerEngine.rerouteBusyStation(sess)
         dismissAllModals()
-        commit(cur.copy(activeSession = nextSess, timer = TimerState(running = false)))
+        val next = cur.copy(activeSession = nextSess, timer = TimerState(running = false))
+        commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
         showToast(msg)
     }
 
@@ -934,6 +951,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val next = PlannerEngine.swapStepToMachine(_state.value, stepIndex, newMachineId)
         dismissAllModals()
         commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
         val name = FloorCatalog.getMachineById(newMachineId)?.name ?: newMachineId
         showToast("Swapped to $name")
     }
@@ -948,6 +966,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             _inspectedStepIndex.value = fromIndex
         }
         commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
     }
 
     fun compressShortOnTime() {
@@ -962,6 +981,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val next = PlannerEngine.appendExtensionStep(_state.value, stationId, customMinutes)
         dismissAllModals()
         commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
         val m = FloorCatalog.getMachineById(stationId)
         showToast("Added ${m?.shortName ?: stationId}")
     }
@@ -1326,11 +1346,32 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun togglePartnerMode(enabled: Boolean, partnerName: String? = null) {
+    private fun broadcastPartnerSnapshot(state: WeightsState) {
+        if (repository.isFirebaseTestLab() || state.friends.isEmpty()) return
+        val targets = if (state.partner.enabled && state.partner.pairSecret.isNotBlank()) {
+            listOf(state.partner.pairSecret)
+        } else {
+            state.friends.map { it.pairSecret }.filter { it.isNotBlank() }.distinct()
+        }
+        targets.forEach { secret ->
+            viewModelScope.launch {
+                repository.cloudClient.publishPartnerSnapshot(secret, state)
+            }
+        }
+    }
+
+    fun togglePartnerMode(enabled: Boolean, partnerName: String? = null, pairSecret: String? = null) {
         val cur = _state.value
+        val matchedFriend = when {
+            !pairSecret.isNullOrBlank() -> cur.friends.firstOrNull { it.pairSecret == pairSecret }
+            !partnerName.isNullOrBlank() -> cur.friends.firstOrNull { it.name.equals(partnerName.trim(), ignoreCase = true) }
+            cur.friends.size == 1 -> cur.friends.first()
+            else -> null
+        }
         val nextPartner = cur.partner.copy(
             enabled = enabled,
-            name = partnerName?.trim()?.ifBlank { null } ?: cur.partner.name,
+            name = partnerName?.trim()?.ifBlank { null } ?: matchedFriend?.name ?: cur.partner.name,
+            pairSecret = if (enabled) (pairSecret ?: matchedFriend?.pairSecret ?: cur.partner.pairSecret) else "",
         )
         val interim = cur.copy(partner = nextPartner)
         val rebuilt = if (cur.activeSession == null || cur.activeSession.phase == "briefing") {
@@ -1338,8 +1379,48 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         } else {
             cur.activeSession
         }
-        commit(interim.copy(activeSession = rebuilt))
-        showToast(if (enabled) "Co-located Partner Mode ON (${nextPartner.name})" else "Solo mode active")
+        val next = interim.copy(activeSession = rebuilt)
+        commit(next)
+        if (enabled) {
+            broadcastPartnerSnapshot(next)
+            refreshPartnerSnapshots()
+            showToast("Partner Mode ON · Broadcasting your plan to ${nextPartner.name}")
+        } else {
+            showToast("Solo mode active")
+        }
+    }
+
+    fun startPartnerSessionWithFriend(friend: FriendEntry) {
+        togglePartnerMode(enabled = true, partnerName = friend.name, pairSecret = friend.pairSecret)
+    }
+
+    fun syncWorkoutToPartner(snap: LivePartnerSnapshot) {
+        val cur = _state.value
+        val syncedSession = PlannerEngine.buildSyncedPartnerSession(
+            state = cur,
+            partnerName = snap.friendName,
+            pairSecret = snap.pairSecret,
+            partnerSplitId = snap.splitId,
+            partnerSplitName = snap.splitName,
+            partnerStationIds = snap.planStationIds,
+            partnerCardioMode = snap.cardioMode,
+            partnerCardioMin = snap.cardioMin,
+        )
+        val nextPartner = cur.partner.copy(
+            enabled = true,
+            name = snap.friendName,
+            pairSecret = snap.pairSecret,
+            syncedPlanVersion = snap.planVersion,
+        )
+        val next = cur.copy(
+            partner = nextPartner,
+            activeSession = syncedSession,
+        )
+        dismissAllModals()
+        commit(next)
+        broadcastPartnerSnapshot(next)
+        refreshPartnerSnapshots()
+        showToast("Synced ${syncedSession.steps.size} stations with ${snap.friendName} (your own weights)")
     }
 
     fun refreshPartnerSnapshots() {

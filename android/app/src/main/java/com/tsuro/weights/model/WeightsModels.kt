@@ -163,6 +163,8 @@ data class HangboardLog(
 data class PartnerProfile(
     val enabled: Boolean = false,
     val name: String = "Partner",
+    val pairSecret: String = "",
+    val syncedPlanVersion: Long = 0L,
     val bodyweightKg: Double = 62.0,
     val goal: String = "body_focus",
     val focusAreas: List<String> = listOf("glutes", "core"),

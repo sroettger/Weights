@@ -55,9 +55,21 @@ data class GoogleUserProfile(
 )
 
 data class LivePartnerSnapshot(
+    val pairSecret: String = "",
     val friendName: String,
+    val splitId: String = "",
     val splitName: String,
+    val phase: String = "briefing",
     val stepIndex: Int,
+    val stationId: String = "",
+    val stationName: String = "",
+    val setsDone: Int = 0,
+    val setsTotal: Int = 0,
+    val restEndMs: Long? = null,
+    val planStationIds: List<String> = emptyList(),
+    val cardioMode: String = "zone2",
+    val cardioMin: Int = 12,
+    val planVersion: Long = 0L,
     val timestampMs: Long,
 )
 
@@ -370,10 +382,91 @@ class GoogleCloudSyncClient(
             }
         }
 
+    fun encodePartnerSnapshotJson(state: WeightsState, nowMs: Long = System.currentTimeMillis()): String {
+        val sess = state.activeSession
+        val stepIdx = sess?.currentStepIndex ?: 0
+        val curStep = sess?.steps?.getOrNull(stepIdx)
+        val workSets = curStep?.sets?.filter { it.kind == "work" }.orEmpty()
+        val setsDone = workSets.count { it.done }
+        val setsTotal = workSets.size
+        val restEndMs = if (state.timer.running && state.timer.mode == "rest" && !state.timer.paused) {
+            state.timer.endTime
+        } else {
+            null
+        }
+        val planIds = sess?.steps?.map { it.stationId }.orEmpty()
+        val cardioStep = sess?.steps?.lastOrNull { it.type == "cardio" }
+        val cardioMode = cardioStep?.cardioMode?.ifBlank { "zone2" } ?: "zone2"
+        val cardioMin = ((cardioStep?.durationSec ?: (12 * 60)) / 60).coerceIn(5, 45)
+        val planVersion = state.updatedAt.takeIf { it > 0L } ?: (sess?.createdAt ?: nowMs)
+
+        return buildString {
+            append("{")
+            append("\"t\":\"snap\",")
+            append("\"v\":2,")
+            append("\"from\":${WeightsJson.encodeToString(state.partnerSync.deviceId)},")
+            append("\"name\":${WeightsJson.encodeToString(state.athlete.name)},")
+            append("\"splitId\":${WeightsJson.encodeToString(sess?.splitId ?: "")},")
+            append("\"split\":${WeightsJson.encodeToString(sess?.splitName ?: "")},")
+            append("\"phase\":${WeightsJson.encodeToString(sess?.phase ?: "briefing")},")
+            append("\"step\":$stepIdx,")
+            append("\"stationId\":${WeightsJson.encodeToString(curStep?.stationId ?: "")},")
+            append("\"stationName\":${WeightsJson.encodeToString(curStep?.stationName ?: "")},")
+            append("\"setsDone\":$setsDone,")
+            append("\"setsTotal\":$setsTotal,")
+            if (restEndMs != null) append("\"restEndMs\":$restEndMs,")
+            append("\"plan\":${WeightsJson.encodeToString(planIds)},")
+            append("\"cardioMode\":${WeightsJson.encodeToString(cardioMode)},")
+            append("\"cardioMin\":$cardioMin,")
+            append("\"planVersion\":$planVersion,")
+            append("\"ts\":$nowMs")
+            append("}")
+        }
+    }
+
+    fun parsePartnerSnapshotJson(
+        plain: String,
+        friend: FriendEntry,
+        localDeviceId: String,
+    ): LivePartnerSnapshot? {
+        val inner = runCatching { WeightsJson.parseToJsonElement(plain).jsonObject }.getOrNull() ?: return null
+        val senderDev = inner["from"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (senderDev.isNotEmpty() && senderDev == localDeviceId) return null
+        val split = inner["split"]?.jsonPrimitive?.contentOrNull
+            ?: inner["splitName"]?.jsonPrimitive?.contentOrNull
+            ?: return null
+        val step = inner["step"]?.jsonPrimitive?.intOrNull
+            ?: inner["stepIndex"]?.jsonPrimitive?.intOrNull
+            ?: 0
+        val ts = inner["ts"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+        val senderName = inner["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: friend.name
+        val planIds = runCatching {
+            inner["plan"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.filter { it.isNotBlank() }
+        }.getOrNull().orEmpty()
+        return LivePartnerSnapshot(
+            pairSecret = friend.pairSecret,
+            friendName = senderName,
+            splitId = inner["splitId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            splitName = split,
+            phase = inner["phase"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "active" },
+            stepIndex = step,
+            stationId = inner["stationId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            stationName = inner["stationName"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            setsDone = inner["setsDone"]?.jsonPrimitive?.intOrNull ?: 0,
+            setsTotal = inner["setsTotal"]?.jsonPrimitive?.intOrNull ?: 0,
+            restEndMs = inner["restEndMs"]?.jsonPrimitive?.longOrNull,
+            planStationIds = planIds,
+            cardioMode = inner["cardioMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "zone2" },
+            cardioMin = inner["cardioMin"]?.jsonPrimitive?.intOrNull ?: 12,
+            planVersion = inner["planVersion"]?.jsonPrimitive?.longOrNull ?: ts,
+            timestampMs = ts,
+        )
+    }
+
     suspend fun publishPartnerSnapshot(pairSecret: String, state: WeightsState): Boolean = withContext(Dispatchers.IO) {
         val topicId = deriveGroupTopicId(pairSecret)
         if (topicId.isBlank()) return@withContext false
-        val snapJson = """{"t":"snap","from":${WeightsJson.encodeToString(state.partnerSync.deviceId)},"name":${WeightsJson.encodeToString(state.athlete.name)},"split":${WeightsJson.encodeToString(state.activeSession?.splitName ?: "")},"step":${state.activeSession?.currentStepIndex ?: 0},"ts":${System.currentTimeMillis()}}"""
+        val snapJson = encodePartnerSnapshotJson(state)
         val encrypted = encryptPartnerPayload(pairSecret, snapJson)
         val req = Request.Builder()
             .url("https://ntfy.sh/$topicId")
@@ -405,24 +498,9 @@ class GoogleCloudSyncClient(
                         val msgObj = runCatching { WeightsJson.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
                         val envelope = msgObj["message"]?.jsonPrimitive?.contentOrNull ?: continue
                         val plain = decryptPartnerPayload(friend.pairSecret, envelope) ?: continue
-                        val inner = runCatching { WeightsJson.parseToJsonElement(plain).jsonObject }.getOrNull() ?: continue
-                        val senderDev = inner["from"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (senderDev.isNotEmpty() && senderDev == localDeviceId) continue
-                        val split = inner["split"]?.jsonPrimitive?.contentOrNull
-                            ?: inner["splitName"]?.jsonPrimitive?.contentOrNull
-                            ?: continue
-                        val step = inner["step"]?.jsonPrimitive?.intOrNull
-                            ?: inner["stepIndex"]?.jsonPrimitive?.intOrNull
-                            ?: 0
-                        val ts = inner["ts"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
-                        val senderName = inner["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: friend.name
-                        if (latestForFriend == null || ts >= latestForFriend.timestampMs) {
-                            latestForFriend = LivePartnerSnapshot(
-                                friendName = senderName,
-                                splitName = split,
-                                stepIndex = step,
-                                timestampMs = ts,
-                            )
+                        val parsed = parsePartnerSnapshotJson(plain, friend, localDeviceId) ?: continue
+                        if (latestForFriend == null || parsed.timestampMs >= latestForFriend.timestampMs) {
+                            latestForFriend = parsed
                         }
                     }
                     latestForFriend?.let { out += it }

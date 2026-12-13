@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tsuro.weights.data.LivePartnerSnapshot
 import com.tsuro.weights.domain.FloorCatalog
 import com.tsuro.weights.domain.HangboardEngine
 import com.tsuro.weights.domain.PlannerEngine
@@ -462,6 +464,17 @@ fun BriefingStage(
     val readiness = sess.readiness
     val isClimber = ScienceEngine.isClimberAthlete(state.athlete)
     val fingerRec = remember(state.athlete) { HangboardEngine.recommendFingerProtocol(state.athlete) }
+    val partnerSnaps by viewModel.partnerLiveSnapshots.collectAsState()
+    val nowMs = System.currentTimeMillis()
+    val activePartnerSnap = remember(partnerSnaps, state.partner) {
+        val fresh = partnerSnaps.filter { nowMs - it.timestampMs < 45 * 60_000L }
+        fresh.firstOrNull { state.partner.pairSecret.isNotBlank() && it.pairSecret == state.partner.pairSecret }
+            ?: fresh.maxByOrNull { it.timestampMs }
+    }
+    val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
+    val planMatchesPartner = activePartnerSnap != null &&
+        activePartnerSnap.planStationIds.isNotEmpty() &&
+        activePartnerSnap.planStationIds == myPlanIds
 
     Column(
         modifier = Modifier
@@ -531,6 +544,65 @@ fun BriefingStage(
                         fontWeight = FontWeight.SemiBold,
                         color = c.accent,
                     )
+                }
+            }
+        }
+
+        // Live 2-Phone Partner Sync Banner (shows immediately when your partner is active or Partner Mode is ON)
+        if (activePartnerSnap != null || state.partner.enabled) {
+            Surface(
+                shape = RoundedCornerShape(13.dp),
+                color = if (planMatchesPartner) c.successSoft else c.tealSoft,
+                border = BorderStroke(1.dp, if (planMatchesPartner) c.success else c.teal),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val headline = when {
+                            planMatchesPartner && activePartnerSnap != null ->
+                                "🟢 Synced w/ ${activePartnerSnap.friendName} · Exact same ${myPlanIds.size} stations"
+                            activePartnerSnap != null ->
+                                "👥 ${activePartnerSnap.friendName} is training · ${activePartnerSnap.splitName.ifBlank { "Workout" }}"
+                            else ->
+                                "👥 Partner Mode (${state.partner.name}) · Broadcasting your ${myPlanIds.size} stations"
+                        }
+                        val sub = when {
+                            planMatchesPartner && activePartnerSnap != null -> {
+                                val stLabel = activePartnerSnap.stationName.ifBlank { "Step ${activePartnerSnap.stepIndex + 1}" }
+                                "Your own weights · ${activePartnerSnap.friendName} is on $stLabel"
+                            }
+                            activePartnerSnap != null && activePartnerSnap.planStationIds.isNotEmpty() ->
+                                "${activePartnerSnap.planStationIds.size} stations · Tap Match to share exact stations with your own weights"
+                            else ->
+                                "Have ${state.partner.name} open Weights and tap Match Stations"
+                        }
+                        Text(
+                            text = headline,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (planMatchesPartner) c.success else c.teal,
+                        )
+                        Text(
+                            text = sub,
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                        )
+                    }
+                    if (activePartnerSnap != null && !planMatchesPartner && activePartnerSnap.planStationIds.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = { viewModel.syncWorkoutToPartner(activePartnerSnap) },
+                            colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = c.bg),
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(9.dp),
+                        ) {
+                            Text("Match →", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
                 }
             }
         }
@@ -824,6 +896,13 @@ fun ActiveDeckStage(
     val nextSetIndex = step.sets.indexOfFirst { !it.done }
     val activeSet = step.sets.getOrNull(nextSetIndex)
     val isResting = state.timer.running && state.timer.mode == "rest"
+    val partnerSnaps by viewModel.partnerLiveSnapshots.collectAsState()
+    val activePartnerSnap = remember(partnerSnaps, state.partner, timerRemainingSec) {
+        val now = System.currentTimeMillis()
+        val fresh = partnerSnaps.filter { now - it.timestampMs < 45 * 60_000L }
+        fresh.firstOrNull { state.partner.pairSecret.isNotBlank() && it.pairSecret == state.partner.pairSecret }
+            ?: if (state.partner.enabled) fresh.maxByOrNull { it.timestampMs } else null
+    }
 
     Column(
         modifier = Modifier
@@ -941,26 +1020,100 @@ fun ActiveDeckStage(
                     }
                 }
 
-                // Co-Located Partner Strip
-                step.partner?.let { p ->
+                // Live 2-Phone Partner Strip (real station, set/rest status, and 1-tap sync if plan changed)
+                if (state.partner.enabled || activePartnerSnap != null) {
+                    val snap = activePartnerSnap
+                    val myPlanIds = sess.steps.map { it.stationId }
+                    val planDiverged = snap != null && snap.planStationIds.isNotEmpty() && snap.planStationIds != myPlanIds
+                    val sameStation = snap != null && (snap.stationId == step.stationId || (snap.stationId.isBlank() && snap.stepIndex == sess.currentStepIndex))
+                    val partnerStepInMyPlan = snap?.stationId?.takeIf { it.isNotBlank() }?.let { pid ->
+                        sess.steps.indexOfFirst { it.stationId == pid && !it.done }.takeIf { it >= 0 }
+                    }
+                    val stripBg = when {
+                        sameStation -> c.successSoft
+                        snap != null -> c.tealSoft
+                        else -> c.surface2
+                    }
+                    val stripBorder = when {
+                        sameStation -> c.success.copy(alpha = 0.55f)
+                        snap != null -> c.teal.copy(alpha = 0.55f)
+                        else -> c.border
+                    }
+                    val stripFg = if (sameStation) c.success else c.teal
+
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = c.tealSoft,
-                        border = BorderStroke(1.dp, c.teal.copy(alpha = 0.5f)),
+                        color = stripBg,
+                        border = BorderStroke(1.dp, stripBorder),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        val pText = if (p.shared) {
-                            "🔄 Share w/ ${p.name} · ${p.prescription}"
-                        } else {
-                            "👥 ${p.name}: ${p.stationName} (${p.distanceM.toInt()}m away) · ${p.prescription}"
-                        }
-                        Text(
-                            text = pText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.teal,
+                        Row(
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                        )
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val pText = if (snap != null) {
+                                val restRem = snap.restEndMs?.let { ((it - System.currentTimeMillis()) / 1000L).toInt() }?.takeIf { it > 0 }
+                                val restStr = restRem?.let { " · Resting ${it / 60}:${String.format(Locale.US, "%02d", it % 60)}" } ?: ""
+                                val setStr = if (snap.setsTotal > 0) " · Set ${snap.setsDone}/${snap.setsTotal}" else ""
+                                if (sameStation) {
+                                    "🟢 ${snap.friendName} is here$setStr$restStr"
+                                } else {
+                                    val pName = snap.stationName.ifBlank {
+                                        FloorCatalog.getMachineById(snap.stationId)?.shortName ?: "Step ${snap.stepIndex + 1}"
+                                    }
+                                    val dist = if (snap.stationId.isNotBlank()) {
+                                        FloorCatalog.walkingDistanceMeters(step.stationId, snap.stationId, state.floorOverrides)
+                                    } else {
+                                        0
+                                    }
+                                    val distStr = if (dist > 0) " (${dist}m)" else ""
+                                    "🟡 ${snap.friendName}: $pName$distStr$setStr$restStr"
+                                }
+                            } else {
+                                val rx = step.partner?.prescription ?: "Work in together (+20s shared rest)"
+                                "👥 w/ ${state.partner.name} · $rx"
+                            }
+                            Text(
+                                text = pText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = stripFg,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (planDiverged && snap != null) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = c.teal,
+                                    modifier = Modifier.clickable { viewModel.syncWorkoutToPartner(snap) },
+                                ) {
+                                    Text(
+                                        text = "Match",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = c.bg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            } else if (!sameStation && partnerStepInMyPlan != null) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = c.surface1,
+                                    border = BorderStroke(1.dp, c.teal),
+                                    modifier = Modifier.clickable { viewModel.jumpToStep(partnerStepInMyPlan) },
+                                ) {
+                                    Text(
+                                        text = "Join →",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.teal,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
