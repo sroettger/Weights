@@ -5,6 +5,7 @@ import com.tsuro.weights.model.LiftRecord
 import com.tsuro.weights.model.ReadinessSnapshot
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
@@ -162,21 +163,32 @@ object ScienceEngine {
         12.5, 15.0, 17.5, 20.0, 22.5, 25.0, 27.5, 30.0, 32.5, 35.0,
     )
 
+    /**
+     * Photo-verified Matrix Ultra G7 10-lb plate KG stickers (verified from Manegg Motion G7-S23 Shoulder Press):
+     * 10 lb = 4.5 kg (top head plate), then integer-rounded plates:
+     * 9, 14, 18, 23, 27, 32, 36, 41, 45, 50, 54, 59, 63, 68, 72, 77, 81, 86, 90 (and 95, 99, 104, 108 on 24-plate stacks).
+     */
+    private fun matrixUltra10LbPins(count: Int): List<Double> =
+        List(count) { i ->
+            val n = i + 1
+            if (n == 1) 4.5 else ceil(n * 4.5)
+        }
+
     val MATRIX_STACK_PINS: Map<String, List<Double>> = mapOf(
-        // Matrix Ultra G7-S78 Glute: 14 × 10 lb (4.5 kg) = 63 kg / 140 lbs (+ top dial 1.1 / 2.3 / 3.4 kg → 66.4 kg)
-        "ultra_63" to List(14) { (it + 1) * 4.5 },
-        // Matrix Ultra 90 kg / 200 lb machines (G7-S21, S23, S40, S55, S72, S74, S75): 20 × 4.5 kg (+ dial → 93.4 kg)
-        "ultra_90" to List(20) { (it + 1) * 4.5 },
-        // Matrix Ultra 108 kg / 240 lb machines (G7-S13, S33, S34, S51, S52, S71): 24 × 4.5 kg (+ dial → 111.4 kg)
-        "ultra_108" to List(24) { (it + 1) * 4.5 },
-        // Matrix Ultra G7-S42 Triceps Press (120 kg / 265 lbs): official Matrix spec 16 upper × 4.5 kg + 7 lower × 6.8 kg (+ dial → 123.4 kg)
+        // Matrix Ultra G7-S78 Glute: 14 × 10 lb (4.5, 9, 14, ..., 63 kg / 140 lbs) + top dial 1.1 / 2.3 / 3.4 kg → 66.4 kg
+        "ultra_63" to matrixUltra10LbPins(14),
+        // Matrix Ultra 90 kg / 200 lb machines (G7-S21, S23, S40, S55, S72, S74, S75): photo-verified 4.5, 9, 14, 18, 23, ..., 90 kg (+ dial → 93.4 kg)
+        "ultra_90" to matrixUltra10LbPins(20),
+        // Matrix Ultra 108 kg / 240 lb machines (G7-S13, S33, S34, S51, S52, S71): 24 × 10 lb (4.5, 9, 14, ..., 108 kg + dial → 111.4 kg)
+        "ultra_108" to matrixUltra10LbPins(24),
+        // Matrix Ultra G7-S42 Triceps Press (120 kg / 265 lbs): 16 upper × 10 lb (4.5..72 kg) + 7 lower × 15 lb (79..120 kg) + dial → 123.4 kg
         "ultra_120" to (
-            List(16) { (it + 1) * 4.5 } +
-                listOf(78.8, 85.6, 92.4, 99.2, 106.0, 112.8, 120.0)
+            matrixUltra10LbPins(16) +
+                listOf(79.0, 86.0, 93.0, 100.0, 107.0, 113.0, 120.0)
             ),
-        // Matrix Ultra G7-S22 Pec Fly / Rear Delt (135 kg / 300 lbs): 20 plates in 53" shroud = 10 × 4.5 kg + 10 × 9.0 kg (+ dial → 138.4 kg)
+        // Matrix Ultra G7-S22 Pec Fly / Rear Delt (135 kg / 300 lbs): 10 × 10 lb (4.5..45 kg) + 10 × 20 lb (54..135 kg) + dial → 138.4 kg
         "ultra_135" to (
-            List(10) { (it + 1) * 4.5 } +
+            matrixUltra10LbPins(10) +
                 List(10) { 45.0 + (it + 1) * 9.0 }
             ),
         // Matrix Ultra G7-S70 Seated Leg Press (180 kg / 400 lbs): 20 × 9.0 kg (+ top dial 2.3 / 4.5 / 6.8 kg → 186.8 kg)
@@ -188,8 +200,8 @@ object ScienceEngine {
             4.5, 11.0, 18.0, 25.0, 32.0, 39.0, 45.0,
             52.0, 59.0, 66.0, 73.0, 79.0, 86.0, 93.0, 100.0, 107.0, 113.0, 120.0, 127.0, 134.0,
         ),
-        // MG-5STACK Triceps Pushdown tower: 20 × 4.5 kg = 90 kg / 200 lbs (+ 2.3 kg rubber add-on → 92.3 kg)
-        "magnum_triceps" to List(20) { (it + 1) * 4.5 },
+        // MG-5STACK Triceps Pushdown tower: 20 × 10 lb = 90 kg / 200 lbs (+ 2.3 kg rubber add-on → 92.3 kg)
+        "magnum_triceps" to matrixUltra10LbPins(20),
         // MG-5STACK Adjustable Pulley & MG-924 Cable Crossover (2:1 ratio): 20 plates 2.3..45.0 kg effective (+ 1.1 kg eff rubber → 46.1 kg)
         "crossover_2to1" to listOf(
             2.3, 4.5, 6.8, 9.0, 11.3, 13.5, 15.8, 18.0, 20.3, 22.5, 24.8, 27.0, 29.3, 31.5, 33.8, 36.0, 38.3, 40.5, 42.8, 45.0,
@@ -199,7 +211,7 @@ object ScienceEngine {
             2.3, 4.5, 6.8, 9.0, 11.3, 13.5, 15.8, 18.0, 20.3, 22.5, 24.8, 27.0, 29.3, 31.5, 33.8, 36.0, 38.3, 40.5, 42.8, 45.0, 47.5,
         ),
         // Legacy aliases kept for backwards compatibility
-        "ultra_standard" to List(24) { (it + 1) * 4.5 },
+        "ultra_standard" to matrixUltra10LbPins(24),
         "ultra_leg_press" to List(20) { (it + 1) * 9.0 },
     )
 
@@ -458,7 +470,12 @@ object ScienceEngine {
             return "Each side: $plates · (${formatLoadWithUnit(total, unit)} total)"
         }
         val entry = findNearestLadderEntry(machine, displayedKg) ?: return formatLoadWithUnit(displayedKg, unit)
+        val isUltraHeadPlate = machine.stackMode.startsWith("ultra_") && abs(entry.pin - 4.5) < 0.05
         return when {
+            isUltraHeadPlate && entry.addonKg <= 0.01 ->
+                "Top plate only (no pin · 4.5 kg)"
+            isUltraHeadPlate ->
+                "Top plate (4.5 kg) · top dial ${formatKgNumber(entry.addonKg)} kg (${formatLoadWithUnit(entry.kg, unit)})"
             entry.addonKg <= 0.01 -> "Pin at ${formatKgNumber(entry.pin)} kg"
             machine.stackMode == "magnum_heavy" || machine.stackMode == "magnum_triceps" ->
                 "Pin at ${formatKgNumber(entry.pin)} + ${entry.addons}×2.3 kg rubber (${formatLoadWithUnit(entry.kg, unit)})"

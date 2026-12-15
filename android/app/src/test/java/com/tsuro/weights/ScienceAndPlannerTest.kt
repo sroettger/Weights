@@ -538,21 +538,39 @@ class ScienceAndPlannerTest {
         fun mainPins(id: String) = ScienceEngine.getMachineLoadLadder(FloorCatalog.getMachineById(id)!!, mainPinOnly = true).map { it.kg }
 
         // Exact verified Matrix Ultra G7-S stack caps & mixed upper/lower plate profiles
-        assertEquals(66.4, maxKg("m_glute_kickback"), 0.01) // G7-S78: 14×4.5 + 3.4
-        assertEquals(93.4, maxKg("m_shoulder_press"), 0.01) // G7-S23: 20×4.5 + 3.4
-        assertEquals(93.4, maxKg("m_leg_curl"), 0.01)       // G7-S72: 20×4.5 + 3.4
-        assertEquals(111.4, maxKg("m_chest_press"), 0.01)   // G7-S13: 24×4.5 + 3.4
-        assertEquals(111.4, maxKg("m_lower_back"), 0.01)    // G7-S52: 24×4.5 + 3.4
+        assertEquals(66.4, maxKg("m_glute_kickback"), 0.01) // G7-S78: 14×10 lb (63 kg) + 3.4
+        assertEquals(93.4, maxKg("m_shoulder_press"), 0.01) // G7-S23: 20×10 lb (90 kg) + 3.4
+        assertEquals(93.4, maxKg("m_leg_curl"), 0.01)       // G7-S72: 20×10 lb (90 kg) + 3.4
+        assertEquals(111.4, maxKg("m_chest_press"), 0.01)   // G7-S13: 24×10 lb (108 kg) + 3.4
+        assertEquals(111.4, maxKg("m_lower_back"), 0.01)    // G7-S52: 24×10 lb (108 kg) + 3.4
 
-        // G7-S42 Triceps Press: 16×4.5 kg (4.5..72) + 7×6.8 kg (78.8..120) + 3.4 dial = 123.4 kg
+        // Photo-verified Matrix Ultra G7-S23 Shoulder Press 200 lb / 90 kg stack stickers + top dial (0 / 1.1 / 2.3 / 3.4)
+        val shoulderPress = FloorCatalog.getMachineById("m_shoulder_press")!!
+        val shoulderPins = mainPins("m_shoulder_press")
+        assertEquals(
+            listOf(
+                4.5, 9.0, 14.0, 18.0, 23.0, 27.0, 32.0, 36.0, 41.0, 45.0,
+                50.0, 54.0, 59.0, 63.0, 68.0, 72.0, 77.0, 81.0, 86.0, 90.0,
+            ),
+            shoulderPins,
+        )
+        assertFalse(shoulderPins.contains(13.5))
+        assertFalse(shoulderPins.contains(22.5))
+        assertFalse(shoulderPins.contains(40.5))
+        assertEquals(23.0, ScienceEngine.snapMachineLoadKg(shoulderPress, 22.5), 0.01)
+        assertEquals(14.0, ScienceEngine.snapMachineLoadKg(shoulderPress, 13.5, mainPinOnly = true), 0.01)
+        assertEquals("Pin at 23 · top dial 1.1 kg (24.1 kg)", ScienceEngine.describeMachineSetupLoad(shoulderPress, 24.1))
+        assertEquals("Top plate only (no pin · 4.5 kg)", ScienceEngine.describeMachineSetupLoad(shoulderPress, 4.5))
+
+        // G7-S42 Triceps Press: 16×10 lb (4.5..72 kg) + 7×15 lb (79..120 kg) + 3.4 dial = 123.4 kg
         val tricepsPins = mainPins("m_triceps_press")
         assertEquals(23, tricepsPins.size)
         assertTrue(tricepsPins.contains(72.0))
-        assertTrue(tricepsPins.contains(78.8))
+        assertTrue(tricepsPins.contains(79.0))
         assertFalse(tricepsPins.contains(76.5))
         assertEquals(123.4, maxKg("m_triceps_press"), 0.01)
 
-        // G7-S22 Pec Fly / Rear Delt: 10×4.5 kg (4.5..45) + 10×9.0 kg (54..135) + 3.4 dial = 138.4 kg
+        // G7-S22 Pec Fly / Rear Delt: 10×10 lb (4.5..45 kg) + 10×20 lb (54..135 kg) + 3.4 dial = 138.4 kg
         val flyPins = mainPins("m_butterfly")
         assertEquals(20, flyPins.size)
         assertTrue(flyPins.contains(45.0))
