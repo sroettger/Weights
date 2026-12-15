@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,6 +48,13 @@ class AiCoachPrefs(context: Context) {
 
 class GeminiCoachException(message: String) : Exception(message)
 
+/** A Gemini model returned by the API key's `models.list` endpoint that supports `generateContent`. */
+data class GeminiModelOption(
+    val id: String,
+    val displayName: String = "",
+    val description: String = "",
+)
+
 /** Calls the Gemini API with the user's key and returns a schema-constrained [AiTweakPlan]. */
 class GeminiCoachClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -59,6 +67,76 @@ class GeminiCoachClient(
         val SUGGESTED_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash")
         private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
         private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
+
+        private val NON_TEXT_MODEL_KEYWORDS = listOf(
+            "embedding", "imagen", "veo", "aqa", "tts", "transcribe",
+            "-image", "image-", "lyria", "robotics", "computer-use",
+            "deep-research", "nano-banana", "live", "audio", "magenta", "decision",
+        )
+        private val VERSION_REGEX = Regex("""(?:gemini|gemma)-(\d+)(?:\.(\d+))?""")
+        private val PINNED_SNAPSHOT_REGEX = Regex("""-(?:\d{3}|\d{2}-\d{4}|\d{4}-\d{2}-\d{2}|\d{4})$""")
+
+        /** Parses a single `v1beta/models` response page into filtered options + optional `nextPageToken`. */
+        fun parseModelsListPage(body: String): Pair<List<GeminiModelOption>, String?> {
+            val root = json.parseToJsonElement(body).jsonObject
+            val nextPageToken = root["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val items = root["models"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val methods = obj["supportedGenerationMethods"]?.jsonArray
+                    ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    .orEmpty()
+                if ("generateContent" !in methods) return@mapNotNull null
+                val rawName = obj["name"]?.jsonPrimitive?.content.orEmpty().trim()
+                val id = rawName.removePrefix("models/")
+                if (id.isBlank()) return@mapNotNull null
+                val lower = id.lowercase()
+                if (NON_TEXT_MODEL_KEYWORDS.any { it in lower }) return@mapNotNull null
+                val displayName = obj["displayName"]?.jsonPrimitive?.content.orEmpty().trim()
+                val description = obj["description"]?.jsonPrimitive?.content.orEmpty().trim()
+                GeminiModelOption(id = id, displayName = displayName.ifBlank { id }, description = description)
+            }
+            return items to nextPageToken
+        }
+
+        /** Deduplicates and sorts available text models so newest Gemini models appear first. */
+        fun sortAndDedupeModels(models: List<GeminiModelOption>): List<GeminiModelOption> {
+            return models
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareBy<GeminiModelOption>(
+                        { opt ->
+                            val l = opt.id.lowercase()
+                            when {
+                                l.startsWith("gemini-") -> 0
+                                l.startsWith("gemma-") -> 1
+                                else -> 2
+                            }
+                        },
+                        { opt ->
+                            val m = VERSION_REGEX.find(opt.id.lowercase())
+                            -(m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0)
+                        },
+                        { opt ->
+                            val m = VERSION_REGEX.find(opt.id.lowercase())
+                            -(m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0)
+                        },
+                        { opt -> if (PINNED_SNAPSHOT_REGEX.containsMatchIn(opt.id.lowercase())) 1 else 0 },
+                        { opt ->
+                            val l = opt.id.lowercase()
+                            when {
+                                "-exp" in l -> 2
+                                "-preview" in l -> 1
+                                else -> 0
+                            }
+                        },
+                        { it.id.lowercase() },
+                    ),
+                )
+        }
+
+        /** Parses, filters, deduplicates, and sorts a `v1beta/models` JSON response. */
+        fun parseModelsListResponse(body: String): List<GeminiModelOption> =
+            sortAndDedupeModels(parseModelsListPage(body).first)
 
         private val SYSTEM_PROMPT = """
             You are the in-app strength & conditioning coach of a gym workout app. The athlete types a short note
@@ -173,6 +251,43 @@ class GeminiCoachClient(
             if (withSchema) put("responseSchema", RESPONSE_SCHEMA)
         }
     }.toString()
+
+    /** Fetches all text-generation models accessible to [apiKey] from `v1beta/models`. */
+    suspend fun listModels(apiKey: String): List<GeminiModelOption> =
+        withContext(Dispatchers.IO) {
+            val trimmedKey = apiKey.trim()
+            if (trimmedKey.isBlank()) throw GeminiCoachException("No Gemini API key set")
+            val collected = mutableListOf<GeminiModelOption>()
+            var pageToken: String? = null
+            var pages = 0
+            while (pages < 3) {
+                pages++
+                val urlBuilder = ENDPOINT.toHttpUrl().newBuilder()
+                    .addQueryParameter("pageSize", "200")
+                if (!pageToken.isNullOrBlank()) {
+                    urlBuilder.addQueryParameter("pageToken", pageToken)
+                }
+                val req = Request.Builder()
+                    .url(urlBuilder.build())
+                    .header("x-goog-api-key", trimmedKey)
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = runCatching {
+                            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                        }.getOrNull() ?: "HTTP ${resp.code}"
+                        throw GeminiCoachException(friendly(resp.code, errMsg))
+                    }
+                    val (pageItems, nextToken) = parseModelsListPage(body)
+                    collected += pageItems
+                    pageToken = nextToken
+                }
+                if (pageToken.isNullOrBlank()) break
+            }
+            sortAndDedupeModels(collected)
+        }
 
     suspend fun interpret(apiKey: String, model: String, userText: String, context: String): AiTweakPlan =
         withContext(Dispatchers.IO) {

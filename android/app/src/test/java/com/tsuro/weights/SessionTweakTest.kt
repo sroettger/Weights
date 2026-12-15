@@ -219,6 +219,47 @@ class SessionTweakTest {
     }
 
     @Test
+    fun geminiModelsListFiltersNonTextAndSortsNewestFirst() {
+        val body = """
+            {
+              "models": [
+                {"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent","countTokens"]},
+                {"name":"models/gemini-3.5-flash-lite","displayName":"Gemini 3.5 Flash-Lite","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash","displayName":"Gemini 3.8 Flash","description":"Fast multimodal model","supportedGenerationMethods":["generateContent","countTokens"]},
+                {"name":"models/gemini-3.8-flash-001","displayName":"Gemini 3.8 Flash 001","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemma-4-31b-it","displayName":"Gemma 4 31B IT","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash-tts","displayName":"Gemini 3.8 Flash TTS","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-embedding-2","displayName":"Gemini Embedding 2","supportedGenerationMethods":["embedContent"]},
+                {"name":"models/imagen-4.0-generate-001","displayName":"Imagen 4.0","supportedGenerationMethods":["predict"]},
+                {"name":"models/gemini-3.5-flash-image","displayName":"Gemini 3.5 Flash Image","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash","displayName":"Gemini 3.8 Flash Dup","supportedGenerationMethods":["generateContent"]}
+              ],
+              "nextPageToken": "page_2_tok"
+            }
+        """.trimIndent()
+
+        val (rawPage, token) = GeminiCoachClient.parseModelsListPage(body)
+        assertEquals("page_2_tok", token)
+        assertTrue(rawPage.none { it.id.contains("tts") || it.id.contains("embedding") || it.id.contains("imagen") || it.id.contains("image") })
+
+        val sorted = GeminiCoachClient.parseModelsListResponse(body)
+        assertEquals(
+            listOf(
+                "gemini-4-neon",
+                "gemini-3.8-flash",
+                "gemini-3.8-flash-001",
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-pro",
+                "gemma-4-31b-it",
+            ),
+            sorted.map { it.id },
+        )
+        assertEquals("Gemini 3.8 Flash", sorted.first { it.id == "gemini-3.8-flash" }.displayName)
+        assertEquals("Fast multimodal model", sorted.first { it.id == "gemini-3.8-flash" }.description)
+    }
+
+    @Test
     fun describeDiffIsHonest() {
         val st = baseState()
         val a = PlannerEngine.createDynamicSession(st, nowMs = now)

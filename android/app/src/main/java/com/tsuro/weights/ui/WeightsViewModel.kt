@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tsuro.weights.data.AiCoachPrefs
 import com.tsuro.weights.data.GeminiCoachClient
+import com.tsuro.weights.data.GeminiModelOption
 import com.tsuro.weights.data.GoogleCloudSyncClient
 import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.data.HealthConnectUiState
@@ -89,6 +90,15 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private val _aiModel = MutableStateFlow(aiPrefs.model)
     val aiModel: StateFlow<String> = _aiModel.asStateFlow()
 
+    private val _aiAvailableModels = MutableStateFlow<List<GeminiModelOption>>(emptyList())
+    val aiAvailableModels: StateFlow<List<GeminiModelOption>> = _aiAvailableModels.asStateFlow()
+
+    private val _aiModelsLoading = MutableStateFlow(false)
+    val aiModelsLoading: StateFlow<Boolean> = _aiModelsLoading.asStateFlow()
+
+    private val _aiModelsError = MutableStateFlow<String?>(null)
+    val aiModelsError: StateFlow<String?> = _aiModelsError.asStateFlow()
+
     private val _timerRemainingSec = MutableStateFlow(0)
     val timerRemainingSec: StateFlow<Int> = _timerRemainingSec.asStateFlow()
 
@@ -103,6 +113,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     var isAppForegrounded: Boolean = true
     private var toastJob: Job? = null
+    private var aiModelsJob: Job? = null
     private var lastTickedSecond: Int = -1
     private var lastVo2SegmentKey: String = ""
     private var lastVo2SegTickSecond: Int = -1
@@ -212,6 +223,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             refreshHealthConnectState(autoSyncIfStale = false)
         } else if (name == "partner") {
             refreshPartnerSnapshots()
+        } else if (name == "settings" && aiPrefs.apiKey.isNotBlank() && _aiAvailableModels.value.isEmpty() && !_aiModelsLoading.value) {
+            fetchAvailableAiModels()
         }
     }
 
@@ -675,17 +688,57 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun fetchAvailableAiModels(overrideKey: String? = null) {
+        val key = overrideKey?.trim()?.takeIf { it.isNotBlank() } ?: aiPrefs.apiKey
+        if (key.isBlank()) {
+            _aiModelsError.value = "Enter or save a Gemini API key first"
+            return
+        }
+        aiModelsJob?.cancel()
+        aiModelsJob = viewModelScope.launch {
+            _aiModelsLoading.value = true
+            _aiModelsError.value = null
+            runCatching { geminiCoach.listModels(key) }
+                .onSuccess { models ->
+                    _aiAvailableModels.value = models
+                    if (models.isEmpty()) {
+                        _aiModelsError.value = "No generateContent models returned for this key"
+                    }
+                }
+                .onFailure { err ->
+                    _aiModelsError.value = err.message ?: "Could not load models"
+                }
+            _aiModelsLoading.value = false
+        }
+    }
+
+    fun selectAiModel(modelId: String) {
+        val cleaned = modelId.trim().removePrefix("models/")
+        if (cleaned.isBlank()) return
+        aiPrefs.model = cleaned
+        _aiModel.value = aiPrefs.model
+        showToast("Gemini model: ${aiPrefs.model}")
+    }
+
     fun saveAiSettings(apiKey: String?, model: String) {
+        val hadKey = aiPrefs.apiKey
         if (apiKey != null) aiPrefs.apiKey = apiKey
-        aiPrefs.model = model
+        aiPrefs.model = model.trim().removePrefix("models/")
         _aiKeySet.value = aiPrefs.apiKey.isNotBlank()
         _aiModel.value = aiPrefs.model
         showToast(if (_aiKeySet.value) "Gemini coach ready (${aiPrefs.model})" else "Saved · coach uses the offline parser")
+        if (apiKey != null && apiKey.isNotBlank() && (apiKey.trim() != hadKey || _aiAvailableModels.value.isEmpty())) {
+            fetchAvailableAiModels(apiKey)
+        }
     }
 
     fun clearAiKey() {
+        aiModelsJob?.cancel()
         aiPrefs.apiKey = ""
         _aiKeySet.value = false
+        _aiAvailableModels.value = emptyList()
+        _aiModelsError.value = null
+        _aiModelsLoading.value = false
         showToast("Removed Gemini API key from this device")
     }
 

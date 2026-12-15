@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsuro.weights.data.GeminiCoachClient
@@ -709,8 +711,40 @@ private fun AiCoachSettingsCard(viewModel: WeightsViewModel) {
     val context = LocalContext.current
     val aiKeySet by viewModel.aiKeySet.collectAsState()
     val aiModel by viewModel.aiModel.collectAsState()
+    val availableModels by viewModel.aiAvailableModels.collectAsState()
+    val modelsLoading by viewModel.aiModelsLoading.collectAsState()
+    val modelsError by viewModel.aiModelsError.collectAsState()
+
     var keyInput by remember { mutableStateOf("") }
     var modelInput by remember(aiModel) { mutableStateOf(aiModel) }
+    var modelSearch by remember { mutableStateOf("") }
+    var showAllModels by remember { mutableStateOf(false) }
+
+    LaunchedEffect(aiKeySet) {
+        if (aiKeySet && availableModels.isEmpty() && !modelsLoading && modelsError == null) {
+            viewModel.fetchAvailableAiModels()
+        }
+    }
+
+    val canFetchModels = !modelsLoading && (aiKeySet || keyInput.isNotBlank())
+    val normalizedQuery = modelSearch.trim().lowercase()
+    val filteredModels = remember(availableModels, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) availableModels
+        else availableModels.filter { opt ->
+            opt.id.lowercase().contains(normalizedQuery) ||
+                opt.displayName.lowercase().contains(normalizedQuery) ||
+                opt.description.lowercase().contains(normalizedQuery)
+        }
+    }
+    val visibleModels = remember(filteredModels, showAllModels, normalizedQuery, aiModel) {
+        if (showAllModels || normalizedQuery.isNotEmpty() || filteredModels.size <= 8) {
+            filteredModels
+        } else {
+            val head = filteredModels.take(8)
+            val selected = filteredModels.firstOrNull { it.id == aiModel }
+            if (selected != null && head.none { it.id == selected.id }) head + selected else head
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -718,10 +752,11 @@ private fun AiCoachSettingsCard(viewModel: WeightsViewModel) {
         border = BorderStroke(1.dp, c.borderStrong),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text("AI COACH · GEMINI", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
             Text(
-                if (aiKeySet) "✓ API key saved on this device" else "Paste your own Gemini API key to let the coach understand free text. Without a key an offline parser is used.",
+                if (aiKeySet) "✓ API key saved on this device · Active model: $aiModel"
+                else "Paste your own Gemini API key to load your available models and let the coach understand free text. Without a key an offline parser is used.",
                 fontSize = 12.sp,
                 color = if (aiKeySet) c.success else c.textSecondary,
             )
@@ -734,19 +769,10 @@ private fun AiCoachSettingsCard(viewModel: WeightsViewModel) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = modelInput,
-                onValueChange = { modelInput = it },
-                label = { Text("Model") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                GeminiCoachClient.SUGGESTED_MODELS.forEach { m ->
-                    DeckChip(label = m, selected = modelInput == m) { modelInput = m }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Button(
                     onClick = {
                         viewModel.saveAiSettings(keyInput.takeIf { it.isNotBlank() }, modelInput)
@@ -757,12 +783,192 @@ private fun AiCoachSettingsCard(viewModel: WeightsViewModel) {
                 ) {
                     Text("Save", fontWeight = FontWeight.Bold)
                 }
+                OutlinedButton(
+                    onClick = { viewModel.fetchAvailableAiModels(keyInput.takeIf { it.isNotBlank() }) },
+                    enabled = canFetchModels,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    if (modelsLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = c.accent,
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Loading…", color = c.textSecondary)
+                    } else {
+                        Text(
+                            if (availableModels.isEmpty()) "Load models" else "↻ Refresh models",
+                            color = if (canFetchModels) c.teal else c.textMuted,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 if (aiKeySet) {
-                    OutlinedButton(onClick = { viewModel.clearAiKey() }, shape = RoundedCornerShape(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.clearAiKey()
+                            modelSearch = ""
+                            showAllModels = false
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
                         Text("Remove key", color = c.textSecondary)
                     }
                 }
             }
+
+            if (modelsError != null) {
+                Text(modelsError!!, fontSize = 12.sp, color = c.danger)
+            }
+
+            if (availableModels.isNotEmpty()) {
+                HorizontalDivider(color = c.border)
+                Text(
+                    "MODELS AVAILABLE FOR YOUR KEY (${availableModels.size})",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = c.textMuted,
+                )
+                if (availableModels.none { it.id == aiModel }) {
+                    Text(
+                        "Current model \"$aiModel\" wasn't listed for this key — tap a model below to switch.",
+                        fontSize = 11.sp,
+                        color = c.warning,
+                    )
+                }
+                if (availableModels.size > 6) {
+                    OutlinedTextField(
+                        value = modelSearch,
+                        onValueChange = { modelSearch = it },
+                        label = { Text("Filter models (e.g. flash, pro, 2.5, 3.8)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (visibleModels.isEmpty()) {
+                    Text(
+                        "No models match \"$modelSearch\".",
+                        fontSize = 12.sp,
+                        color = c.textMuted,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        visibleModels.forEach { opt ->
+                            val isSelected = opt.id == aiModel
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) c.accentSoft else c.surface2,
+                                border = BorderStroke(
+                                    if (isSelected) 1.5.dp else 1.dp,
+                                    if (isSelected) c.accent else c.border,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        modelInput = opt.id
+                                        if (keyInput.isNotBlank()) {
+                                            viewModel.saveAiSettings(keyInput, opt.id)
+                                            keyInput = ""
+                                        } else {
+                                            viewModel.selectAiModel(opt.id)
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            opt.displayName,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) c.accent else c.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            opt.id,
+                                            style = TabularMonoStyle,
+                                            fontSize = 11.sp,
+                                            color = c.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (opt.description.isNotBlank() && opt.description != opt.displayName) {
+                                            Text(
+                                                opt.description,
+                                                fontSize = 11.sp,
+                                                color = c.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        if (isSelected) "✓ Active" else "Select",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) c.accent else c.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (normalizedQuery.isEmpty() && filteredModels.size > 8) {
+                        TextButton(
+                            onClick = { showAllModels = !showAllModels },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                if (showAllModels) "Show fewer models" else "Show all ${filteredModels.size} models",
+                                color = c.teal,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    GeminiCoachClient.SUGGESTED_MODELS.forEach { m ->
+                        DeckChip(label = m, selected = modelInput == m) {
+                            modelInput = m
+                            if (aiKeySet && keyInput.isBlank()) {
+                                viewModel.selectAiModel(m)
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = modelInput,
+                onValueChange = { modelInput = it },
+                label = { Text("Custom model ID") },
+                singleLine = true,
+                trailingIcon = {
+                    val trimmed = modelInput.trim().removePrefix("models/")
+                    if (trimmed.isNotBlank() && trimmed != aiModel) {
+                        TextButton(
+                            onClick = {
+                                if (keyInput.isNotBlank()) {
+                                    viewModel.saveAiSettings(keyInput, trimmed)
+                                    keyInput = ""
+                                } else {
+                                    viewModel.selectAiModel(trimmed)
+                                }
+                            },
+                        ) {
+                            Text("Apply", color = c.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
             TextButton(onClick = { launchBrowserOrCustomTab(context, "https://aistudio.google.com/apikey") }) {
                 Text("Get a free key in Google AI Studio →", color = c.teal, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
