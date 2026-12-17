@@ -2216,6 +2216,7 @@ private fun MetricPill(text: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
@@ -2281,14 +2282,22 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
         // Paired Partners (Live Status + 1-Tap Broadcast or Match)
         if (state.friends.isNotEmpty()) {
             Text("PAIRED GYM PARTNERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+            val mySetCounts = state.activeSession?.steps
+                ?.filter { it.type == "lift" }
+                ?.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+                .orEmpty()
+            val myTotalSets = mySetCounts.values.sum()
+            val myEstMin = state.activeSession?.estimatedMin ?: state.athlete.targetMinutes
             state.friends.forEach { fr ->
                 val snap = liveSnaps.firstOrNull { it.pairSecret == fr.pairSecret }
                 val isFresh = snap != null && (nowMs - snap.timestampMs < 45 * 60_000L)
                 val isActivePartner = state.partner.enabled &&
                     (state.partner.pairSecret == fr.pairSecret || state.partner.name.equals(fr.name, ignoreCase = true))
-                val isMatched = isFresh && snap != null &&
+                val stationsMatch = isFresh && snap != null &&
                     snap.planStationIds.isNotEmpty() &&
                     snap.planStationIds == myPlanIds
+                val setsMatch = snap == null || snap.planSetCounts.isEmpty() || mySetCounts == snap.planSetCounts
+                val isMatched = stationsMatch && setsMatch
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -2327,8 +2336,13 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
                                 FloorCatalog.getMachineById(snap.stationId)?.shortName ?: "Step ${snap.stepIndex + 1}"
                             }
                             val setStr = if (snap.setsTotal > 0) " · Set ${snap.setsDone}/${snap.setsTotal}" else ""
+                            val partnerTotalSets = snap.planSetCounts.values.sum()
+                            val paceStr = buildString {
+                                if (partnerTotalSets > 0) append(" · $partnerTotalSets sets")
+                                if (snap.estimatedMin > 0) append(" (~${snap.estimatedMin}m)")
+                            }
                             Text(
-                                text = "● Live ($ageStr): ${snap.splitName.ifBlank { "Workout" }} · On $curStationLabel$setStr",
+                                text = "● Live ($ageStr): ${snap.splitName.ifBlank { "Workout" }}$paceStr · On $curStationLabel$setStr",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isMatched) c.success else c.teal,
@@ -2336,7 +2350,8 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
 
                             if (snap.planStationIds.isNotEmpty()) {
                                 val stationNames = snap.planStationIds.mapIndexed { i, id ->
-                                    "${i + 1}. ${FloorCatalog.getMachineById(id)?.shortName ?: id}"
+                                    val sc = snap.planSetCounts[id]?.let { " (${it}s)" } ?: ""
+                                    "${i + 1}. ${FloorCatalog.getMachineById(id)?.shortName ?: id}$sc"
                                 }.joinToString(" → ")
                                 Text(
                                     text = stationNames,
@@ -2352,7 +2367,7 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "✓ Your workout matches ${fr.name}'s exact ${myPlanIds.size} stations (with your own weights)",
+                                        text = "✓ Synced: same ${myPlanIds.size} stations & $myTotalSets sets (~${myEstMin}m) · your own weights",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = c.success,
@@ -2366,11 +2381,31 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
+                                    val setsLabel = if (partnerTotalSets > 0) " & $partnerTotalSets Sets" else ""
                                     Text(
-                                        "Match ${fr.name}'s ${snap.planStationIds.size} Stations (My Weights) →",
+                                        "Match ${fr.name}'s ${snap.planStationIds.size} Stations$setsLabel (My Weights) →",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.sp,
                                     )
+                                }
+                                Text(
+                                    text = "Or pick a shared max time (equalizes sets & broadcasts to ${fr.name}):",
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(30, 45, 60, 75).forEach { capMin ->
+                                        DeckChip(label = "Fit ${capMin}m", selected = false) {
+                                            viewModel.syncWorkoutToPartner(
+                                                snap = snap,
+                                                sharedMaxMinutes = capMin,
+                                                matchPartnerSets = false,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         } else {

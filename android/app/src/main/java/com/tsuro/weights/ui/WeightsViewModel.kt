@@ -1479,18 +1479,39 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         togglePartnerMode(enabled = true, partnerName = friend.name, pairSecret = friend.pairSecret)
     }
 
-    fun syncWorkoutToPartner(snap: LivePartnerSnapshot) {
+    fun syncWorkoutToPartner(
+        snap: LivePartnerSnapshot,
+        sharedMaxMinutes: Int? = null,
+        fixedSetsPerLift: Int? = null,
+        matchPartnerSets: Boolean = true,
+        startImmediately: Boolean = false,
+    ) {
         val cur = _state.value
-        val syncedSession = PlannerEngine.buildSyncedPartnerSession(
+        val now = System.currentTimeMillis()
+        val effectiveSharedMin = sharedMaxMinutes ?: snap.sharedTimeMin
+        val builtSession = PlannerEngine.buildSyncedPartnerSession(
             state = cur,
             partnerName = snap.friendName,
             pairSecret = snap.pairSecret,
             partnerSplitId = snap.splitId,
             partnerSplitName = snap.splitName,
-            partnerStationIds = snap.planStationIds,
+            partnerStationIds = snap.planStationIds.ifEmpty { cur.activeSession?.steps?.map { it.stationId }.orEmpty() },
+            partnerSetCounts = snap.planSetCounts,
+            sharedMaxMinutes = effectiveSharedMin,
+            fixedSetsPerLift = fixedSetsPerLift,
+            matchPartnerSets = matchPartnerSets,
             partnerCardioMode = snap.cardioMode,
             partnerCardioMin = snap.cardioMin,
+            nowMs = now,
         )
+        val syncedSession = if (startImmediately && builtSession.phase == "briefing") {
+            builtSession.copy(
+                phase = "active",
+                startedAt = builtSession.startedAt ?: now,
+            )
+        } else {
+            builtSession
+        }
         val nextPartner = cur.partner.copy(
             enabled = true,
             name = snap.friendName,
@@ -1505,7 +1526,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(next)
         broadcastPartnerSnapshot(next)
         refreshPartnerSnapshots()
-        showToast("Synced ${syncedSession.steps.size} stations with ${snap.friendName} (your own weights)")
+        val totalSets = syncedSession.steps.filter { it.type == "lift" }.sumOf { st -> st.sets.count { it.kind == "work" } }
+        val timeNote = effectiveSharedMin?.let { " · ${it}m cap" } ?: ""
+        showToast("Synced w/ ${snap.friendName}: $totalSets sets$timeNote (your weights)")
     }
 
     fun refreshPartnerSnapshots() {

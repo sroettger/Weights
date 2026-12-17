@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -75,6 +76,7 @@ import com.tsuro.weights.ui.WeightsViewModel
 import com.tsuro.weights.ui.theme.LocalDeckColors
 import com.tsuro.weights.ui.theme.TabularMonoStyle
 import java.util.Locale
+import kotlin.math.abs
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -472,9 +474,29 @@ fun BriefingStage(
             ?: fresh.maxByOrNull { it.timestampMs }
     }
     val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
-    val planMatchesPartner = activePartnerSnap != null &&
+    val mySetCounts = remember(sess.steps) {
+        sess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+    }
+    val myTotalSets = remember(mySetCounts) { mySetCounts.values.sum() }
+    val partnerTotalSets = remember(activePartnerSnap) { activePartnerSnap?.planSetCounts?.values?.sum() ?: 0 }
+    val stationsMatch = activePartnerSnap != null &&
         activePartnerSnap.planStationIds.isNotEmpty() &&
         activePartnerSnap.planStationIds == myPlanIds
+    val setsMatch = activePartnerSnap == null ||
+        activePartnerSnap.planSetCounts.isEmpty() ||
+        mySetCounts == activePartnerSnap.planSetCounts
+    val planMatchesPartner = stationsMatch && setsMatch
+    val timeDiffMin = if (activePartnerSnap != null && activePartnerSnap.estimatedMin > 0) {
+        abs(sess.estimatedMin - activePartnerSnap.estimatedMin)
+    } else {
+        0
+    }
+    val hasBigPacingDiff = activePartnerSnap != null &&
+        activePartnerSnap.planStationIds.isNotEmpty() &&
+        (timeDiffMin >= 10 || (partnerTotalSets > 0 && abs(myTotalSets - partnerTotalSets) >= 2))
+
+    var showPacingDialog by remember { mutableStateOf(false) }
+    var pacingDialogStartsWorkout by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -564,21 +586,29 @@ fun BriefingStage(
                     Column(modifier = Modifier.weight(1f)) {
                         val headline = when {
                             planMatchesPartner && activePartnerSnap != null ->
-                                "🟢 Synced w/ ${activePartnerSnap.friendName} · Exact same ${myPlanIds.size} stations"
+                                "🟢 Synced w/ ${activePartnerSnap.friendName} · Same ${myPlanIds.size} stations & $myTotalSets sets"
+                            activePartnerSnap?.sharedTimeMin != null ->
+                                "👥 ${activePartnerSnap.friendName} set shared ${activePartnerSnap.sharedTimeMin}m plan (${partnerTotalSets} sets)"
+                            activePartnerSnap != null && hasBigPacingDiff ->
+                                "⏱️ Pacing mismatch · ${activePartnerSnap.friendName}: ${partnerTotalSets} sets (~${activePartnerSnap.estimatedMin}m) vs You: $myTotalSets sets (~${sess.estimatedMin}m)"
                             activePartnerSnap != null ->
                                 "👥 ${activePartnerSnap.friendName} is training · ${activePartnerSnap.splitName.ifBlank { "Workout" }}"
                             else ->
-                                "👥 Partner Mode (${state.partner.name}) · Broadcasting your ${myPlanIds.size} stations"
+                                "👥 Partner Mode (${state.partner.name}) · Broadcasting ${myPlanIds.size} stations ($myTotalSets sets · ~${sess.estimatedMin}m)"
                         }
                         val sub = when {
                             planMatchesPartner && activePartnerSnap != null -> {
                                 val stLabel = activePartnerSnap.stationName.ifBlank { "Step ${activePartnerSnap.stepIndex + 1}" }
-                                "Your own weights · ${activePartnerSnap.friendName} is on $stLabel"
+                                "Your own weights · ~${sess.estimatedMin}m · ${activePartnerSnap.friendName} is on $stLabel"
                             }
+                            activePartnerSnap?.sharedTimeMin != null ->
+                                "Tap Match to share exact stations & sets with your own weights"
+                            activePartnerSnap != null && hasBigPacingDiff ->
+                                "Pick a shared max time & equal sets so neither partner waits"
                             activePartnerSnap != null && activePartnerSnap.planStationIds.isNotEmpty() ->
-                                "${activePartnerSnap.planStationIds.size} stations · Tap Match to share exact stations with your own weights"
+                                "${activePartnerSnap.planStationIds.size} stations · Tap Match to share stations & sets (your weights)"
                             else ->
-                                "Have ${state.partner.name} open Weights and tap Match Stations"
+                                "Have ${state.partner.name} open Weights and tap Match"
                         }
                         Text(
                             text = headline,
@@ -594,13 +624,25 @@ fun BriefingStage(
                     }
                     if (activePartnerSnap != null && !planMatchesPartner && activePartnerSnap.planStationIds.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))
+                        val openPacingPrompt = hasBigPacingDiff && activePartnerSnap.sharedTimeMin == null
                         Button(
-                            onClick = { viewModel.syncWorkoutToPartner(activePartnerSnap) },
+                            onClick = {
+                                if (openPacingPrompt) {
+                                    pacingDialogStartsWorkout = false
+                                    showPacingDialog = true
+                                } else {
+                                    viewModel.syncWorkoutToPartner(activePartnerSnap)
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = c.bg),
                             contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(9.dp),
                         ) {
-                            Text("Match →", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(
+                                if (openPacingPrompt) "Sync Pace →" else "Match →",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
                         }
                     }
                 }
@@ -722,15 +764,27 @@ fun BriefingStage(
                 Text(if (sess.tweaks.isDefault) "Tweak" else "Tweak •", color = c.text, fontWeight = FontWeight.Bold)
             }
 
+            val hasProgress = sess.startedAt != null || sess.steps.any { it.done || it.sets.any { s -> s.done } }
             Button(
-                onClick = { viewModel.startOrResumeWorkout() },
+                onClick = {
+                    val shouldPromptPartnerPacing = !hasProgress &&
+                        activePartnerSnap != null &&
+                        activePartnerSnap.planStationIds.isNotEmpty() &&
+                        !planMatchesPartner &&
+                        (hasBigPacingDiff || (state.partner.enabled && !stationsMatch))
+                    if (shouldPromptPartnerPacing) {
+                        pacingDialogStartsWorkout = true
+                        showPacingDialog = true
+                    } else {
+                        viewModel.startOrResumeWorkout()
+                    }
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .weight(0.64f)
                     .height(50.dp),
             ) {
-                val hasProgress = sess.startedAt != null || sess.steps.any { it.done || it.sets.any { s -> s.done } }
                 Text(
                     text = if (hasProgress) "Resume Workout →" else "Start Workout →",
                     fontWeight = FontWeight.ExtraBold,
@@ -739,6 +793,197 @@ fun BriefingStage(
             }
         }
     }
+
+    if (showPacingDialog && activePartnerSnap != null) {
+        PartnerPacingDialog(
+            myEstimatedMin = sess.estimatedMin,
+            myTotalSets = myTotalSets,
+            snap = activePartnerSnap,
+            startOnConfirm = pacingDialogStartsWorkout,
+            onDismiss = { showPacingDialog = false },
+            onStartAnyway = {
+                showPacingDialog = false
+                viewModel.startOrResumeWorkout()
+            },
+            onApply = { sharedMaxMin, fixedSets, matchPartnerSets ->
+                showPacingDialog = false
+                viewModel.syncWorkoutToPartner(
+                    snap = activePartnerSnap,
+                    sharedMaxMinutes = sharedMaxMin,
+                    fixedSetsPerLift = fixedSets,
+                    matchPartnerSets = matchPartnerSets,
+                    startImmediately = pacingDialogStartsWorkout,
+                )
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PartnerPacingDialog(
+    myEstimatedMin: Int,
+    myTotalSets: Int,
+    snap: LivePartnerSnapshot,
+    startOnConfirm: Boolean,
+    onDismiss: () -> Unit,
+    onStartAnyway: () -> Unit,
+    onApply: (sharedMaxMin: Int?, fixedSets: Int?, matchPartnerSets: Boolean) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val partnerTotalSets = snap.planSetCounts.values.sum()
+    val partnerEstMin = snap.estimatedMin.takeIf { it > 0 } ?: myEstimatedMin
+    val defaultSharedMin = remember(myEstimatedMin, partnerEstMin, snap.sharedTimeMin) {
+        val raw = snap.sharedTimeMin ?: ((myEstimatedMin + partnerEstMin) / 2)
+        listOf(30, 45, 60, 75, 90).minByOrNull { abs(it - raw) } ?: 60
+    }
+    var selectedMin by remember(snap.planVersion) { mutableIntStateOf(defaultSharedMin) }
+    // "fit_time" | "partner_sets" | "fixed_2" | "fixed_3" | "fixed_4"
+    var paceMode by remember(snap.planVersion) {
+        mutableStateOf(if (snap.sharedTimeMin != null) "partner_sets" else "fit_time")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface1,
+        title = {
+            Text(
+                text = "Sync Pacing w/ ${snap.friendName}",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 18.sp,
+                color = c.text,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.surface2,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "You: $myTotalSets work sets (~${myEstimatedMin} min)",
+                            style = TabularMonoStyle,
+                            fontSize = 12.sp,
+                            color = c.text,
+                        )
+                        Text(
+                            text = "${snap.friendName}: ${if (partnerTotalSets > 0) "$partnerTotalSets work sets" else "${snap.planStationIds.size} stations"}${if (snap.estimatedMin > 0) " (~${snap.estimatedMin} min)" else ""}",
+                            style = TabularMonoStyle,
+                            fontSize = 12.sp,
+                            color = c.teal,
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Set a shared max time & matching sets so you move through every station together (with your own weights).",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
+                )
+
+                Text("SHARED MAX TIME", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(30, 45, 60, 75, 90).forEach { mins ->
+                        val active = paceMode != "partner_sets" && selectedMin == mins
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (active) c.accent else c.surface2,
+                            border = BorderStroke(1.dp, if (active) c.accent else c.borderStrong),
+                            modifier = Modifier.clickable {
+                                selectedMin = mins
+                                if (paceMode == "partner_sets") paceMode = "fit_time"
+                            },
+                        ) {
+                            Text(
+                                text = "${mins}m",
+                                style = TabularMonoStyle,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) c.accentFg else c.text,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text("SETS PER STATION", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val modes = buildList {
+                        add("fit_time" to "Auto-fit to ${selectedMin}m")
+                        add("fixed_2" to "2 sets each")
+                        add("fixed_3" to "3 sets each")
+                        add("fixed_4" to "4 sets each")
+                        if (partnerTotalSets > 0) {
+                            add("partner_sets" to "Match ${snap.friendName} ($partnerTotalSets)")
+                        }
+                    }
+                    modes.forEach { (id, label) ->
+                        val active = paceMode == id
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (active) c.tealSoft else c.surface2,
+                            border = BorderStroke(1.dp, if (active) c.teal else c.borderStrong),
+                            modifier = Modifier.clickable { paceMode = id },
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) c.teal else c.textSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Your phone broadcasts the shared plan immediately — ${snap.friendName} just taps Match to sync to the exact same sets.",
+                    fontSize = 11.sp,
+                    color = c.textMuted,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    when (paceMode) {
+                        "partner_sets" -> onApply(snap.sharedTimeMin, null, true)
+                        "fixed_2" -> onApply(selectedMin, 2, false)
+                        "fixed_3" -> onApply(selectedMin, 3, false)
+                        "fixed_4" -> onApply(selectedMin, 4, false)
+                        else -> onApply(selectedMin, null, false)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(
+                    if (startOnConfirm) "Sync & Start →" else "Apply & Broadcast →",
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = if (startOnConfirm) onStartAnyway else onDismiss) {
+                Text(
+                    if (startOnConfirm) "Start Anyway" else "Cancel",
+                    color = c.textSecondary,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -1074,7 +1319,19 @@ fun ActiveDeckStage(
                 if (state.partner.enabled || activePartnerSnap != null) {
                     val snap = activePartnerSnap
                     val myPlanIds = sess.steps.map { it.stationId }
-                    val planDiverged = snap != null && snap.planStationIds.isNotEmpty() && snap.planStationIds != myPlanIds
+                    val mySetCounts = sess.steps
+                        .filter { it.type == "lift" }
+                        .associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+                    val setsDiverged = snap != null &&
+                        snap.planSetCounts.isNotEmpty() &&
+                        snap.planSetCounts.any { (stId, pSets) ->
+                            val myStep = sess.steps.firstOrNull { it.stationId == stId }
+                            myStep != null && !myStep.done && (mySetCounts[stId] ?: 0) != pSets
+                        }
+                    val planDiverged = snap != null && (
+                        (snap.planStationIds.isNotEmpty() && snap.planStationIds != myPlanIds) ||
+                            setsDiverged
+                        )
                     val sameStation = snap != null && (snap.stationId == step.stationId || (snap.stationId.isBlank() && snap.stepIndex == sess.currentStepIndex))
                     val partnerStepInMyPlan = snap?.stationId?.takeIf { it.isNotBlank() }?.let { pid ->
                         sess.steps.indexOfFirst { it.stationId == pid && !it.done }.takeIf { it >= 0 }

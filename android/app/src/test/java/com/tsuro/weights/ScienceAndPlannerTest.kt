@@ -1017,4 +1017,98 @@ class ScienceAndPlannerTest {
         // With 0 RIR on early-failure sets, median e1RM is 29.3*(1+5/30) ≈ 34.18 -> blended 50/50 with 44.0 ≈ 39.1 (well below 44.0!)
         assertTrue("Expected e1RM (${rec3.e1rm}) < 40.5 after severe miss", rec3.e1rm < 40.5)
     }
+
+    @Test
+    fun partnerSyncMatchesSetCountsAndSharedMaxTime() {
+        val now = 1_765_000_000_000L
+        val secret = "PAIRPACE123456"
+        val stephenLifts = ScienceEngine.buildSeedLifts(now)
+        val yoshimiLifts = ScienceEngine.buildPersonalizedInitialLifts(54.0, "moderate")
+
+        val yoshimiBase = WeightsState(
+            partner = com.tsuro.weights.model.PartnerProfile(enabled = true, name = "Stephen", pairSecret = secret),
+            partnerSync = com.tsuro.weights.model.PartnerSyncMeta(deviceId = "dev_yoshimi"),
+            athlete = AthleteProfile(onboarded = true, name = "Yoshimi", bodyweightKg = 54.0, targetMinutes = 75, lifts = yoshimiLifts),
+        )
+        val yoshimiSess = PlannerEngine.createDynamicSession(
+            yoshimiBase,
+            requestedSplitId = "upper_push_pull",
+            nowMs = now,
+            tweaks = com.tsuro.weights.model.SessionTweaks(durationMin = 75),
+        )
+        val yoshimiState = yoshimiBase.copy(activeSession = yoshimiSess)
+
+        // 1. Snapshot carries exact per-station set counts, estimatedMin, and sharedTimeMin
+        val client = GoogleCloudSyncClient()
+        val raw = client.encodePartnerSnapshotJson(yoshimiState, now)
+        val friendEntry = com.tsuro.weights.model.FriendEntry(id = "fr_y", name = "Yoshimi", pairSecret = secret)
+        val snap = client.parsePartnerSnapshotJson(raw, friendEntry, localDeviceId = "dev_stephen")!!
+        val yoshimiSets = yoshimiSess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+        assertEquals(yoshimiSets, snap.planSetCounts)
+        assertEquals(yoshimiSess.estimatedMin, snap.estimatedMin)
+        assertEquals(75, snap.sharedTimeMin)
+
+        // 2. Stephen (climber with shorter default) syncs to Yoshimi's exact sets -> exact same set count on EVERY lift!
+        val stephenState = WeightsState(
+            partnerSync = com.tsuro.weights.model.PartnerSyncMeta(deviceId = "dev_stephen"),
+            athlete = AthleteProfile(onboarded = true, name = "Stephen", bodyweightKg = 70.0, climberMode = true, targetMinutes = 40, lifts = stephenLifts),
+        )
+        val matchedExact = PlannerEngine.buildSyncedPartnerSession(
+            state = stephenState,
+            partnerName = snap.friendName,
+            pairSecret = snap.pairSecret,
+            partnerSplitId = snap.splitId,
+            partnerSplitName = snap.splitName,
+            partnerStationIds = snap.planStationIds,
+            partnerSetCounts = snap.planSetCounts,
+            nowMs = now,
+        )
+        val stephenMatchedSets = matchedExact.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+        assertEquals(yoshimiSets, stephenMatchedSets)
+
+        // 3. Stephen instead picks a shared 45m max time -> equalized sets fit cleanly inside ~45m and broadcast back to Yoshimi
+        val shared45 = PlannerEngine.buildSyncedPartnerSession(
+            state = stephenState,
+            partnerName = snap.friendName,
+            pairSecret = snap.pairSecret,
+            partnerSplitId = snap.splitId,
+            partnerSplitName = snap.splitName,
+            partnerStationIds = snap.planStationIds,
+            sharedMaxMinutes = 45,
+            matchPartnerSets = false,
+            nowMs = now,
+        )
+        assertEquals(45, shared45.tweaks.durationMin)
+        assertTrue("Expected shared45 (${shared45.estimatedMin}m) < yoshimi (${yoshimiSess.estimatedMin}m)", shared45.estimatedMin < yoshimiSess.estimatedMin)
+        val shared45Sets = shared45.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+        assertEquals(shared45Sets, shared45.tweaks.setCountOverrides)
+
+        // When Yoshimi accepts Stephen's 45m broadcast, BOTH have identical stations & identical sets per station!
+        val stephenSnap = client.parsePartnerSnapshotJson(
+            client.encodePartnerSnapshotJson(
+                stephenState.copy(
+                    partner = com.tsuro.weights.model.PartnerProfile(enabled = true, name = "Yoshimi", pairSecret = secret),
+                    activeSession = shared45,
+                ),
+                now + 1000L,
+            ),
+            com.tsuro.weights.model.FriendEntry(id = "fr_s", name = "Stephen", pairSecret = secret),
+            localDeviceId = "dev_yoshimi",
+        )!!
+        assertEquals(45, stephenSnap.sharedTimeMin)
+        val yoshimiAccepted = PlannerEngine.buildSyncedPartnerSession(
+            state = yoshimiState.copy(activeSession = null),
+            partnerName = stephenSnap.friendName,
+            pairSecret = stephenSnap.pairSecret,
+            partnerSplitId = stephenSnap.splitId,
+            partnerSplitName = stephenSnap.splitName,
+            partnerStationIds = stephenSnap.planStationIds,
+            partnerSetCounts = stephenSnap.planSetCounts,
+            sharedMaxMinutes = stephenSnap.sharedTimeMin,
+            matchPartnerSets = true,
+            nowMs = now + 2000L,
+        )
+        val yoshimiFinalSets = yoshimiAccepted.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+        assertEquals(shared45Sets, yoshimiFinalSets)
+    }
 }

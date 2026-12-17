@@ -1090,6 +1090,25 @@ object PlannerEngine {
      * while calculating YOUR OWN personalized working weights, warm-ups, rep targets, and RIR.
      * Any steps you have already completed or started today are preserved.
      */
+    private fun adjustStepWorkSetCount(step: WorkoutStep, targetWorkSets: Int): WorkoutStep {
+        val desired = targetWorkSets.coerceIn(1, 8)
+        var cur = step
+        var curWork = cur.sets.count { it.kind == "work" }
+        while (curWork < desired) {
+            val next = addWorkSet(cur)
+            if (next == cur) break
+            cur = next
+            curWork++
+        }
+        while (curWork > desired) {
+            val next = removeLastWorkSet(cur)
+            if (next == cur) break
+            cur = next
+            curWork--
+        }
+        return cur
+    }
+
     fun buildSyncedPartnerSession(
         state: WeightsState,
         partnerName: String,
@@ -1097,6 +1116,10 @@ object PlannerEngine {
         partnerSplitId: String,
         partnerSplitName: String,
         partnerStationIds: List<String>,
+        partnerSetCounts: Map<String, Int> = emptyMap(),
+        sharedMaxMinutes: Int? = null,
+        fixedSetsPerLift: Int? = null,
+        matchPartnerSets: Boolean = true,
         partnerCardioMode: String = "zone2",
         partnerCardioMin: Int = 12,
         nowMs: Long = System.currentTimeMillis(),
@@ -1124,10 +1147,22 @@ object PlannerEngine {
 
         val firstCardioIdx = validMachines.indexOfFirst { it.loadType == "cardio" }
         val lastCardioIdx = validMachines.indexOfLast { it.loadType == "cardio" }
+        val effectiveTargetMin = sharedMaxMinutes?.coerceIn(MIN_SESSION_MIN, MAX_SESSION_MIN) ?: athlete.targetMinutes
 
         val builtSteps = validMachines.mapIndexed { idx, m ->
-            keptByStation[m.id]?.let { return@mapIndexed it }
-            if (m.loadType == "cardio") {
+            val kept = keptByStation[m.id]
+            if (kept != null) {
+                if (!kept.done && kept.type == "lift") {
+                    val desiredSets = when {
+                        fixedSetsPerLift != null -> fixedSetsPerLift
+                        sharedMaxMinutes == null && matchPartnerSets -> partnerSetCounts[m.id]
+                        else -> null
+                    }
+                    if (desiredSets != null) adjustStepWorkSetCount(kept, desiredSets) else kept
+                } else {
+                    kept
+                }
+            } else if (m.loadType == "cardio") {
                 val isWarmup = idx == 0 && idx == firstCardioIdx && validMachines.size > 1
                 if (isWarmup) {
                     WorkoutStep(
@@ -1149,7 +1184,92 @@ object PlannerEngine {
                     buildZone2Step(m, partnerCardioMin.coerceIn(6, 35))
                 }
             } else {
-                buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, athlete.targetMinutes, activePains)
+                val baseLift = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, effectiveTargetMin, activePains)
+                val desiredSets = when {
+                    fixedSetsPerLift != null -> fixedSetsPerLift
+                    matchPartnerSets && partnerSetCounts[m.id] != null -> partnerSetCounts[m.id]
+                    sharedMaxMinutes != null -> if (sharedMaxMinutes <= 35) 2 else 3
+                    else -> null
+                }
+                if (desiredSets != null) adjustStepWorkSetCount(baseLift, desiredSets) else baseLift
+            }
+        }.toMutableList()
+
+        // When a shared max time is explicitly chosen (without locking a fixed set count or matching partner's exact sets),
+        // equalize working sets across undone lifts so both partners finish every machine together inside the budget.
+        val shouldAutoFitSets = sharedMaxMinutes != null && fixedSetsPerLift == null && !(matchPartnerSets && partnerSetCounts.isNotEmpty())
+        if (shouldAutoFitSets) {
+            val budget = effectiveTargetMin
+            fun workCount(st: WorkoutStep) = st.sets.count { it.kind == "work" }
+            fun isCompound(st: WorkoutStep) = FloorCatalog.getMachineById(st.stationId)?.compound == true
+
+            var guard = 0
+            while (estimateSessionMinutes(builtSteps) > budget + 2 && guard++ < 24) {
+                val trimIdx = builtSteps.indices
+                    .filter { i -> builtSteps[i].type == "lift" && !builtSteps[i].done && workCount(builtSteps[i]) > 2 }
+                    .maxWithOrNull(compareBy<Int> { workCount(builtSteps[it]) }.thenBy { if (isCompound(builtSteps[it])) 0 else 1 })
+                if (trimIdx != null) {
+                    val before = builtSteps[trimIdx]
+                    val trimmed = removeLastWorkSet(before)
+                    if (trimmed != before) {
+                        builtSteps[trimIdx] = trimmed
+                        continue
+                    }
+                }
+                val cardioIdx = builtSteps.indexOfLast { it.type == "cardio" && !it.done }
+                if (cardioIdx >= 0) {
+                    val cs = builtSteps[cardioIdx]
+                    if (cs.cardioMode == "zone2" && cs.durationSec > 8 * 60) {
+                        builtSteps[cardioIdx] = cs.copy(durationSec = max(8 * 60, cs.durationSec - 120))
+                        continue
+                    }
+                    if (cs.cardioMode == "vo2_4x3" && cs.durationSec > 12 * 60) {
+                        val cm = FloorCatalog.getMachineById(cs.stationId)
+                        if (cm != null) {
+                            builtSteps[cardioIdx] = buildVo2Step(cm, rounds = 3)
+                            continue
+                        }
+                    }
+                }
+                break
+            }
+
+            guard = 0
+            while (budget - estimateSessionMinutes(builtSteps) > 4 && guard++ < 24) {
+                val growIdx = builtSteps.indices
+                    .filter { i ->
+                        val st = builtSteps[i]
+                        val m = FloorCatalog.getMachineById(st.stationId)
+                        st.type == "lift" && !st.done && m != null && m.id != "m_lower_back" && workCount(st) < 4
+                    }
+                    .minWithOrNull(compareBy<Int> { workCount(builtSteps[it]) }.thenBy { if (isCompound(builtSteps[it])) 0 else 1 })
+                if (growIdx != null) {
+                    val before = builtSteps[growIdx]
+                    builtSteps[growIdx] = addWorkSet(before)
+                    if (estimateSessionMinutes(builtSteps) > budget + 3) {
+                        builtSteps[growIdx] = before
+                        break
+                    }
+                    continue
+                }
+                val cardioIdx = builtSteps.indexOfLast { it.type == "cardio" && !it.done }
+                if (cardioIdx >= 0 && builtSteps[cardioIdx].cardioMode == "zone2" && builtSteps[cardioIdx].durationSec < 20 * 60) {
+                    val cs = builtSteps[cardioIdx]
+                    builtSteps[cardioIdx] = cs.copy(durationSec = cs.durationSec + 120)
+                    continue
+                }
+                break
+            }
+        } else if (sharedMaxMinutes != null && fixedSetsPerLift != null) {
+            val cardioIdx = builtSteps.indexOfLast { it.type == "cardio" && !it.done }
+            var guard = 0
+            while (cardioIdx >= 0 && estimateSessionMinutes(builtSteps) > effectiveTargetMin + 3 && guard++ < 8) {
+                val cs = builtSteps[cardioIdx]
+                if (cs.cardioMode == "zone2" && cs.durationSec > 8 * 60) {
+                    builtSteps[cardioIdx] = cs.copy(durationSec = max(8 * 60, cs.durationSec - 120))
+                } else {
+                    break
+                }
             }
         }
 
@@ -1161,8 +1281,21 @@ object PlannerEngine {
         val finalSteps = attachCoLocatedPartnerSteps(builtSteps, partnerProfile, state.floorOverrides)
         val tpl = SPLIT_TEMPLATES[partnerSplitId]
         val liftOrder = finalSteps.filter { it.type == "lift" }.map { it.stationId }.distinct()
+        val matchedSetMap = finalSteps
+            .filter { it.type == "lift" }
+            .associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
         val firstUndoneIdx = finalSteps.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: 0
         val keepActivePhase = old != null && old.phase != "briefing" && old.phase != "summary"
+        val finalEstMin = estimateSessionMinutes(finalSteps)
+        val totalMatchedWorkSets = matchedSetMap.values.sum()
+        val adaptationNote = when {
+            sharedMaxMinutes != null ->
+                "Synced with ${partnerProfile.name} · ${sharedMaxMinutes}m cap ($totalMatchedWorkSets shared sets, your own weights)"
+            matchPartnerSets && partnerSetCounts.isNotEmpty() ->
+                "Matched ${partnerProfile.name}'s ${finalSteps.size} stations & $totalMatchedWorkSets sets (your own weights)"
+            else ->
+                "Matched ${partnerProfile.name}'s ${finalSteps.size} stations (personalized loads)"
+        }
 
         return WorkoutSession(
             id = old?.id?.ifBlank { null } ?: "sess_${nowMs}_${UUID.randomUUID().toString().take(6)}",
@@ -1172,7 +1305,7 @@ object PlannerEngine {
             splitId = tpl?.id ?: partnerSplitId.ifBlank { old?.splitId ?: "upper_push_pull" },
             splitCode = tpl?.code ?: "SYNC",
             splitName = partnerSplitName.ifBlank { tpl?.name ?: "Synced Partner Workout" },
-            splitReason = "Synced with ${partnerProfile.name} · exact same stations, your own weights",
+            splitReason = "Synced with ${partnerProfile.name} · exact same stations & sets, your own weights",
             mesoWeek = meso.week,
             mesoBlock = meso.block,
             mesoName = meso.name,
@@ -1181,15 +1314,17 @@ object PlannerEngine {
             isDeload = meso.deload,
             isDiscounted = readiness.loadMult < 0.99 || rustMult < 0.99,
             readiness = readiness,
-            durationTargetMin = athlete.targetMinutes,
-            estimatedMin = estimateSessionMinutes(finalSteps),
+            durationTargetMin = effectiveTargetMin,
+            estimatedMin = finalEstMin,
             currentStepIndex = if (keepActivePhase) firstUndoneIdx else 0,
-            adaptations = listOf("Matched ${partnerProfile.name}'s ${finalSteps.size} stations (personalized loads)"),
+            adaptations = listOf(adaptationNote),
             steps = finalSteps,
             activeGroupSecret = pairSecret.ifBlank { null },
             tweaks = SessionTweaks(
+                durationMin = sharedMaxMinutes,
                 splitId = tpl?.id,
                 customOrder = liftOrder,
+                setCountOverrides = if (matchPartnerSets || sharedMaxMinutes != null || fixedSetsPerLift != null) matchedSetMap else emptyMap(),
             ),
         )
     }

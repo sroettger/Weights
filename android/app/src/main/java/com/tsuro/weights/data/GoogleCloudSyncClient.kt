@@ -67,6 +67,10 @@ data class LivePartnerSnapshot(
     val setsTotal: Int = 0,
     val restEndMs: Long? = null,
     val planStationIds: List<String> = emptyList(),
+    val planSetCounts: Map<String, Int> = emptyMap(),
+    val estimatedMin: Int = 0,
+    val durationTargetMin: Int = 0,
+    val sharedTimeMin: Int? = null,
     val cardioMode: String = "zone2",
     val cardioMin: Int = 12,
     val planVersion: Long = 0L,
@@ -395,6 +399,13 @@ class GoogleCloudSyncClient(
             null
         }
         val planIds = sess?.steps?.map { it.stationId }.orEmpty()
+        val planSets = sess?.steps
+            ?.filter { it.type == "lift" }
+            ?.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+            .orEmpty()
+        val estMin = sess?.estimatedMin ?: 0
+        val targetMin = sess?.durationTargetMin ?: state.athlete.targetMinutes
+        val sharedTimeMin = if (state.partner.enabled) sess?.tweaks?.durationMin else null
         val cardioStep = sess?.steps?.lastOrNull { it.type == "cardio" }
         val cardioMode = cardioStep?.cardioMode?.ifBlank { "zone2" } ?: "zone2"
         val cardioMin = ((cardioStep?.durationSec ?: (12 * 60)) / 60).coerceIn(5, 45)
@@ -416,6 +427,10 @@ class GoogleCloudSyncClient(
             append("\"setsTotal\":$setsTotal,")
             if (restEndMs != null) append("\"restEndMs\":$restEndMs,")
             append("\"plan\":${WeightsJson.encodeToString(planIds)},")
+            append("\"planSets\":${WeightsJson.encodeToString(planSets)},")
+            append("\"estMin\":$estMin,")
+            append("\"targetMin\":$targetMin,")
+            if (sharedTimeMin != null) append("\"sharedTimeMin\":$sharedTimeMin,")
             append("\"cardioMode\":${WeightsJson.encodeToString(cardioMode)},")
             append("\"cardioMin\":$cardioMin,")
             append("\"planVersion\":$planVersion,")
@@ -443,6 +458,12 @@ class GoogleCloudSyncClient(
         val planIds = runCatching {
             inner["plan"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.filter { it.isNotBlank() }
         }.getOrNull().orEmpty()
+        val planSets = runCatching {
+            inner["planSets"]?.jsonObject?.entries?.mapNotNull { (k, v) ->
+                val n = v.jsonPrimitive.intOrNull
+                if (k.isNotBlank() && n != null && n in 1..8) k to n else null
+            }?.toMap()
+        }.getOrNull().orEmpty()
         return LivePartnerSnapshot(
             pairSecret = friend.pairSecret,
             friendName = senderName,
@@ -456,6 +477,10 @@ class GoogleCloudSyncClient(
             setsTotal = inner["setsTotal"]?.jsonPrimitive?.intOrNull ?: 0,
             restEndMs = inner["restEndMs"]?.jsonPrimitive?.longOrNull,
             planStationIds = planIds,
+            planSetCounts = planSets,
+            estimatedMin = inner["estMin"]?.jsonPrimitive?.intOrNull ?: 0,
+            durationTargetMin = inner["targetMin"]?.jsonPrimitive?.intOrNull ?: 0,
+            sharedTimeMin = inner["sharedTimeMin"]?.jsonPrimitive?.intOrNull,
             cardioMode = inner["cardioMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "zone2" },
             cardioMin = inner["cardioMin"]?.jsonPrimitive?.intOrNull ?: 12,
             planVersion = inner["planVersion"]?.jsonPrimitive?.longOrNull ?: ts,
