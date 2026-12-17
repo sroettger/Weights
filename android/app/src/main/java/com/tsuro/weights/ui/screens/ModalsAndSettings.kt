@@ -1074,12 +1074,38 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "STEP ${idx + 1}/${sess.steps.size} · ${step.stationName.uppercase()}",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = c.warning,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "STEP ${idx + 1}/${sess.steps.size} · ${step.stationName.uppercase()}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = c.warning,
+                modifier = Modifier.weight(1f),
+            )
+            if (!isCardioStep && currentMachine != null) {
+                val isFav = currentMachine.id in state.athlete.favoriteStationIds
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isFav) c.warningSoft else c.surface2,
+                    border = BorderStroke(1.dp, if (isFav) c.warning else c.borderStrong),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { viewModel.toggleFavoriteMachine(currentMachine.id) },
+                ) {
+                    Text(
+                        text = if (isFav) "★ Favorited" else "☆ Favorite",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isFav) c.warning else c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
 
         // Reorder & Busy Deferral Controls
         Row(
@@ -1631,6 +1657,10 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
     var ageText by remember { mutableStateOf(ath.age.toString()) }
     val goals = remember { mutableStateListOf<String>().also { it.addAll(ScienceEngine.normalizeAthleteGoals(ath)) } }
     val focus = remember { mutableStateListOf<String>().also { it.addAll(ath.focusAreas) } }
+    val favorites = remember { mutableStateListOf<String>().also { it.addAll(ath.favoriteStationIds) } }
+    var showFavPicker by remember { mutableStateOf(false) }
+    var favQuery by remember { mutableStateOf("") }
+    var favCategory by remember { mutableStateOf("All") }
     var climber by remember { mutableStateOf(ScienceEngine.isClimberAthlete(ath)) }
     var cardioGoal by remember { mutableStateOf(ath.cardioGoal) }
     var days by remember { mutableIntStateOf(ath.daysPerWeek) }
@@ -1694,6 +1724,107 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
             }
         }
 
+        Text("FAVORITE MACHINES (ROTATED INTO ROUTINES)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        if (favorites.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                favorites.toList().forEach { fid ->
+                    val label = FloorCatalog.getMachineById(fid)?.shortName ?: fid
+                    DeckChip(label = "★ $label ✕", selected = true) { favorites.remove(fid) }
+                }
+            }
+        } else {
+            Text(
+                text = "Star machines you want rotated into matching workouts (e.g. Hip Abductor, Glute Kickback, Lateral Raise).",
+                fontSize = 11.sp,
+                color = c.textSecondary,
+            )
+        }
+        OutlinedButton(
+            onClick = { showFavPicker = !showFavPicker },
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = if (showFavPicker) "Hide Machine Picker ▲" else "+ Pick Favorite Machines (${favorites.size} selected) ▼",
+                color = c.teal,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+            )
+        }
+        if (showFavPicker) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = c.surface1,
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = favQuery,
+                        onValueChange = { favQuery = it },
+                        placeholder = { Text("Search machine (e.g. Abductor, Kickback, Lat…)", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        STATION_CATEGORIES.filter { it != "Cardio" }.forEach { cat ->
+                            DeckChip(label = cat, selected = favCategory == cat) { favCategory = cat }
+                        }
+                    }
+                    val favCandidates = remember(favCategory, favQuery) {
+                        FloorCatalog.GYM_MACHINES.filter { m ->
+                            m.loadType != "cardio" &&
+                                machineMatchesCategory(m, favCategory) &&
+                                machineMatchesQuery(m, favQuery)
+                        }
+                    }
+                    val visibleCandidates = if (favQuery.isBlank() && favCategory == "All") favCandidates.take(12) else favCandidates
+                    visibleCandidates.forEach { m ->
+                        val isStarred = favorites.contains(m.id)
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isStarred) c.warningSoft else c.surface2,
+                            border = BorderStroke(1.dp, if (isStarred) c.warning else c.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (isStarred) favorites.remove(m.id) else favorites.add(m.id)
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(m.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+                                    Text("${m.muscleTag} · ${m.matrixCode}", fontSize = 11.sp, color = c.textSecondary)
+                                }
+                                Text(
+                                    text = if (isStarred) "★" else "☆",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isStarred) c.warning else c.textMuted,
+                                )
+                            }
+                        }
+                    }
+                    if (favQuery.isBlank() && favCategory == "All" && favCandidates.size > 12) {
+                        Text(
+                            text = "Use a category chip or search above to filter all ${favCandidates.size} lift stations.",
+                            fontSize = 11.sp,
+                            color = c.textMuted,
+                        )
+                    }
+                }
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = rhrText, onValueChange = { rhrText = it }, label = { Text("Today RHR (bpm)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
             OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Today HRV (ms)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
@@ -1715,6 +1846,7 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
                     inSeasonNeuralOnly = neuralOnly,
                     todayRhr = rhrText.toIntOrNull() ?: ath.todayRhr,
                     todayHrv = hrvText.toDoubleOrNull(),
+                    favoriteStationIds = favorites.toList(),
                 )
             },
             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),

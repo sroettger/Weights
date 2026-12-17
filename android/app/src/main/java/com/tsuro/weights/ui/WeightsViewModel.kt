@@ -483,9 +483,13 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         inSeasonNeuralOnly: Boolean,
         todayRhr: Int,
         todayHrv: Double?,
+        favoriteStationIds: List<String>? = null,
     ) {
         val cur = _state.value
         val cleanGoals = goals.filter { ScienceEngine.GOAL_PROFILES.containsKey(it) }.ifEmpty { listOf("max_strength") }
+        val cleanFavs = (favoriteStationIds ?: cur.athlete.favoriteStationIds)
+            .distinct()
+            .filter { id -> FloorCatalog.getMachineById(id)?.let { it.loadType != "cardio" } == true }
         val nextAth = cur.athlete.copy(
             name = name.trim().ifBlank { cur.athlete.name },
             bodyweightKg = bodyweightKg.coerceIn(35.0, 180.0),
@@ -495,6 +499,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             climberMode = climberMode,
             cardioGoal = cardioGoal,
             focusAreas = focusAreas,
+            favoriteStationIds = cleanFavs,
             daysPerWeek = daysPerWeek.coerceIn(2, 6),
             targetMinutes = targetMinutes.coerceIn(25, 75),
             inSeasonNeuralOnly = inSeasonNeuralOnly,
@@ -510,6 +515,25 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(nextState)
         closeModal()
         showToast("Updated training program")
+    }
+
+    fun toggleFavoriteMachine(machineId: String) {
+        val machine = FloorCatalog.getMachineById(machineId) ?: return
+        if (machine.loadType == "cardio") return
+        val cur = _state.value
+        val existing = cur.athlete.favoriteStationIds
+        val added = machine.id !in existing
+        val updatedFavs = if (added) (existing + machine.id).distinct() else existing.filterNot { it == machine.id }
+        var nextState = cur.copy(athlete = cur.athlete.copy(favoriteStationIds = updatedFavs))
+        val sess = nextState.activeSession
+        if (sess == null || (sess.phase == "briefing" && sess.startedAt == null)) {
+            nextState = regenerateBriefingKeepingTweaks(nextState)
+        }
+        commit(nextState)
+        showToast(
+            if (added) "★ Favorited ${machine.shortName} · will rotate into matching workouts"
+            else "Removed ${machine.shortName} from favorites",
+        )
     }
 
     fun rerunOnboardingWizard() {

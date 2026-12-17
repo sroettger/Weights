@@ -150,6 +150,22 @@ object PlannerEngine {
         return true
     }
 
+    /** Checks whether [machine] belongs in [splitId] so favorites & focus stations land on matching days. */
+    fun machineFitsSplit(machine: GymMachine, splitId: String): Boolean {
+        if (machine.loadType == "cardio") return false
+        val muscles = machine.muscles.keys
+        val lowerMuscles = setOf("glutes", "quads", "hamstrings", "adductors", "calves")
+        val upperMuscles = setOf("chest", "lats", "upper_back", "shoulders", "rear_delt", "biceps", "triceps", "forearms")
+        val coreMuscles = setOf("core", "lower_back")
+        return when (splitId) {
+            "cardio_core" -> muscles.any { it in coreMuscles || it == "rear_delt" }
+            "lower_a", "lower_b" -> muscles.any { it in lowerMuscles || it in coreMuscles }
+            "finger_safe_lower" -> muscles.any { it in lowerMuscles || it in coreMuscles || it == "shoulders" }
+            "upper_push_pull", "upper_a", "upper_b" -> muscles.any { it in upperMuscles || it == "core" }
+            else -> true // full_body_a, full_body_b, power_vo2
+        }
+    }
+
     /**
      * Estimates rolling [windowDays]-day weighted working sets per muscle from logged lift histories.
      * Used to protect neglected/under-dosed muscles during time trimming and bonus-station selection.
@@ -395,16 +411,159 @@ object PlannerEngine {
             if (templateMachines.none { it.id == m.id } && forcedMachines.none { it.id == m.id }) forcedMachines += m
         }
 
-        // ---- 3. Extras ranked by fit, focus areas, 7-day muscle deficit & staleness ----
+        // ---- 2b. Focus-area specialty machine wiring (brings Ultra Hip Abductor, Glute Kickback, Lateral Raise, etc. into routines) ----
+        val focusMuscles = ScienceEngine.FOCUS_AREAS
+            .filter { athlete.focusAreas.contains(it.id) }
+            .flatMap { it.muscles }
+            .toSet()
+        val favoriteSet = athlete.favoriteStationIds
+            .filter { it !in blocked }
+            .toSet()
+        val swappedTargets = tw.swaps.values.toSet()
+        val focusInjectedIds = mutableSetOf<String>()
+
+        if (!isRecovery) {
+            val lowerOrFull = split.id in setOf("finger_safe_lower", "lower_a", "lower_b", "full_body_a", "full_body_b", "power_vo2")
+            val upperOnly = split.id in setOf("upper_push_pull", "upper_a", "upper_b")
+            val lowerOnly = split.id in setOf("finger_safe_lower", "lower_a", "lower_b")
+            val wantsHypertrophy = ScienceEngine.hasAthleteGoal(athlete, "hypertrophy")
+
+            fun canAutoUse(id: String): GymMachine? {
+                if (id in blocked) return null
+                if (templateMachines.any { it.id == id } || forcedMachines.any { it.id == id }) return null
+                val m = FloorCatalog.getMachineById(id) ?: return null
+                return if (m.loadType != "cardio" && isJointSafe(m, activePains)) m else null
+            }
+
+            fun pickStalestCandidate(ids: List<String>): GymMachine? =
+                ids.mapNotNull { canAutoUse(it) }
+                    .maxByOrNull { daysSinceMachineTrained(athlete, it.id, nowMs) }
+
+            fun injectOrReplace(cand: GymMachine, replaceIds: List<String>, maxTemplateSize: Int = 6) {
+                val repIdx = replaceIds.firstNotNullOfOrNull { rid ->
+                    templateMachines.indexOfFirst { m ->
+                        m.id == rid &&
+                            m.id !in swappedTargets &&
+                            m.id !in favoriteSet &&
+                            m.id !in forcedIds &&
+                            m.id !in focusInjectedIds
+                    }.takeIf { it >= 0 }
+                }
+                if (repIdx != null) {
+                    templateMachines[repIdx] = cand
+                    focusInjectedIds += cand.id
+                } else if (templateMachines.size < maxTemplateSize) {
+                    templateMachines += cand
+                    focusInjectedIds += cand.id
+                }
+            }
+
+            // Glutes focus -> rotate Ultra Hip Abductor (glute medius) & Ultra Glute Kickback on lower / full-body days
+            if ("glutes" in athlete.focusAreas && lowerOrFull) {
+                val cand = pickStalestCandidate(listOf("m_hip_abductor", "m_glute_kickback"))
+                if (cand != null) {
+                    val replaceable = buildList {
+                        if ("legs" !in athlete.focusAreas) add("m_calf")
+                        if ("core" !in athlete.focusAreas) add("m_lower_back")
+                    }
+                    injectOrReplace(cand, replaceable)
+                }
+            }
+
+            // Push focus -> rotate Ultra Lateral Raise (side delts) & Ultra Triceps Press on upper days
+            if ("push" in athlete.focusAreas && upperOnly) {
+                val cand = pickStalestCandidate(listOf("m_lat_raise", "m_triceps_press"))
+                if (cand != null) {
+                    injectOrReplace(cand, listOf("m_butterfly"))
+                }
+            }
+
+            // Pull focus + hypertrophy -> rotate Ultra Biceps Curl / Cable Curl on upper days
+            if ("pull" in athlete.focusAreas && wantsHypertrophy && upperOnly) {
+                val cand = pickStalestCandidate(listOf("m_biceps_curl", "m_cable_curl"))
+                if (cand != null) {
+                    injectOrReplace(cand, listOf("m_butterfly"))
+                }
+            }
+
+            // Core focus -> alternate Ultra Rotary Torso (obliques) when Ab Crunch was trained recently
+            if ("core" in athlete.focusAreas) {
+                val crunchIdx = templateMachines.indexOfFirst { it.id == "m_ab_crunch" && it.id !in swappedTargets && it.id !in favoriteSet }
+                val rotary = canAutoUse("m_rotary_torso")
+                if (crunchIdx >= 0 && rotary != null &&
+                    daysSinceMachineTrained(athlete, "m_ab_crunch", nowMs) < 5.0 &&
+                    daysSinceMachineTrained(athlete, "m_rotary_torso", nowMs) >= 7.0
+                ) {
+                    templateMachines[crunchIdx] = rotary
+                    focusInjectedIds += rotary.id
+                }
+            }
+
+            // Legs focus -> alternate Ultra Hip Adductor when Calves was trained recently on lower days
+            if ("legs" in athlete.focusAreas && lowerOnly) {
+                val calfIdx = templateMachines.indexOfFirst { it.id == "m_calf" && it.id !in swappedTargets && it.id !in favoriteSet }
+                val adductor = canAutoUse("m_hip_adductor")
+                if (calfIdx >= 0 && adductor != null &&
+                    daysSinceMachineTrained(athlete, "m_calf", nowMs) < 5.0 &&
+                    daysSinceMachineTrained(athlete, "m_hip_adductor", nowMs) >= 7.0
+                ) {
+                    templateMachines[calfIdx] = adductor
+                    focusInjectedIds += adductor.id
+                }
+            }
+        }
+
+        // ---- 2c. User-starred Favorite machines (up to 2 matching today's split, rotated by staleness) ----
+        val matchingFavorites = athlete.favoriteStationIds
+            .distinct()
+            .filter { it !in blocked }
+            .mapNotNull { FloorCatalog.getMachineById(it) }
+            .filter { m -> m.loadType != "cardio" && machineFitsSplit(m, split.id) && isJointSafe(m, activePains) }
+            .sortedByDescending { daysSinceMachineTrained(athlete, it.id, nowMs) }
+            .take(if (isRecovery) 1 else 2)
+
+        for (fav in matchingFavorites) {
+            if (templateMachines.any { it.id == fav.id } || forcedMachines.any { it.id == fav.id }) continue
+            val sameMoveIdx = templateMachines.indexOfFirst { m ->
+                m.movement == fav.movement &&
+                    m.id !in swappedTargets &&
+                    m.id !in favoriteSet &&
+                    m.id !in forcedIds
+            }
+            if (sameMoveIdx >= 0) {
+                templateMachines[sameMoveIdx] = fav
+                adaptations += "Favorite: ${fav.shortName}"
+            } else if (templateMachines.size < 6) {
+                templateMachines += fav
+                adaptations += "Favorite: ${fav.shortName}"
+            } else {
+                val dropIsoIdx = templateMachines.indices
+                    .filter { i ->
+                        val m = templateMachines[i]
+                        !m.compound &&
+                            m.id !in swappedTargets &&
+                            m.id !in favoriteSet &&
+                            m.id !in forcedIds &&
+                            m.id !in focusInjectedIds
+                    }
+                    .minByOrNull { i ->
+                        val m = templateMachines[i]
+                        val inFocus = if (m.muscles.keys.any { it in focusMuscles }) 10.0 else 0.0
+                        inFocus + daysSinceMachineTrained(athlete, m.id, nowMs) / 5.0
+                    }
+                if (dropIsoIdx != null) {
+                    templateMachines[dropIsoIdx] = fav
+                    adaptations += "Favorite: ${fav.shortName}"
+                }
+            }
+        }
+
+        // ---- 3. Extras ranked by fit, favorites, focus areas, 7-day muscle deficit & staleness ----
         val baseMachines = templateMachines + forcedMachines
         val templateMuscles = mutableMapOf<String, Double>()
         for (m in baseMachines) {
             for ((k, w) in m.muscles) templateMuscles[k] = max(templateMuscles[k] ?: 0.0, w)
         }
-        val focusMuscles = ScienceEngine.FOCUS_AREAS
-            .filter { athlete.focusAreas.contains(it.id) }
-            .flatMap { it.muscles }
-            .toSet()
         val extraQueue = ArrayDeque(
             if (isRecovery) {
                 emptyList()
@@ -417,18 +576,20 @@ object PlannerEngine {
                             m.id != "m_lower_back" &&
                             m.id != "m_abs_mat" &&
                             baseMachines.none { it.id == m.id } &&
+                            machineFitsSplit(m, split.id) &&
                             isJointSafe(m, activePains)
                     }
                     .sortedByDescending { m ->
                         val overlap = m.muscles.entries.sumOf { (k, w) -> w * (templateMuscles[k] ?: 0.0) }
-                        val focus = m.muscles.entries.sumOf { (k, w) -> if (k in focusMuscles) w else 0.0 }
-                        val deficit = m.muscles.entries.sumOf { (k, w) ->
+                        val maxFocusHit = m.muscles.entries.maxOfOrNull { (k, w) -> if (k in focusMuscles) w else 0.0 } ?: 0.0
+                        val deficit = m.muscles.entries.maxOfOrNull { (k, w) ->
                             val target = if (k in focusMuscles) 10.0 else 6.0
                             w * max(0.0, target - (recentMuscleSets[k] ?: 0.0)) / target
-                        }
+                        } ?: 0.0
                         val staleness = min(1.5, daysSinceMachineTrained(athlete, m.id, nowMs) / 14.0)
+                        val favBoost = if (m.id in favoriteSet) 3.5 else 0.0
                         val dupMove = if (baseMachines.any { it.movement == m.movement }) 2.5 else 0.0
-                        overlap + focus * 1.4 + deficit * 1.6 + staleness - dupMove
+                        overlap + maxFocusHit * 1.8 + deficit * 1.6 + staleness + favBoost - dupMove
                     }
             },
         )
@@ -502,11 +663,13 @@ object PlannerEngine {
             val st = lifts[idx]
             val m = FloorCatalog.getMachineById(st.stationId) ?: return 0.0
             val compScore = if (m.compound) 10.0 else 0.0
+            val favScore = if (m.id in favoriteSet) 12.0 else 0.0
+            val focusInjectedScore = if (m.id in focusInjectedIds) 4.0 else 0.0
             val focusScore = if (m.muscles.keys.any { it in focusMuscles }) 6.0 else 0.0
             val staleScore = min(5.0, daysSinceMachineTrained(athlete, m.id, nowMs) / 3.0)
             val primaryMuscle = m.muscles.maxByOrNull { it.value }?.key
             val recentSets = primaryMuscle?.let { recentMuscleSets[it] ?: 0.0 } ?: 0.0
-            return compScore + focusScore + staleScore - 0.35 * recentSets - 0.1 * idx
+            return compScore + favScore + focusInjectedScore + focusScore + staleScore - 0.35 * recentSets - 0.1 * idx
         }
         fun pickStationToDrop(): Int? = lifts.indices
             .filter { lifts[it].stationId !in forcedIds }

@@ -1111,4 +1111,72 @@ class ScienceAndPlannerTest {
         val yoshimiFinalSets = yoshimiAccepted.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
         assertEquals(shared45Sets, yoshimiFinalSets)
     }
+
+    @Test
+    fun focusAreaSpecialtyMachinesAndFavoritesWorkAcrossSplits() {
+        val now = 1_766_000_000_000L
+        val baseLifts = ScienceEngine.buildSeedLifts(now)
+
+        // 1. Glutes focus brings Ultra Hip Abductor into lower/full-body workouts automatically
+        val gluteState = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("hypertrophy"),
+                focusAreas = listOf("glutes"),
+                climberMode = false,
+                targetMinutes = 60,
+                lifts = baseLifts,
+            ),
+        )
+        val lowerGlutes = PlannerEngine.createDynamicSession(gluteState, requestedSplitId = "lower_b", nowMs = now)
+        val lowerGluteIds = lowerGlutes.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue("Expected m_hip_abductor on glutes-focused lower_b, got $lowerGluteIds", "m_hip_abductor" in lowerGluteIds)
+
+        // Once Hip Abductor was just trained, Glutes focus rotates in Ultra Glute Kickback
+        val recentAbductorState = gluteState.copy(
+            athlete = gluteState.athlete.copy(
+                lifts = baseLifts + ("m_hip_abductor" to LiftRecord(e1rm = 48.0, lastWorkingKg = 36.0, calibrated = true, lastAt = now - 86_400_000L)),
+            ),
+        )
+        val rotatedGlutes = PlannerEngine.createDynamicSession(recentAbductorState, requestedSplitId = "lower_b", nowMs = now)
+        val rotatedIds = rotatedGlutes.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue("Expected m_glute_kickback rotation after recent abductor, got $rotatedIds", "m_glute_kickback" in rotatedIds)
+
+        // 2. Push focus brings Ultra Lateral Raise (side delts) onto upper days
+        val pushState = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("hypertrophy"),
+                focusAreas = listOf("push"),
+                climberMode = false,
+                targetMinutes = 60,
+                lifts = baseLifts,
+            ),
+        )
+        val upperPush = PlannerEngine.createDynamicSession(pushState, requestedSplitId = "upper_a", nowMs = now)
+        assertTrue(upperPush.steps.any { it.stationId == "m_lat_raise" })
+
+        // 3. Favorite machines: m_hip_abductor appears on lower/full-body days (even without glutes focus)
+        //    and does NOT leak onto upper-only days; m_bar_pullup cleanly replaces m_lat_pull on upper days
+        val favState = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("max_strength"),
+                focusAreas = emptyList(),
+                favoriteStationIds = listOf("m_hip_abductor", "m_bar_pullup"),
+                climberMode = false,
+                targetMinutes = 45,
+                lifts = baseLifts,
+            ),
+        )
+        val favLower = PlannerEngine.createDynamicSession(favState, requestedSplitId = "lower_a", nowMs = now)
+        assertTrue("Favorite m_hip_abductor should appear on lower_a", favLower.steps.any { it.stationId == "m_hip_abductor" })
+        assertFalse("Upper favorite m_bar_pullup should not appear on lower_a", favLower.steps.any { it.stationId == "m_bar_pullup" })
+
+        val favUpper = PlannerEngine.createDynamicSession(favState, requestedSplitId = "upper_push_pull", nowMs = now)
+        val favUpperIds = favUpper.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertFalse("Lower favorite m_hip_abductor should not leak onto upper_push_pull", "m_hip_abductor" in favUpperIds)
+        assertTrue("Favorite m_bar_pullup should appear on upper_push_pull", "m_bar_pullup" in favUpperIds)
+        assertFalse("Same-movement m_lat_pull should be replaced by favorite m_bar_pullup", "m_lat_pull" in favUpperIds)
+    }
 }

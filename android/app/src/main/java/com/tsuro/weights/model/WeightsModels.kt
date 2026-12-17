@@ -81,6 +81,7 @@ data class AthleteProfile(
     val lastUpperSplitId: String? = null,
     val jointFlags: Map<String, Long> = emptyMap(),
     val formNotes: Map<String, FormNote> = emptyMap(),
+    val favoriteStationIds: List<String> = emptyList(),
     val vo2TreadmillKmh: Double = 0.0,
     val zone2TreadmillKmh: Double = 0.0,
     val mesocycle: MesocycleState = MesocycleState(),
