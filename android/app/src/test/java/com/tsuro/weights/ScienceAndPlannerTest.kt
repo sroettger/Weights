@@ -948,4 +948,73 @@ class ScienceAndPlannerTest {
         val yoshimiLatKg = syncedForYoshimi.steps.first { it.stationId == "m_lat_pull" }.sets.first { it.kind == "work" }.weightKg
         assertTrue("Expected Yoshimi Lat Pull ($yoshimiLatKg) < Stephen ($stephenLatKg)", yoshimiLatKg < stephenLatKg)
     }
+
+    @Test
+    fun severeRepMissDropsTwoStepsAndUsesZeroRirForE1rm() {
+        val now = 1_760_000_000_000L
+        val machine = FloorCatalog.getMachineById("m_shoulder_press")!!
+        val startKg = 32.0
+        val baseStep = com.tsuro.weights.model.WorkoutStep(
+            id = "step_sp",
+            type = "lift",
+            stationId = machine.id,
+            stationName = machine.name,
+            sets = listOf(
+                com.tsuro.weights.model.LiftSet(kind = "work", setIndex = 1, targetReps = 9, repMin = 8, repMax = 10, weightKg = startKg, rir = 2, restSec = 120),
+                com.tsuro.weights.model.LiftSet(kind = "work", setIndex = 2, targetReps = 9, repMin = 8, repMax = 10, weightKg = startKg, rir = 2, restSec = 120),
+                com.tsuro.weights.model.LiftSet(kind = "work", setIndex = 3, targetReps = 9, repMin = 8, repMax = 10, weightKg = startKg, rir = 0, restSec = 120),
+            ),
+        )
+        val baseSession = com.tsuro.weights.model.WorkoutSession(
+            id = "sess_rep_test",
+            createdAt = now,
+            startedAt = now,
+            phase = "active",
+            currentStepIndex = 0,
+            steps = listOf(baseStep),
+        )
+
+        // Logging 7 reps (repMin - 1) keeps weight and only adds +15s rest
+        val (after7, _) = PlannerEngine.recordLiftSetAndAdapt(baseSession, actualReps = 7)
+        val next7 = after7.steps.first().sets[1]
+        assertEquals(startKg, next7.weightKg, 0.01)
+        assertEquals(135, next7.restSec)
+
+        // Logging 3 reps (<= repMin - 4) immediately drops remaining sets by -2 steps and adds +25s rest
+        val (after3, _) = PlannerEngine.recordLiftSetAndAdapt(baseSession, actualReps = 3)
+        val next3 = after3.steps.first().sets[1]
+        assertEquals(ScienceEngine.nudgeWeightKg(machine, startKg, -2), next3.weightKg, 0.01)
+        assertEquals(145, next3.restSec)
+
+        // Complete a 3-rep miss session vs a 7-rep miss session and compare e1RM & progressionState
+        val stateWithPrev = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                lifts = mapOf(
+                    machine.id to LiftRecord(
+                        e1rm = 44.0,
+                        lastWeight = startKg,
+                        lastWorkingKg = startKg,
+                        lastRepMax = 10,
+                        calibrated = true,
+                    ),
+                ),
+            ),
+            activeSession = after3.copy(
+                steps = listOf(
+                    after3.steps.first().copy(
+                        done = true,
+                        sets = after3.steps.first().sets.mapIndexed { idx, s ->
+                            if (idx == 0) s else s.copy(done = true, actualReps = 5)
+                        },
+                    ),
+                ),
+            ),
+        )
+        val finished3 = PlannerEngine.finalizeSessionToPlan(stateWithPrev, nowMs = now + 600_000L)
+        val rec3 = finished3.athlete.lifts[machine.id]!!
+        assertEquals("step_down", rec3.progressionState)
+        // With 0 RIR on early-failure sets, median e1RM is 29.3*(1+5/30) ≈ 34.18 -> blended 50/50 with 44.0 ≈ 39.1 (well below 44.0!)
+        assertTrue("Expected e1RM (${rec3.e1rm}) < 40.5 after severe miss", rec3.e1rm < 40.5)
+    }
 }

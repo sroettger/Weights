@@ -1572,6 +1572,12 @@ private fun WorkingRepPickerDockContent(
     val c = LocalDeckColors.current
     val choices = remember(set) { PlannerEngine.buildRepChoices(set) }
     val effortCue = remember(set, isLastSet) { PlannerEngine.describeSetEffortTarget(set, isLastSet) }
+    var pickerMode by remember(set.setIndex, set.kind, set.done, set.weightKg) { mutableStateOf("main") }
+
+    val lowChoice = choices.firstOrNull()
+    val highChoice = choices.lastOrNull()
+    val lowCap = lowChoice?.second ?: 1
+    val highFloor = highChoice?.second ?: (set.targetReps + 3)
 
     Column(
         modifier = Modifier.padding(12.dp),
@@ -1582,45 +1588,164 @@ private fun WorkingRepPickerDockContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val title = when (pickerMode) {
+                "low" -> "EXACT REPS (0–$lowCap) · SET ${set.setIndex}"
+                "high" -> "EXACT REPS ($highFloor+) · SET ${set.setIndex}"
+                else -> "TAP COMPLETED REPS · SET ${set.setIndex}"
+            }
             Text(
-                text = "TAP COMPLETED REPS · SET ${set.setIndex}",
+                text = title,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = c.textMuted,
+                color = if (pickerMode == "low") c.warning else c.textMuted,
             )
-            Text(
-                text = effortCue,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (set.rir == 0 && isLastSet) c.warning else c.textSecondary,
-            )
+            if (pickerMode != "main") {
+                Text(
+                    text = "← Back",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.teal,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { pickerMode = "main" }
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            } else {
+                Text(
+                    text = effortCue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (set.rir == 0 && isLastSet) c.warning else c.textSecondary,
+                )
+            }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            choices.forEach { (label, repValue) ->
-                val isTargetMid = repValue == set.targetReps
-                val inWindow = repValue in set.repMin..set.repMax
-                val bg = when {
-                    isTargetMid -> c.accent
-                    inWindow -> c.surface3
-                    else -> c.surface2
+        when (pickerMode) {
+            "low" -> {
+                val exactLow = remember(lowCap) { (0..lowCap).toList() }
+                val rows = remember(exactLow) {
+                    if (exactLow.size <= 6) listOf(exactLow)
+                    else exactLow.chunked((exactLow.size + 1) / 2)
                 }
-                val fg = if (isTargetMid) c.accentFg else c.text
-                val border = if (isTargetMid) c.accent else c.borderStrong
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = bg,
-                    border = BorderStroke(1.dp, border),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clickable { onPickReps(repValue) },
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rows.forEach { rowValues ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            rowValues.forEach { repVal ->
+                                val isSevere = repVal <= set.repMin - 3
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (isSevere) c.danger.copy(alpha = 0.14f) else c.surface2,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSevere) c.danger.copy(alpha = 0.55f) else c.borderStrong,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clickable {
+                                            pickerMode = "main"
+                                            onPickReps(repVal)
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = repVal.toString(),
+                                            style = TabularMonoStyle,
+                                            fontSize = 15.sp,
+                                            color = if (isSevere) c.danger else c.text,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "high" -> {
+                val exactHigh = remember(highFloor) {
+                    listOf(
+                        highFloor,
+                        highFloor + 1,
+                        highFloor + 2,
+                        highFloor + 3,
+                        highFloor + 4,
+                        highFloor + 5,
+                        highFloor + 6,
+                        highFloor + 8,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    exactHigh.chunked(4).forEach { rowValues ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            rowValues.forEach { repVal ->
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = c.surface2,
+                                    border = BorderStroke(1.dp, c.accent.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clickable {
+                                            pickerMode = "main"
+                                            onPickReps(repVal)
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = repVal.toString(),
+                                            style = TabularMonoStyle,
+                                            fontSize = 15.sp,
+                                            color = c.accent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(label, style = TabularMonoStyle, fontSize = 15.sp, color = fg)
+                    choices.forEach { (label, repValue) ->
+                        val isLowOverflow = label.startsWith("≤")
+                        val isHighOverflow = label.endsWith("+")
+                        val isTargetMid = repValue == set.targetReps && !isLowOverflow && !isHighOverflow
+                        val inWindow = repValue in set.repMin..set.repMax && !isLowOverflow && !isHighOverflow
+                        val bg = when {
+                            isTargetMid -> c.accent
+                            inWindow -> c.surface3
+                            else -> c.surface2
+                        }
+                        val fg = if (isTargetMid) c.accentFg else c.text
+                        val border = if (isTargetMid) c.accent else c.borderStrong
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = bg,
+                            border = BorderStroke(1.dp, border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clickable {
+                                    when {
+                                        isLowOverflow -> pickerMode = "low"
+                                        isHighOverflow -> pickerMode = "high"
+                                        else -> onPickReps(repValue)
+                                    }
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(label, style = TabularMonoStyle, fontSize = 15.sp, color = fg)
+                            }
+                        }
                     }
                 }
             }

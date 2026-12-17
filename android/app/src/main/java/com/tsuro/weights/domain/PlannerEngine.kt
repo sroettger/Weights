@@ -1391,6 +1391,18 @@ object PlannerEngine {
                 if (newW != null && abs(newW - loggedSet.weightKg) > 0.05) {
                     banner = "Strong set ($actualReps reps) · nudged remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg"
                 }
+            } else if (actualReps <= loggedSet.repMin - 4) {
+                for (j in (setIdx + 1) until mutableSets.size) {
+                    val rem = mutableSets[j]
+                    if (rem.kind == "work" && !rem.done) {
+                        val nextW = ScienceEngine.nudgeWeightKg(machine, rem.weightKg, -2)
+                        mutableSets[j] = rem.copy(weightKg = nextW, restSec = rem.restSec + 25)
+                    }
+                }
+                val newW = mutableSets.getOrNull(setIdx + 1)?.weightKg
+                if (newW != null) {
+                    banner = "Too heavy ($actualReps reps) · dropped remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg (+25s rest)"
+                }
             } else if (actualReps <= loggedSet.repMin - 2 || (actualReps < loggedSet.repMin && priorMisses >= 1)) {
                 for (j in (setIdx + 1) until mutableSets.size) {
                     val rem = mutableSets[j]
@@ -1401,7 +1413,7 @@ object PlannerEngine {
                 }
                 val newW = mutableSets.getOrNull(setIdx + 1)?.weightKg
                 if (newW != null) {
-                    banner = "Tough set · eased remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg (+20s rest)"
+                    banner = "Tough set ($actualReps reps) · eased remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg (+20s rest)"
                 }
             } else if (actualReps == loggedSet.repMin - 1) {
                 for (j in (setIdx + 1) until mutableSets.size) {
@@ -1788,19 +1800,26 @@ object PlannerEngine {
             val setE1rms = doneWork.map { s ->
                 val reps = s.actualReps ?: s.targetReps
                 val totalKg = ScienceEngine.totalMechanicalKg(machine, s.weightKg)
-                ScienceEngine.estimate1RM(totalKg, reps, s.rir)
+                if (reps <= 0) {
+                    round(totalKg * 0.90 * 100.0) / 100.0
+                } else {
+                    val effectiveRir = if (reps < s.repMin) 0 else s.rir
+                    ScienceEngine.estimate1RM(totalKg, reps, effectiveRir)
+                }
             }.sorted()
             val medianE1rm = setE1rms[setE1rms.size / 2]
             val prevE1rm = ScienceEngine.resolveMachineE1rm(machine, prev)
+            val severeMiss = !session.isDeload && doneWork.any { (it.actualReps ?: it.repMin) <= it.repMin - 3 }
 
             val updatedE1rm = when {
                 medianE1rm >= prevE1rm -> medianE1rm
                 session.isDeload || session.isDiscounted -> prevE1rm
+                severeMiss -> round((0.50 * prevE1rm + 0.50 * medianE1rm) * 100.0) / 100.0
                 else -> round((0.65 * prevE1rm + 0.35 * medianE1rm) * 100.0) / 100.0
             }
 
             val allHitTop = !session.isDeload && doneWork.all { (it.actualReps ?: 0) >= it.repMax }
-            val missedBadly = !session.isDeload && doneWork.count { (it.actualReps ?: it.repMin) < it.repMin } >= 2
+            val missedBadly = !session.isDeload && (doneWork.count { (it.actualReps ?: it.repMin) < it.repMin } >= 2 || severeMiss)
             val nextProg = when {
                 allHitTop -> "step_up"
                 missedBadly -> "step_down"
