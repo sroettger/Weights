@@ -260,6 +260,41 @@ class SessionTweakTest {
     }
 
     @Test
+    fun addAndRemoveSetPersistsAcrossRebuilds() {
+        val st = baseState()
+        val sess = PlannerEngine.createDynamicSession(st, requestedSplitId = "upper_push_pull", nowMs = now)
+        val liftIdx = sess.steps.indexOfFirst { it.type == "lift" }
+        assertTrue(liftIdx >= 0)
+        val origStep = sess.steps[liftIdx]
+        val origWorkCount = origStep.sets.count { it.kind == "work" }
+        val lastWorkWeight = origStep.sets.last { it.kind == "work" }.weightKg
+
+        val afterAdd = PlannerEngine.addSetToStep(st.copy(activeSession = sess), liftIdx)
+        val addedSess = afterAdd.activeSession!!
+        val addedStep = addedSess.steps[liftIdx]
+        val addedWork = addedStep.sets.filter { it.kind == "work" }
+        assertEquals(origWorkCount + 1, addedWork.size)
+        assertEquals(lastWorkWeight, addedWork.last().weightKg, 0.001)
+        assertEquals(origWorkCount + 1, addedWork.last().setIndex)
+        assertFalse(addedWork.last().done)
+        assertEquals(origWorkCount + 1, addedSess.tweaks.setCountOverrides[origStep.stationId])
+
+        // Survives rebuildPreservingProgress (e.g. Health Connect refresh)
+        val rebuilt = PlannerEngine.rebuildPreservingProgress(afterAdd, addedSess.tweaks, now + 60_000)
+        val rebuiltStep = rebuilt.steps.first { it.stationId == origStep.stationId }
+        assertEquals(origWorkCount + 1, rebuiltStep.sets.count { it.kind == "work" })
+
+        // Removing an undone set trims back cleanly, and never removes below 1 undone work set
+        val afterRemove = PlannerEngine.removeUndoneSetFromStep(afterAdd, liftIdx)
+        val removedStep = afterRemove.activeSession!!.steps[liftIdx]
+        assertEquals(origWorkCount, removedStep.sets.count { it.kind == "work" })
+
+        var shrunk = afterRemove
+        repeat(10) { shrunk = PlannerEngine.removeUndoneSetFromStep(shrunk, liftIdx) }
+        assertEquals(1, shrunk.activeSession!!.steps[liftIdx].sets.count { it.kind == "work" && !it.done })
+    }
+
+    @Test
     fun describeDiffIsHonest() {
         val st = baseState()
         val a = PlannerEngine.createDynamicSession(st, nowMs = now)

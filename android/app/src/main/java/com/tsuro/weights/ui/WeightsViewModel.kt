@@ -782,6 +782,38 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(cur.copy(activeSession = sess.copy(steps = nextSteps)))
     }
 
+    fun addSetToCurrentStep() {
+        val idx = _state.value.activeSession?.currentStepIndex ?: return
+        addSetToStep(idx)
+    }
+
+    fun removeSetFromCurrentStep() {
+        val idx = _state.value.activeSession?.currentStepIndex ?: return
+        removeSetFromStep(idx)
+    }
+
+    fun addSetToStep(stepIndex: Int) {
+        val cur = _state.value
+        val next = PlannerEngine.addSetToStep(cur, stepIndex)
+        if (next === cur || next == cur) return
+        commit(next)
+        broadcastPartnerSnapshot(next)
+        val step = next.activeSession?.steps?.getOrNull(stepIndex)
+        val workCount = step?.sets?.count { it.kind == "work" } ?: return
+        showToast("Added Set $workCount · ${step.stationName}")
+    }
+
+    fun removeSetFromStep(stepIndex: Int) {
+        val cur = _state.value
+        val next = PlannerEngine.removeUndoneSetFromStep(cur, stepIndex)
+        if (next === cur || next == cur) return
+        commit(next)
+        broadcastPartnerSnapshot(next)
+        val step = next.activeSession?.steps?.getOrNull(stepIndex)
+        val workCount = step?.sets?.count { it.kind == "work" } ?: return
+        showToast("$workCount sets · ${step.stationName}")
+    }
+
     fun logSetReps(actualReps: Int) {
         val cur = _state.value
         val sess = cur.activeSession ?: return

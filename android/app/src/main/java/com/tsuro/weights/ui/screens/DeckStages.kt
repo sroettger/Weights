@@ -631,6 +631,8 @@ fun BriefingStage(
                         canMoveDown = canMoveDown,
                         onMoveUp = { viewModel.moveStep(idx, idx - 1) },
                         onMoveDown = { viewModel.moveStep(idx, idx + 1) },
+                        onAddSet = { viewModel.addSetToStep(idx) },
+                        onRemoveSet = { viewModel.removeSetFromStep(idx) },
                         onSwap = { viewModel.openModal("options", stepIndex = idx) },
                         onClick = { viewModel.openModal("form", stepIndex = idx, initialTab = "setup") },
                     )
@@ -748,12 +750,15 @@ private fun BriefingStepRow(
     canMoveDown: Boolean,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
+    onAddSet: () -> Unit,
+    onRemoveSet: () -> Unit,
     onSwap: () -> Unit,
     onClick: () -> Unit,
 ) {
     val c = LocalDeckColors.current
     val machine = FloorCatalog.getMachineById(step.stationId)
     val workSets = step.sets.filter { it.kind == "work" }
+    val undoneWorkCount = workSets.count { !it.done }
     val firstWork = workSets.firstOrNull()
 
     val prescription = when (step.type) {
@@ -828,52 +833,97 @@ private fun BriefingStepRow(
         if (!step.done) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = c.surface1,
-                    border = BorderStroke(1.dp, c.border),
-                    modifier = Modifier.clickable(enabled = canMoveUp) { onMoveUp() },
-                ) {
-                    Text(
-                        text = "↑",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canMoveUp) c.text else c.textMuted.copy(alpha = 0.35f),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                    )
+                if (step.type == "lift") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val canRemove = undoneWorkCount > 1
+                        val canAdd = workSets.size < 8
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface1,
+                            border = BorderStroke(1.dp, c.border),
+                            modifier = Modifier.clickable(enabled = canRemove) { onRemoveSet() },
+                        ) {
+                            Text(
+                                text = "−",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (canRemove) c.text else c.textMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface1,
+                            border = BorderStroke(1.dp, if (canAdd) c.accent.copy(alpha = 0.6f) else c.border),
+                            modifier = Modifier.clickable(enabled = canAdd) { onAddSet() },
+                        ) {
+                            Text(
+                                text = "+ Set",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (canAdd) c.accent else c.textMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
                 }
-                Spacer(modifier = Modifier.width(5.dp))
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = c.surface1,
-                    border = BorderStroke(1.dp, c.border),
-                    modifier = Modifier.clickable(enabled = canMoveDown) { onMoveDown() },
+
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "↓",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canMoveDown) c.text else c.textMuted.copy(alpha = 0.35f),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = c.surface1,
-                    border = BorderStroke(1.dp, c.borderStrong),
-                    modifier = Modifier.clickable { onSwap() },
-                ) {
-                    Text(
-                        text = "⇄ Swap",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.warning,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = c.surface1,
+                        border = BorderStroke(1.dp, c.border),
+                        modifier = Modifier.clickable(enabled = canMoveUp) { onMoveUp() },
+                    ) {
+                        Text(
+                            text = "↑",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canMoveUp) c.text else c.textMuted.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = c.surface1,
+                        border = BorderStroke(1.dp, c.border),
+                        modifier = Modifier.clickable(enabled = canMoveDown) { onMoveDown() },
+                    ) {
+                        Text(
+                            text = "↓",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canMoveDown) c.text else c.textMuted.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = c.surface1,
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        modifier = Modifier.clickable { onSwap() },
+                    ) {
+                        Text(
+                            text = "⇄ Swap",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.warning,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1119,6 +1169,8 @@ fun ActiveDeckStage(
 
                 // Sets Checklist or Live Cardio / VO₂max Telemetry Cockpit
                 if (step.type == "lift") {
+                    val workCount = step.sets.count { it.kind == "work" }
+                    val undoneWorkCount = step.sets.count { it.kind == "work" && !it.done }
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f)
@@ -1133,6 +1185,71 @@ fun ActiveDeckStage(
                                 isBodyweight = machine?.loadType == "bodyweight",
                                 unit = state.settings.unit,
                             )
+                        }
+                        item(key = "add_set_row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val canAdd = workCount < 8
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = c.surface2,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (canAdd) c.accent.copy(alpha = 0.55f) else c.border,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .clickable(enabled = canAdd) { viewModel.addSetToCurrentStep() },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = "Add set",
+                                            tint = if (canAdd) c.accent else c.textMuted,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Add set",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (canAdd) c.accent else c.textMuted,
+                                        )
+                                    }
+                                }
+                                if (undoneWorkCount > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = c.surface2,
+                                        border = BorderStroke(1.dp, c.borderStrong),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .clickable { viewModel.removeSetFromCurrentStep() },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Remove,
+                                                contentDescription = "Remove extra set",
+                                                tint = c.textSecondary,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

@@ -611,6 +611,27 @@ object PlannerEngine {
             break
         }
 
+        if (tw.setCountOverrides.isNotEmpty()) {
+            for (i in lifts.indices) {
+                val desired = tw.setCountOverrides[lifts[i].stationId]?.coerceIn(1, 8) ?: continue
+                var st = lifts[i]
+                var curWork = workCount(st)
+                while (curWork < desired) {
+                    val next = addWorkSet(st)
+                    if (next == st) break
+                    st = next
+                    curWork++
+                }
+                while (curWork > desired) {
+                    val next = removeLastWorkSet(st)
+                    if (next == st) break
+                    st = next
+                    curWork--
+                }
+                lifts[i] = st
+            }
+        }
+
         val orderedLifts = if (tw.customOrder.isNotEmpty()) {
             val rank = tw.customOrder.withIndex().associate { (i, id) -> id to i }
             lifts.withIndex()
@@ -737,7 +758,53 @@ object PlannerEngine {
         val last = step.sets[lastI]
         val list = step.sets.toMutableList()
         list.add(lastI + 1, last.copy(setIndex = last.setIndex + 1, done = false, actualReps = null, hitFailureEarly = false))
-        return step.copy(sets = list)
+        return step.copy(sets = list, done = false)
+    }
+
+    /** Appends one more working set to the lift at [stepIndex] and records the override in tweaks. */
+    fun addSetToStep(state: WeightsState, stepIndex: Int, maxWorkSets: Int = 8): WeightsState {
+        val session = state.activeSession ?: return state
+        if (stepIndex !in session.steps.indices) return state
+        val step = session.steps[stepIndex]
+        if (step.type != "lift") return state
+        val curWorkCount = step.sets.count { it.kind == "work" }
+        if (curWorkCount >= maxWorkSets) return state
+        val updatedStep = addWorkSet(step)
+        if (updatedStep == step) return state
+        val nextSteps = session.steps.toMutableList().also { it[stepIndex] = updatedStep }
+        val nextWorkCount = updatedStep.sets.count { it.kind == "work" }
+        val nextTweaks = session.tweaks.copy(
+            setCountOverrides = session.tweaks.setCountOverrides + (step.stationId to nextWorkCount),
+        )
+        return state.copy(
+            activeSession = session.copy(
+                steps = nextSteps,
+                estimatedMin = estimateSessionMinutes(nextSteps),
+                tweaks = nextTweaks,
+            ),
+        )
+    }
+
+    /** Removes the last undone working set from the lift at [stepIndex] (never removing completed sets or the last undone set). */
+    fun removeUndoneSetFromStep(state: WeightsState, stepIndex: Int): WeightsState {
+        val session = state.activeSession ?: return state
+        if (stepIndex !in session.steps.indices) return state
+        val step = session.steps[stepIndex]
+        if (step.type != "lift") return state
+        val updatedStep = removeLastWorkSet(step)
+        if (updatedStep == step) return state
+        val nextSteps = session.steps.toMutableList().also { it[stepIndex] = updatedStep }
+        val nextWorkCount = updatedStep.sets.count { it.kind == "work" }
+        val nextTweaks = session.tweaks.copy(
+            setCountOverrides = session.tweaks.setCountOverrides + (step.stationId to nextWorkCount),
+        )
+        return state.copy(
+            activeSession = session.copy(
+                steps = nextSteps,
+                estimatedMin = estimateSessionMinutes(nextSteps),
+                tweaks = nextTweaks,
+            ),
+        )
     }
 
     /**
@@ -1532,6 +1599,12 @@ object PlannerEngine {
             }
         } else {
             t.copy(customOrder = updatedOrder)
+        }.let { tw ->
+            if (oldStep.stationId != machine.id && oldStep.stationId in tw.setCountOverrides) {
+                tw.copy(setCountOverrides = tw.setCountOverrides - oldStep.stationId)
+            } else {
+                tw
+            }
         }
         return state.copy(
             activeSession = session.copy(

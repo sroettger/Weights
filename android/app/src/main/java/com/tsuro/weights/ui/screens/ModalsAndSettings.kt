@@ -607,6 +607,23 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (st.type == "lift") {
+                            val canAdd = st.sets.count { it.kind == "work" } < 8
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = c.surface1,
+                                border = BorderStroke(1.dp, if (canAdd) c.accent.copy(alpha = 0.6f) else c.border),
+                                modifier = Modifier.clickable(enabled = canAdd) { viewModel.addSetToStep(idx) },
+                            ) {
+                                Text(
+                                    "+1",
+                                    color = if (canAdd) c.accent else c.textMuted.copy(alpha = 0.35f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(7.dp),
                             color = c.surface1,

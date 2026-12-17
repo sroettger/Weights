@@ -318,6 +318,7 @@ data class SessionTweaks(
     val removedStationIds: List<String> = emptyList(),
     val swaps: Map<String, String> = emptyMap(),
     val customOrder: List<String> = emptyList(),
+    val setCountOverrides: Map<String, Int> = emptyMap(),
     val coachReply: String = "",
 ) {
     val isDefault: Boolean
