@@ -15,9 +15,11 @@ import com.tsuro.weights.model.CloudPayload
 import com.tsuro.weights.model.FingerTrainingState
 import com.tsuro.weights.model.HangboardLog
 import com.tsuro.weights.model.LiftRecord
+import com.tsuro.weights.model.LiftSet
 import com.tsuro.weights.model.MesocycleState
 import com.tsuro.weights.model.WeightsState
 import com.tsuro.weights.model.WorkoutHistoryEntry
+import com.tsuro.weights.model.WorkoutStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1250,5 +1252,102 @@ class ScienceAndPlannerTest {
         val lowerNormal = PlannerEngine.createDynamicSession(normalState, requestedSplitId = "finger_safe_lower", nowMs = now)
         val legPressStep = lowerNormal.steps.first { it.stationId == "m_leg_press" }
         assertTrue("Expected climber leg cap rationale, got '${legPressStep.rationale}'", legPressStep.rationale.contains("climber leg cap"))
+    }
+
+    @Test
+    fun testWarmupWeightNudgeScalesWorkingSetsAndSkipsCleanly() {
+        val now = 1_797_300_000_000L
+        val ultraLat = FloorCatalog.getMachineById("m_ultra_lat")!!
+
+        // 1. Nudging WU 1 up on a stack machine steps WU 1 by a clean main pin, scales working sets UP,
+        //    and keeps WU 1 <= WU 2 <= Work strictly monotonic.
+        val step = WorkoutStep(
+            stationId = ultraLat.id,
+            stationName = ultraLat.name,
+            type = "lift",
+            sets = listOf(
+                LiftSet(kind = "warmup", warmupIndex = 1, warmupTotal = 2, setIndex = 0, targetReps = 8, weightKg = 23.0),
+                LiftSet(kind = "warmup", warmupIndex = 2, warmupTotal = 2, setIndex = 0, targetReps = 4, weightKg = 36.0),
+                LiftSet(kind = "work", setIndex = 1, targetReps = 8, repMin = 6, repMax = 8, weightKg = 45.0),
+                LiftSet(kind = "work", setIndex = 2, targetReps = 8, repMin = 6, repMax = 8, weightKg = 45.0),
+            ),
+        )
+        val nudgedUp = PlannerEngine.nudgeStepWeight(step, ultraLat, +1)
+        val wu1 = nudgedUp.sets[0].weightKg
+        val wu2 = nudgedUp.sets[1].weightKg
+        val w1 = nudgedUp.sets[2].weightKg
+        val w2 = nudgedUp.sets[3].weightKg
+        assertEquals("WU 1 should step to next main pin (27 kg)", 27.0, wu1, 0.01)
+        assertTrue("Working weight must scale up above 45 kg (got $w1)", w1 > 45.0)
+        assertEquals("All undone working sets should match", w1, w2, 0.01)
+        assertTrue("WU 1 ($wu1) <= WU 2 ($wu2) <= Work ($w1)", wu1 <= wu2 && wu2 <= w1)
+
+        // 2. Nudging a working set shifts only remaining undone working sets by 1 exact ladder step (incl. dial)
+        val onWorkStep = step.copy(
+            sets = step.sets.mapIndexed { idx, s -> if (idx < 2) s.copy(done = true, actualReps = s.targetReps) else s },
+        )
+        val workNudged = PlannerEngine.nudgeStepWeight(onWorkStep, ultraLat, +1)
+        assertEquals(23.0, workNudged.sets[0].weightKg, 0.01)
+        assertEquals(36.0, workNudged.sets[1].weightKg, 0.01)
+        assertEquals(46.1, workNudged.sets[2].weightKg, 0.05)
+        assertEquals(46.1, workNudged.sets[3].weightKg, 0.05)
+
+        // 3. Redundant WU 2 collapses on light loads (e.g. leg press @ 15 kg/side with 75.7 kg tare),
+        //    while heavy loads with a real gap (e.g. lat pull @ 72 kg) keep 2 warm-up sets.
+        val state = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("max_strength"),
+                focusAreas = listOf("pull"),
+                targetMinutes = 60,
+                sleepHours = 7.5,
+                mesocycle = com.tsuro.weights.model.MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+                lifts = mapOf(
+                    "m_leg_press" to LiftRecord(
+                        e1rm = 149.74,
+                        tareKg = 75.7,
+                        lastWeight = 15.0,
+                        lastWorkingKg = 15.0,
+                        lastRepMax = 10,
+                        calibrated = true,
+                        lastAt = now - 2 * 86_400_000L,
+                    ),
+                    "m_lat_pull" to LiftRecord(
+                        e1rm = 92.0,
+                        tareKg = 0.0,
+                        lastWeight = 72.0,
+                        lastWorkingKg = 72.0,
+                        lastRepMax = 8,
+                        calibrated = true,
+                        lastAt = now - 2 * 86_400_000L,
+                    ),
+                ),
+            ),
+        )
+        val lowerSess = PlannerEngine.createDynamicSession(state, requestedSplitId = "finger_safe_lower", nowMs = now)
+        val legPressStep = lowerSess.steps.first { it.stationId == "m_leg_press" }
+        val legPressWarmups = legPressStep.sets.filter { it.kind == "warmup" }
+        assertEquals("Light leg press should collapse redundant WU 2 to 1 warm-up set", 1, legPressWarmups.size)
+        assertEquals(1, legPressWarmups.first().warmupTotal)
+
+        val upperSess = PlannerEngine.createDynamicSession(state, requestedSplitId = "upper_push_pull", nowMs = now)
+        val latStep = upperSess.steps.first { it.stationId == "m_lat_pull" }
+        val latWarmups = latStep.sets.filter { it.kind == "warmup" }
+        assertEquals("Heavy lat pulldown (72 kg) should keep 2 distinct warm-up sets", 2, latWarmups.size)
+
+        // 4. Skipping the active warm-up removes it and re-indexes remaining warm-ups cleanly
+        val activeState = state.copy(activeSession = upperSess)
+        val latIdx = upperSess.steps.indexOfFirst { it.stationId == "m_lat_pull" }
+        val afterSkip1 = PlannerEngine.skipCurrentWarmupSet(activeState, latIdx)
+        val latAfterSkip1 = afterSkip1.activeSession!!.steps[latIdx]
+        val wuAfterSkip1 = latAfterSkip1.sets.filter { it.kind == "warmup" }
+        assertEquals(1, wuAfterSkip1.size)
+        assertEquals(1, wuAfterSkip1.first().warmupIndex)
+        assertEquals(1, wuAfterSkip1.first().warmupTotal)
+
+        val afterSkip2 = PlannerEngine.skipCurrentWarmupSet(afterSkip1, latIdx)
+        val latAfterSkip2 = afterSkip2.activeSession!!.steps[latIdx]
+        assertEquals(0, latAfterSkip2.sets.count { it.kind == "warmup" })
+        assertEquals("work", latAfterSkip2.sets.first().kind)
     }
 }

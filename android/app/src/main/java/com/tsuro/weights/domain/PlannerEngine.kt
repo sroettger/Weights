@@ -982,6 +982,100 @@ object PlannerEngine {
     }
 
     /**
+     * Nudges weights for the active undone set of [step]:
+     * - On a working set: shifts all remaining undone working sets by [stepsDelta].
+     * - On a warm-up set: shifts the warm-up cleanly (main pins on stacks), scales all undone working sets
+     *   proportionally so working weights stay in sync, and re-centers any remaining warm-up (e.g. WU 2) at 75%.
+     */
+    fun nudgeStepWeight(step: WorkoutStep, machine: GymMachine, stepsDelta: Int): WorkoutStep {
+        if (stepsDelta == 0 || machine.loadType == "bodyweight" || machine.loadType == "cardio") return step
+        val firstUndoneIdx = step.sets.indexOfFirst { !it.done }
+        if (firstUndoneIdx < 0) return step
+        val curSet = step.sets[firstUndoneIdx]
+
+        if (curSet.kind != "warmup") {
+            val updated = step.sets.mapIndexed { sIdx, s ->
+                if (!s.done && (s.kind == "work" || sIdx == firstUndoneIdx)) {
+                    s.copy(weightKg = ScienceEngine.nudgeWeightKg(machine, s.weightKg, stepsDelta))
+                } else {
+                    s
+                }
+            }
+            return step.copy(sets = updated)
+        }
+
+        val stackMainPin = machine.loadType == "stack"
+        val newCurWuKg = ScienceEngine.nudgeWeightKg(machine, curSet.weightKg, stepsDelta, mainPinOnly = stackMainPin)
+        val oldWuMech = ScienceEngine.totalMechanicalKg(machine, curSet.weightKg)
+        val newWuMech = ScienceEngine.totalMechanicalKg(machine, newCurWuKg)
+        val ratio = if (oldWuMech > 0.01 && newWuMech > 0.01) newWuMech / oldWuMech else 1.0
+
+        val firstUndoneWork = step.sets.firstOrNull { !it.done && it.kind == "work" }
+        val newWorkKg = if (firstUndoneWork != null) {
+            val oldWorkMech = ScienceEngine.totalMechanicalKg(machine, firstUndoneWork.weightKg)
+            val rawScaledDisp = ScienceEngine.displayedFromTotalKg(machine, oldWorkMech * ratio)
+            var candidate = ScienceEngine.snapMachineLoadKg(machine, rawScaledDisp)
+            if (stepsDelta > 0 && candidate <= firstUndoneWork.weightKg + 1e-4 && abs(newCurWuKg - curSet.weightKg) > 1e-4) {
+                candidate = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, +1)
+            } else if (stepsDelta < 0 && candidate >= firstUndoneWork.weightKg - 1e-4 && abs(newCurWuKg - curSet.weightKg) > 1e-4) {
+                candidate = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, -1)
+            }
+            if (candidate < newCurWuKg) {
+                ScienceEngine.snapMachineLoadKg(machine, newCurWuKg)
+            } else {
+                candidate
+            }
+        } else {
+            null
+        }
+        val newWorkMech = newWorkKg?.let { ScienceEngine.totalMechanicalKg(machine, it) }
+
+        val updatedSets = step.sets.mapIndexed { sIdx, s ->
+            when {
+                s.done -> s
+                sIdx == firstUndoneIdx -> s.copy(weightKg = newCurWuKg)
+                s.kind == "work" && newWorkKg != null -> s.copy(weightKg = newWorkKg)
+                s.kind == "warmup" && sIdx > firstUndoneIdx && newWorkKg != null -> {
+                    val midDisp = ScienceEngine.displayedFromTotalKg(machine, (newWorkMech ?: 0.0) * 0.75)
+                    var snappedMid = ScienceEngine.snapMachineLoadKg(machine, midDisp, mainPinOnly = stackMainPin)
+                    if (snappedMid < newCurWuKg) snappedMid = newCurWuKg
+                    if (snappedMid > newWorkKg) snappedMid = newWorkKg
+                    s.copy(weightKg = snappedMid)
+                }
+                else -> s
+            }
+        }
+        return step.copy(sets = updatedSets)
+    }
+
+    /** Skips the current undone warm-up set (removing it from the step without triggering rest). */
+    fun skipCurrentWarmupSet(state: WeightsState, stepIndex: Int): WeightsState {
+        val session = state.activeSession ?: return state
+        if (stepIndex !in session.steps.indices) return state
+        val step = session.steps[stepIndex]
+        val firstUndoneIdx = step.sets.indexOfFirst { !it.done }
+        if (firstUndoneIdx < 0 || step.sets[firstUndoneIdx].kind != "warmup") return state
+        val remaining = step.sets.toMutableList().also { it.removeAt(firstUndoneIdx) }
+        val remainingWarmups = remaining.count { it.kind == "warmup" }
+        var wuCounter = 0
+        val reindexed = remaining.map { s ->
+            if (s.kind == "warmup") {
+                wuCounter++
+                s.copy(warmupIndex = wuCounter, warmupTotal = remainingWarmups)
+            } else {
+                s
+            }
+        }
+        val nextSteps = session.steps.toMutableList().also { it[stepIndex] = step.copy(sets = reindexed) }
+        return state.copy(
+            activeSession = session.copy(
+                steps = nextSteps,
+                estimatedMin = estimateSessionMinutes(nextSteps),
+            ),
+        )
+    }
+
+    /**
      * Re-plans the session with [newTweaks] while keeping everything the athlete already did
      * (completed steps and partially logged stations). Only the not-yet-started part is rebuilt.
      */
@@ -1131,15 +1225,28 @@ object PlannerEngine {
 
         val sets = mutableListOf<LiftSet>()
 
-        // Warm-up ramp sets for heavy compounds
+        // Warm-up ramp sets for heavy compounds (collapse to 1 warm-up whenever WU 1 & WU 2 aren't meaningfully separated)
         val totalWorkMechanical = ScienceEngine.totalMechanicalKg(machine, workingKg)
         if (machine.compound && machine.loadType != "bodyweight" && totalWorkMechanical >= 25.0) {
-            val needTwoWarmups = repMax <= 7 || totalWorkMechanical >= 65.0
-            if (needTwoWarmups) {
-                val wu1Disp = ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.50)
-                val wu2Disp = ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.75)
-                val wu1Kg = ScienceEngine.snapMachineLoadKg(machine, wu1Disp, mainPinOnly = true)
-                val wu2Kg = ScienceEngine.snapMachineLoadKg(machine, wu2Disp, mainPinOnly = true)
+            val wantTwoWarmups = !meso.deload && (repMax <= 7 || totalWorkMechanical >= 65.0)
+            val wu1Cand = ScienceEngine.snapMachineLoadKg(
+                machine,
+                ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.50),
+                mainPinOnly = true,
+            )
+            val wu2Cand = ScienceEngine.snapMachineLoadKg(
+                machine,
+                ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.75),
+                mainPinOnly = true,
+            )
+            val wu1Mech = ScienceEngine.totalMechanicalKg(machine, wu1Cand)
+            val wu2Mech = ScienceEngine.totalMechanicalKg(machine, wu2Cand)
+            val hasRealTwoStepRamp = wantTwoWarmups &&
+                (wu2Mech - wu1Mech) >= 7.0 &&
+                (totalWorkMechanical - wu2Mech) >= 7.0 &&
+                (totalWorkMechanical - wu1Mech) >= 18.0
+
+            if (hasRealTwoStepRamp) {
                 sets += LiftSet(
                     kind = "warmup",
                     warmupIndex = 1,
@@ -1148,7 +1255,7 @@ object PlannerEngine {
                     targetReps = 8,
                     repMin = 8,
                     repMax = 8,
-                    weightKg = wu1Kg,
+                    weightKg = wu1Cand,
                     rir = 4,
                     restSec = 60,
                 )
@@ -1160,7 +1267,7 @@ object PlannerEngine {
                     targetReps = 4,
                     repMin = 4,
                     repMax = 4,
-                    weightKg = wu2Kg,
+                    weightKg = wu2Cand,
                     rir = 3,
                     restSec = 75,
                 )

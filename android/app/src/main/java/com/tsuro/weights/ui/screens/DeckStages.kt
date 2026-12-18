@@ -1648,6 +1648,7 @@ fun ActiveDeckStage(
                         unit = state.settings.unit,
                         loadSuffix = ScienceEngine.loadUnitSuffix(machine),
                         onLogWarmup = { viewModel.logSetReps(activeSet.targetReps) },
+                        onSkipWarmup = { viewModel.skipCurrentWarmupSet() },
                     )
                 }
                 activeSet != null -> {
@@ -1845,6 +1846,7 @@ private fun WarmupSetDockContent(
     unit: String,
     loadSuffix: String,
     onLogWarmup: () -> Unit,
+    onSkipWarmup: () -> Unit,
 ) {
     val c = LocalDeckColors.current
     Column(
@@ -1857,19 +1859,38 @@ private fun WarmupSetDockContent(
             fontWeight = FontWeight.ExtraBold,
             color = c.warning,
         )
-        Button(
-            onClick = onLogWarmup,
-            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
-            shape = RoundedCornerShape(13.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Log ${set.targetReps} Warm-up Reps @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix",
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp,
-            )
+            OutlinedButton(
+                onClick = onSkipWarmup,
+                shape = RoundedCornerShape(13.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(48.dp),
+            ) {
+                Text(
+                    text = "Skip",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = c.textSecondary,
+                )
+            }
+            Button(
+                onClick = onLogWarmup,
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(13.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Text(
+                    text = "Log ${set.targetReps} WU @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                )
+            }
         }
     }
 }

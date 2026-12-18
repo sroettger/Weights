@@ -413,8 +413,9 @@ object ScienceEngine {
         currentKg: Double,
         stepsDelta: Int,
         allowZero: Boolean = canUseZeroPlates(machine),
+        mainPinOnly: Boolean = false,
     ): Double {
-        val ladder = getMachineLoadLadder(machine, mainPinOnly = false, allowZero = allowZero)
+        val ladder = getMachineLoadLadder(machine, mainPinOnly = mainPinOnly, allowZero = allowZero)
         if (ladder.isEmpty()) return currentKg
         var idx = 0
         var bestDiff = Double.MAX_VALUE

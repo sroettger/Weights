@@ -909,21 +909,23 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val idx = sess.currentStepIndex
         val step = sess.steps.getOrNull(idx) ?: return
         val machine = FloorCatalog.getMachineById(step.stationId) ?: return
-        if (machine.loadType == "bodyweight" || machine.loadType == "cardio") return
 
-        val firstUndoneIdx = step.sets.indexOfFirst { !it.done }
-        if (firstUndoneIdx < 0) return
-        val targetKind = step.sets[firstUndoneIdx].kind
-
-        val updatedSets = step.sets.mapIndexed { sIdx, s ->
-            if (!s.done && (s.kind == targetKind || sIdx == firstUndoneIdx)) {
-                s.copy(weightKg = ScienceEngine.nudgeWeightKg(machine, s.weightKg, stepsDelta))
-            } else {
-                s
-            }
-        }
-        val nextSteps = sess.steps.toMutableList().also { it[idx] = step.copy(sets = updatedSets) }
+        val updatedStep = PlannerEngine.nudgeStepWeight(step, machine, stepsDelta)
+        if (updatedStep == step) return
+        val nextSteps = sess.steps.toMutableList().also { it[idx] = updatedStep }
         commit(cur.copy(activeSession = sess.copy(steps = nextSteps)))
+    }
+
+    fun skipCurrentWarmupSet() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val idx = sess.currentStepIndex
+        val next = PlannerEngine.skipCurrentWarmupSet(cur, idx)
+        if (next === cur || next == cur) return
+        val settled = next.copy(timer = TimerState(running = false))
+        commit(settled)
+        broadcastPartnerSnapshot(settled)
+        showToast("Skipped warm-up set")
     }
 
     fun addSetToCurrentStep() {
