@@ -37,6 +37,15 @@ data class SwapProposal(
     val prescriptionPreview: String,
 )
 
+data class SessionIntentBrief(
+    val headline: String,
+    val why: String,
+    val effortRule: String,
+    val canSkipDeload: Boolean = false,
+    val nextNonDeloadWeek: Int = 1,
+    val nextNonDeloadLabel: String = "",
+)
+
 object PlannerEngine {
     val SPLIT_TEMPLATES: Map<String, SplitTemplate> = mapOf(
         "finger_safe_lower" to SplitTemplate(
@@ -335,10 +344,10 @@ object PlannerEngine {
         val (split, splitReason) = pickNextSplit(athlete, readiness.status, tw.splitId, nowMs)
         val isRecovery = split.id == "cardio_core"
         val chosenMin = (tw.durationMin ?: athlete.targetMinutes).coerceIn(MIN_SESSION_MIN, MAX_SESSION_MIN)
-        val targetMin = if (tw.tired) {
-            max(MIN_SESSION_MIN, (chosenMin * TIRED_DURATION_FACTOR).roundToInt())
-        } else {
-            chosenMin
+        val targetMin = when {
+            tw.tired -> max(MIN_SESSION_MIN, (chosenMin * TIRED_DURATION_FACTOR).roundToInt())
+            meso.deload && tw.durationMin == null -> min(38, max(28, (chosenMin * 0.65).roundToInt()))
+            else -> chosenMin
         }
         val budgetMin = max(8, targetMin - consumedMin)
         val tweakJoints = tw.avoidJoints.filter { it in JOINT_IDS }.distinct()
@@ -732,46 +741,48 @@ object PlannerEngine {
             break
         }
 
-        guard = 0
-        while (budgetMin - estMin() > 6 && extraQueue.isNotEmpty() && guard++ < 12) {
-            val m = extraQueue.removeFirst()
-            if (lifts.any { it.stationId == m.id }) continue
-            lifts += buildLift(m)
-            while (estMin() > budgetMin + tolerance && workCount(lifts.last()) > 2) {
-                lifts[lifts.lastIndex] = removeLastWorkSet(lifts.last())
-            }
-            if (estMin() > budgetMin + tolerance) {
-                lifts.removeAt(lifts.lastIndex)
-                break
-            }
-        }
-
-        guard = 0
-        while (budgetMin - estMin() > 3 && guard++ < 16) {
-            val growIdx = lifts.indices
-                .filter { i ->
-                    val st = lifts[i]
-                    val m = FloorCatalog.getMachineById(st.stationId)
-                    m != null && m.id != "m_lower_back" &&
-                        !(climber && m.tier == "t2_lean_legs") &&
-                        workCount(st) < if (m.compound) 4 else 3
+        if (!meso.deload) {
+            guard = 0
+            while (budgetMin - estMin() > 6 && extraQueue.isNotEmpty() && guard++ < 12) {
+                val m = extraQueue.removeFirst()
+                if (lifts.any { it.stationId == m.id }) continue
+                lifts += buildLift(m)
+                while (estMin() > budgetMin + tolerance && workCount(lifts.last()) > 2) {
+                    lifts[lifts.lastIndex] = removeLastWorkSet(lifts.last())
                 }
-                .minWithOrNull(compareBy<Int> { workCount(lifts[it]) }.thenBy { if (isCompound(lifts[it])) 0 else 1 })
-            if (growIdx != null) {
-                val before = lifts[growIdx]
-                lifts[growIdx] = addWorkSet(before)
                 if (estMin() > budgetMin + tolerance) {
-                    lifts[growIdx] = before
-                } else {
+                    lifts.removeAt(lifts.lastIndex)
+                    break
+                }
+            }
+
+            guard = 0
+            while (budgetMin - estMin() > 3 && guard++ < 16) {
+                val growIdx = lifts.indices
+                    .filter { i ->
+                        val st = lifts[i]
+                        val m = FloorCatalog.getMachineById(st.stationId)
+                        m != null && m.id != "m_lower_back" &&
+                            !(climber && m.tier == "t2_lean_legs") &&
+                            workCount(st) < if (m.compound) 4 else 3
+                    }
+                    .minWithOrNull(compareBy<Int> { workCount(lifts[it]) }.thenBy { if (isCompound(lifts[it])) 0 else 1 })
+                if (growIdx != null) {
+                    val before = lifts[growIdx]
+                    lifts[growIdx] = addWorkSet(before)
+                    if (estMin() > budgetMin + tolerance) {
+                        lifts[growIdx] = before
+                    } else {
+                        continue
+                    }
+                }
+                val cs = cardioStep
+                if (cs != null && cs.cardioMode == "zone2" && cs.durationSec < 25 * 60) {
+                    cardioStep = cs.copy(durationSec = cs.durationSec + 120)
                     continue
                 }
+                break
             }
-            val cs = cardioStep
-            if (cs != null && cs.cardioMode == "zone2" && cs.durationSec < 25 * 60) {
-                cardioStep = cs.copy(durationSec = cs.durationSec + 120)
-                continue
-            }
-            break
         }
 
         if (tw.setCountOverrides.isNotEmpty()) {
@@ -1196,6 +1207,49 @@ object PlannerEngine {
         }
 
         val savedCue = athlete.formNotes[machine.id]?.pinnedCue?.takeIf { it.isNotBlank() }
+        val rationale = buildString {
+            val suffix = ScienceEngine.loadUnitSuffix(machine)
+            val prevRepsStr = existingRec?.lastReps?.takeIf { it.isNotEmpty() }?.joinToString("/")
+            val prevWStr = existingRec?.lastWorkingKg?.takeIf { it > 0.0 }?.let { "${ScienceEngine.formatKgNumber(it)} kg$suffix" }
+            when {
+                meso.deload -> {
+                    append("Deload −10% load · $rawWorkSets crisp sets (stop ~3 reps shy of failure)")
+                }
+                machine.loadType == "bodyweight" -> {
+                    if (prevRepsStr != null) append("Last: $prevRepsStr · hit $repMax reps on all sets to progress")
+                    else append("Bodyweight baseline · stop ${meso.rir} reps shy of failure")
+                }
+                existingRec == null || !existingRec.calibrated -> {
+                    append("First exposure · calibrates automatically after Set 1")
+                }
+                existingRec.progressionState == "step_up" && workingKg > existingRec.lastWorkingKg + 0.05 -> {
+                    append("▲ +1 step")
+                    if (prevRepsStr != null && prevWStr != null) append(" (hit $prevRepsStr @ $prevWStr last time)")
+                }
+                existingRec.progressionState == "step_down" -> {
+                    append("▼ Eased load")
+                    if (prevRepsStr != null && prevWStr != null) append(" (last: $prevRepsStr @ $prevWStr)")
+                }
+                else -> {
+                    val curW = "${ScienceEngine.formatKgNumber(workingKg)} kg$suffix"
+                    if (prevRepsStr != null) {
+                        append("Last: $prevRepsStr")
+                        if (prevWStr != null && abs(workingKg - existingRec.lastWorkingKg) > 0.05) {
+                            append(" @ $prevWStr → $curW")
+                        }
+                        append(" · hit all $repMax reps to step up")
+                    } else {
+                        append("Target $repMin–$repMax reps · leave ${meso.rir} RIR")
+                    }
+                }
+            }
+            if (!meso.deload && climber && machine.tier == "t2_lean_legs" && rawWorkSets <= 2) {
+                append(" · 2 sets (climber leg cap)")
+            }
+            if (!meso.deload && readiness.loadMult < 0.99) {
+                append(" · eased for readiness")
+            }
+        }
         return WorkoutStep(
             id = "step_lf_${machine.id}_${UUID.randomUUID().toString().take(6)}",
             type = "lift",
@@ -1206,6 +1260,66 @@ object PlannerEngine {
             setup = machine.setup,
             cue = savedCue ?: machine.cue,
             sets = sets,
+            rationale = rationale,
+        )
+    }
+
+    /** Produces a plain-English summary of today's workout intent so the user can decide whether to tweak or skip deload. */
+    fun describeSessionIntent(
+        state: WeightsState,
+        session: WorkoutSession,
+        nowMs: Long = System.currentTimeMillis(),
+    ): SessionIntentBrief {
+        val ath = state.athlete
+        val meso = ScienceEngine.getMesocyclePhase(ath, session.mesoWeek)
+        val recentLifts21d = state.history.count { !it.isFingerSession && it.date in (nowMs - 21 * 86_400_000L)..nowMs }
+        val nextWeek = meso.week + 1
+        val nextPhase = ScienceEngine.getMesocyclePhase(ath, nextWeek)
+        val sleepNote = ath.sleepHours?.takeIf { it < 6.5 }?.let { "Sleep ${ScienceEngine.formatKgNumber(it)}h" }
+        val freqNote = if (recentLifts21d >= 2) "$recentLifts21d lifts in last 21d" else null
+        val contextBits = listOfNotNull(freqNote, sleepNote).joinToString(" · ")
+
+        if (session.splitId == "cardio_core") {
+            return SessionIntentBrief(
+                headline = "Active Recovery · Cardio & Core",
+                why = buildString {
+                    append("Low-stress flush to keep blood moving without taxing lifting recovery")
+                    if (contextBits.isNotBlank()) append(" ($contextBits)")
+                    append(".")
+                },
+                effortRule = "Conversational Zone 2 + controlled core — zero grinding.",
+            )
+        }
+
+        if (session.isDeload || meso.deload) {
+            return SessionIntentBrief(
+                headline = "Recovery Deload · W${meso.week}/${meso.totalWeeks}",
+                why = buildString {
+                    append("Scheduled recovery week")
+                    if (contextBits.isNotBlank()) append(" ($contextBits)")
+                    append(" to shed fatigue before ${nextPhase.name} (${nextPhase.compoundWindow.first}–${nextPhase.compoundWindow.second} reps). ")
+                    append("Keep it quick & light — or skip straight to ${nextPhase.name} if you feel fresh.")
+                },
+                effortRule = "2 light sets/lift (−10% load) · stop ~3 reps short of failure.",
+                canSkipDeload = true,
+                nextNonDeloadWeek = nextWeek,
+                nextNonDeloadLabel = nextPhase.name,
+            )
+        }
+
+        val rirText = if (meso.rir <= 1) "1 rep in reserve (heavy)" else "${meso.rir} reps in reserve"
+        val phaseGoal = when {
+            meso.block >= 2 -> "Heavy neural strength (${meso.compoundWindow.first}–${meso.compoundWindow.second} reps) — recruit max force with full rest."
+            meso.compoundWindow.second <= 8 -> "Heavy force week (${meso.compoundWindow.first}–${meso.compoundWindow.second} reps) — push loads cleanly before deload."
+            else -> "Progressive volume (${meso.compoundWindow.first}–${meso.compoundWindow.second} reps) — build muscle & technique base."
+        }
+        return SessionIntentBrief(
+            headline = "${meso.name} · W${meso.week}/${meso.totalWeeks}",
+            why = buildString {
+                append(phaseGoal)
+                if (contextBits.isNotBlank()) append(" ($contextBits)")
+            },
+            effortRule = "Leave $rirText · hit top reps on every set to earn +1 step next time.",
         )
     }
 

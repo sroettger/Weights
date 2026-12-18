@@ -73,6 +73,7 @@ import com.tsuro.weights.ui.theme.TabularMonoStyle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 fun launchBrowserOrCustomTab(context: Context, url: String) {
     runCatching {
@@ -109,6 +110,7 @@ fun WeightsModalRouter(
 
     val title = when (modalName) {
         "settings" -> "Settings & Cloud Sync"
+        "checkin" -> "Pre-Workout Check-in"
         "tweak" -> "Customize Today's Session"
         "options" -> "Busy / Swap / Time Options"
         "extend" -> "Extend Workout"
@@ -156,6 +158,7 @@ fun WeightsModalRouter(
 
             when (modalName) {
                 "settings" -> SettingsHubSheet(state, viewModel)
+                "checkin" -> PreWorkoutCheckinSheet(state, viewModel)
                 "tweak" -> TweakTodaySheet(state, viewModel)
                 "options" -> StationOptionsSheet(state, viewModel)
                 "extend" -> ExtendWorkoutSheet(state, viewModel)
@@ -174,6 +177,290 @@ fun WeightsModalRouter(
                 "partner" -> PartnerAndFriendsSheet(state, viewModel)
             }
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PreWorkoutCheckinSheet(state: WeightsState, viewModel: WeightsViewModel) {
+    val c = LocalDeckColors.current
+    val sess = state.activeSession ?: return
+    val tw = sess.tweaks
+    val intent = remember(state.athlete, state.history, sess.id, sess.mesoWeek, sess.isDeload, sess.splitId) {
+        PlannerEngine.describeSessionIntent(state, sess)
+    }
+    val partnerSnaps by viewModel.partnerLiveSnapshots.collectAsState()
+    val nowMs = System.currentTimeMillis()
+    val activePartnerSnap = remember(partnerSnaps, state.partner) {
+        val fresh = partnerSnaps.filter { nowMs - it.timestampMs < 45 * 60_000L }
+        fresh.firstOrNull { state.partner.pairSecret.isNotBlank() && it.pairSecret == state.partner.pairSecret }
+            ?: fresh.maxByOrNull { it.timestampMs }
+    }
+    val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
+    val mySetCounts = remember(sess.steps) {
+        sess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+    }
+    val myTotalSets = remember(mySetCounts) { mySetCounts.values.sum() }
+    val partnerTotalSets = remember(activePartnerSnap) { activePartnerSnap?.planSetCounts?.values?.sum() ?: 0 }
+    val partnerPlanDiffers = activePartnerSnap != null &&
+        activePartnerSnap.planStationIds.isNotEmpty() && (
+        activePartnerSnap.planStationIds != myPlanIds ||
+            (activePartnerSnap.planSetCounts.isNotEmpty() && mySetCounts != activePartnerSnap.planSetCounts) ||
+            (activePartnerSnap.estimatedMin > 0 && abs(sess.estimatedMin - activePartnerSnap.estimatedMin) >= 10)
+        )
+
+    var skipDeload by remember(sess.id) { mutableStateOf(false) }
+    var energyMode by remember(sess.id) {
+        mutableStateOf(
+            when {
+                tw.tired -> "tired"
+                tw.feelStrong -> "strong"
+                else -> "normal"
+            },
+        )
+    }
+    val initialDur: Int? = remember(sess.id, tw.durationMin) { tw.durationMin }
+    var selectedDurationMin by remember(sess.id, tw.durationMin) { mutableStateOf<Int?>(initialDur) }
+    var cardioChoice by remember(sess.id) {
+        mutableStateOf(
+            when {
+                tw.skipCardio -> "skip"
+                tw.cardioMode == "zone2" -> "zone2"
+                tw.cardioMode == "vo2_4x3" -> "vo2_4x3"
+                else -> "auto"
+            },
+        )
+    }
+    val selectedJoints = remember(sess.id) { mutableStateListOf<String>().also { it.addAll(tw.avoidJoints) } }
+    var partnerSyncMode by remember(sess.id, activePartnerSnap?.planVersion) {
+        mutableStateOf(
+            when {
+                !partnerPlanDiffers -> "none"
+                activePartnerSnap?.sharedTimeMin != null -> "partner_sets"
+                state.partner.enabled -> "fit_time"
+                else -> "none"
+            },
+        )
+    }
+
+    val effectiveTimeChip = selectedDurationMin ?: sess.durationTargetMin
+    val hasChanges = skipDeload ||
+        selectedDurationMin != initialDur ||
+        energyMode != (if (tw.tired) "tired" else if (tw.feelStrong) "strong" else "normal") ||
+        cardioChoice != (if (tw.skipCardio) "skip" else tw.cardioMode ?: "auto") ||
+        selectedJoints.toSet() != tw.avoidJoints.toSet() ||
+        partnerSyncMode != "none"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        // 1. Plain-English Today's Intent Card
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.surface1,
+            border = BorderStroke(1.dp, if (intent.canSkipDeload && !skipDeload) c.warning else c.borderStrong),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (skipDeload) "SKIPPING DELOAD → ${intent.nextNonDeloadLabel.uppercase()}" else intent.headline.uppercase(),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (intent.canSkipDeload && !skipDeload) c.warning else c.accent,
+                    )
+                    Text(
+                        text = "${sess.splitName} · ~${sess.estimatedMin}m · $myTotalSets sets",
+                        style = TabularMonoStyle,
+                        fontSize = 11.sp,
+                        color = c.textSecondary,
+                    )
+                }
+                Text(
+                    text = if (skipDeload) {
+                        "Moving straight into ${intent.nextNonDeloadLabel} with full working loads and normal set volume."
+                    } else {
+                        intent.why
+                    },
+                    fontSize = 12.sp,
+                    color = c.text,
+                )
+                Text(
+                    text = if (skipDeload) "Leave 1–2 reps in reserve · hit top reps to step up next time." else intent.effortRule,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.teal,
+                )
+            }
+        }
+
+        // 2. Deload vs Normal Choice (shown on Deload weeks)
+        if (intent.canSkipDeload) {
+            Text("DELOAD CHECK", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.warning)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                DeckChip(
+                    label = "✓ Quick Deload (~${sess.estimatedMin}m)",
+                    selected = !skipDeload,
+                ) { skipDeload = false }
+                DeckChip(
+                    label = "⚡ Feel Fresh · Skip to ${intent.nextNonDeloadLabel}",
+                    selected = skipDeload,
+                ) { skipDeload = true }
+            }
+        }
+
+        // 3. Energy / Intensity Today
+        Text("HOW DO YOU FEEL TODAY?", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DeckChip("Normal", energyMode == "normal") { energyMode = "normal" }
+            DeckChip("😴 Tired (shorter + Z2)", energyMode == "tired") { energyMode = "tired" }
+            DeckChip("🔥 Feeling Strong (+1 step)", energyMode == "strong") { energyMode = "strong" }
+        }
+
+        // 4. Max Time Available
+        Text("TIME AVAILABLE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (intent.canSkipDeload && !skipDeload) {
+                DeckChip("Auto (~${sess.estimatedMin}m)", selectedDurationMin == null) { selectedDurationMin = null }
+            }
+            listOf(30, 45, 60, 75, 90).forEach { mins ->
+                val isSelected = if (intent.canSkipDeload && !skipDeload) {
+                    selectedDurationMin == mins
+                } else {
+                    effectiveTimeChip == mins
+                }
+                DeckChip("${mins} min", isSelected) { selectedDurationMin = mins }
+            }
+        }
+
+        // 5. Partner Pacing Alignment (unified right inside Check-in when partner is live & differs)
+        if (partnerPlanDiffers && activePartnerSnap != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = c.tealSoft,
+                border = BorderStroke(1.dp, c.teal),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(
+                        text = "👥 PARTNER PACING · ${activePartnerSnap.friendName.uppercase()}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = c.teal,
+                    )
+                    Text(
+                        text = "You: $myTotalSets sets (~${sess.estimatedMin}m) · ${activePartnerSnap.friendName}: ${if (partnerTotalSets > 0) "$partnerTotalSets sets" else "${activePartnerSnap.planStationIds.size} stations"}${if (activePartnerSnap.estimatedMin > 0) " (~${activePartnerSnap.estimatedMin}m)" else ""}",
+                        style = TabularMonoStyle,
+                        fontSize = 11.sp,
+                        color = c.text,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val fitMin = selectedDurationMin ?: activePartnerSnap.sharedTimeMin ?: sess.durationTargetMin
+                        DeckChip("Fit ${fitMin}m (equal sets)", partnerSyncMode == "fit_time") {
+                            if (selectedDurationMin == null) selectedDurationMin = fitMin
+                            partnerSyncMode = "fit_time"
+                        }
+                        if (partnerTotalSets > 0) {
+                            DeckChip("Match ${activePartnerSnap.friendName} ($partnerTotalSets)", partnerSyncMode == "partner_sets") {
+                                partnerSyncMode = "partner_sets"
+                            }
+                        }
+                        DeckChip("3 sets each", partnerSyncMode == "fixed_3") { partnerSyncMode = "fixed_3" }
+                        DeckChip("Keep mine", partnerSyncMode == "none") { partnerSyncMode = "none" }
+                    }
+                }
+            }
+        }
+
+        // 6. Cardio & Soreness Quick Chips
+        Text("CARDIO FINISHER", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DeckChip("Auto", cardioChoice == "auto") { cardioChoice = "auto" }
+            DeckChip("Zone 2", cardioChoice == "zone2") { cardioChoice = "zone2" }
+            DeckChip("VO₂ 4×3", cardioChoice == "vo2_4x3") { cardioChoice = "vo2_4x3" }
+            DeckChip("Skip Cardio", cardioChoice == "skip") { cardioChoice = "skip" }
+        }
+
+        Text("ANYTHING SORE TODAY?", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("fingers" to "Grip / Fingers", "shoulder" to "Shoulder", "lower_back" to "Lower Back", "knee" to "Knee").forEach { (id, label) ->
+                val active = id in selectedJoints
+                DeckChip(label, active) {
+                    if (active) selectedJoints.remove(id) else selectedJoints.add(id)
+                }
+            }
+        }
+
+        // 7. Bottom CTA Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    if (hasChanges) {
+                        viewModel.applyPreWorkoutCheckin(
+                            skipDeload = skipDeload,
+                            durationMin = selectedDurationMin,
+                            energyMode = energyMode,
+                            cardioChoice = cardioChoice,
+                            avoidJoints = selectedJoints.toList(),
+                            partnerSnap = activePartnerSnap,
+                            partnerSyncMode = partnerSyncMode,
+                            startImmediately = false,
+                        )
+                    } else {
+                        viewModel.openModal("tweak")
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(0.42f)
+                    .height(48.dp),
+            ) {
+                Text(
+                    text = if (hasChanges) "Apply & Review" else "More / AI",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = c.text,
+                )
+            }
+            Button(
+                onClick = {
+                    viewModel.applyPreWorkoutCheckin(
+                        skipDeload = skipDeload,
+                        durationMin = selectedDurationMin,
+                        energyMode = energyMode,
+                        cardioChoice = cardioChoice,
+                        avoidJoints = selectedJoints.toList(),
+                        partnerSnap = activePartnerSnap,
+                        partnerSyncMode = partnerSyncMode,
+                        startImmediately = true,
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(0.58f)
+                    .height(48.dp),
+            ) {
+                Text(
+                    text = if (hasChanges) "Apply & Let's Go →" else "Let's Go →",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                )
+            }
         }
     }
 }

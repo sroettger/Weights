@@ -553,11 +553,38 @@ fun BriefingStage(
                     fontSize = 20.sp,
                     color = c.text,
                 )
+                val sessionIntent = remember(state.athlete, state.history, sess.id, sess.mesoWeek, sess.isDeload, sess.splitId) {
+                    PlannerEngine.describeSessionIntent(state, sess)
+                }
                 Text(
-                    text = "${sess.splitReason} · ${sess.mesoSummary}",
+                    text = "${sess.splitReason} · ${sessionIntent.why}",
                     fontSize = 12.sp,
                     color = c.textSecondary,
                 )
+                Text(
+                    text = sessionIntent.effortRule,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (sessionIntent.canSkipDeload) c.warning else c.teal,
+                )
+                if (sessionIntent.canSkipDeload) {
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = c.warningSoft,
+                        border = BorderStroke(1.dp, c.warning.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { viewModel.skipDeloadWeek(startImmediately = false) },
+                    ) {
+                        Text(
+                            text = "⚡ Feel fresh? Skip Deload → ${sessionIntent.nextNonDeloadLabel}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.warning,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
 
                 if (sess.adaptations.isNotEmpty()) {
                     Text(
@@ -767,14 +794,8 @@ fun BriefingStage(
             val hasProgress = sess.startedAt != null || sess.steps.any { it.done || it.sets.any { s -> s.done } }
             Button(
                 onClick = {
-                    val shouldPromptPartnerPacing = !hasProgress &&
-                        activePartnerSnap != null &&
-                        activePartnerSnap.planStationIds.isNotEmpty() &&
-                        !planMatchesPartner &&
-                        (hasBigPacingDiff || (state.partner.enabled && !stationsMatch))
-                    if (shouldPromptPartnerPacing) {
-                        pacingDialogStartsWorkout = true
-                        showPacingDialog = true
+                    if (!hasProgress) {
+                        viewModel.openModal("checkin")
                     } else {
                         viewModel.startOrResumeWorkout()
                     }
@@ -1064,6 +1085,21 @@ private fun BriefingStepRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (step.type == "lift" && step.rationale.isNotBlank()) {
+                        val rationaleColor = when {
+                            step.rationale.startsWith("▲") -> c.accent
+                            step.rationale.startsWith("Deload") || step.rationale.startsWith("▼") -> c.warning
+                            else -> c.textMuted
+                        }
+                        Text(
+                            text = step.rationale,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = rationaleColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
@@ -1300,18 +1336,36 @@ fun ActiveDeckStage(
 
                 // Coach Cue or Live Adaptation Banner (hidden on Cardio/Warmup unless an adaptation banner is active, maximizing HR graph height)
                 if (step.type == "lift" || step.adaptationBanner.isNotBlank()) {
-                    val bannerText = step.adaptationBanner.ifBlank { step.cue }
+                    val hasAdapt = step.adaptationBanner.isNotBlank()
+                    val bannerText = if (hasAdapt) step.adaptationBanner else step.cue
                     Surface(
                         shape = RoundedCornerShape(11.dp),
-                        color = if (step.adaptationBanner.isNotBlank()) c.accentSoft else c.surface2.copy(alpha = 0.65f),
+                        color = if (hasAdapt) c.accentSoft else c.surface2.copy(alpha = 0.65f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = bannerText,
-                            fontSize = 12.sp,
-                            color = if (step.adaptationBanner.isNotBlank()) c.accent else c.textSecondary,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (!hasAdapt && step.type == "lift" && step.rationale.isNotBlank()) {
+                                val rColor = when {
+                                    step.rationale.startsWith("▲") -> c.accent
+                                    step.rationale.startsWith("Deload") || step.rationale.startsWith("▼") -> c.warning
+                                    else -> c.teal
+                                }
+                                Text(
+                                    text = step.rationale,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = rColor,
+                                )
+                            }
+                            Text(
+                                text = bannerText,
+                                fontSize = 12.sp,
+                                color = if (hasAdapt) c.accent else c.textSecondary,
+                            )
+                        }
                     }
                 }
 

@@ -350,6 +350,7 @@ data class WorkoutStep(
     val partner: PartnerStepInfo? = null,
     val calibrationShown: Boolean = false,
     val adaptationBanner: String = "",
+    val rationale: String = "",
     val done: Boolean = false,
 )
 

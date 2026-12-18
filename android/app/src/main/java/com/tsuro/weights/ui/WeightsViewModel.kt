@@ -561,6 +561,126 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         broadcastPartnerSnapshot(next)
     }
 
+    fun skipDeloadWeek(startImmediately: Boolean = false) {
+        val cur = _state.value
+        val curMeso = ScienceEngine.getMesocyclePhase(cur.athlete)
+        if (!curMeso.deload) return
+        val nextWeek = cur.athlete.mesocycle.week + 1
+        val nextPhase = ScienceEngine.getMesocyclePhase(cur.athlete, nextWeek)
+        val now = System.currentTimeMillis()
+        val updatedAth = cur.athlete.copy(
+            mesocycle = cur.athlete.mesocycle.copy(week = nextWeek, sessionInWeek = 1),
+        )
+        val base = cur.copy(athlete = updatedAth)
+        val existingTweaks = cur.activeSession?.tweaks ?: SessionTweaks()
+        val rebuilt = PlannerEngine.rebuildPreservingProgress(base, existingTweaks, nowMs = now)
+        val finalSession = if (startImmediately && rebuilt.phase == "briefing") {
+            rebuilt.copy(phase = "active", startedAt = rebuilt.startedAt ?: now)
+        } else {
+            rebuilt
+        }
+        val next = base.copy(activeSession = finalSession)
+        dismissAllModals()
+        commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
+        showToast("Skipped deload → ${nextPhase.name}")
+    }
+
+    fun applyPreWorkoutCheckin(
+        skipDeload: Boolean,
+        durationMin: Int?,
+        energyMode: String, // "normal" | "tired" | "strong"
+        cardioChoice: String, // "auto" | "zone2" | "vo2_4x3" | "skip"
+        avoidJoints: List<String>,
+        partnerSnap: LivePartnerSnapshot? = null,
+        partnerSyncMode: String = "none", // "none" | "fit_time" | "partner_sets" | "fixed_2" | "fixed_3" | "fixed_4"
+        startImmediately: Boolean = true,
+    ) {
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        var working = cur
+
+        val curMeso = ScienceEngine.getMesocyclePhase(working.athlete)
+        if (skipDeload && curMeso.deload) {
+            val nextWeek = working.athlete.mesocycle.week + 1
+            working = working.copy(
+                athlete = working.athlete.copy(
+                    mesocycle = working.athlete.mesocycle.copy(week = nextWeek, sessionInWeek = 1),
+                ),
+            )
+        }
+
+        val nextSession = if (partnerSnap != null && partnerSyncMode != "none") {
+            val fixedSets = when (partnerSyncMode) {
+                "fixed_2" -> 2
+                "fixed_3" -> 3
+                "fixed_4" -> 4
+                else -> null
+            }
+            val matchPartnerSets = partnerSyncMode == "partner_sets"
+            val sharedMaxMin = if (matchPartnerSets) partnerSnap.sharedTimeMin else durationMin
+            working = working.copy(
+                partner = working.partner.copy(
+                    enabled = true,
+                    name = partnerSnap.friendName,
+                    pairSecret = partnerSnap.pairSecret,
+                    syncedPlanVersion = partnerSnap.planVersion,
+                ),
+            )
+            PlannerEngine.buildSyncedPartnerSession(
+                state = working,
+                partnerName = partnerSnap.friendName,
+                pairSecret = partnerSnap.pairSecret,
+                partnerSplitId = partnerSnap.splitId,
+                partnerSplitName = partnerSnap.splitName,
+                partnerStationIds = partnerSnap.planStationIds.ifEmpty { working.activeSession?.steps?.map { it.stationId }.orEmpty() },
+                partnerSetCounts = partnerSnap.planSetCounts,
+                sharedMaxMinutes = sharedMaxMin,
+                fixedSetsPerLift = fixedSets,
+                matchPartnerSets = matchPartnerSets,
+                partnerCardioMode = partnerSnap.cardioMode,
+                partnerCardioMin = partnerSnap.cardioMin,
+                nowMs = now,
+            )
+        } else {
+            val before = working.activeSession ?: PlannerEngine.createDynamicSession(working, nowMs = now)
+            val oldTw = before.tweaks
+            val nextTw = oldTw.copy(
+                durationMin = durationMin,
+                tired = energyMode == "tired",
+                feelStrong = energyMode == "strong",
+                skipCardio = cardioChoice == "skip",
+                cardioMode = when (cardioChoice) {
+                    "zone2", "vo2_4x3" -> cardioChoice
+                    else -> null
+                },
+                avoidJoints = avoidJoints.distinct(),
+            )
+            val needsRebuild = (skipDeload && curMeso.deload) || nextTw != oldTw
+            if (needsRebuild) {
+                PlannerEngine.rebuildPreservingProgress(working.copy(activeSession = before), nextTw, nowMs = now)
+            } else {
+                before
+            }
+        }
+
+        val finalSession = if (startImmediately) {
+            nextSession.copy(
+                startedAt = nextSession.startedAt ?: now,
+                phase = if (working.timer.running && working.timer.mode == "rest") "resting" else "active",
+            )
+        } else {
+            nextSession
+        }
+        val next = working.copy(activeSession = finalSession)
+        dismissAllModals()
+        commit(next)
+        broadcastPartnerSnapshot(next)
+        if (!startImmediately) {
+            showToast("Updated plan · ~${finalSession.estimatedMin} min")
+        }
+    }
+
     fun pauseBackToOverview() {
         val cur = _state.value
         val sess = cur.activeSession ?: return

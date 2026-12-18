@@ -1179,4 +1179,76 @@ class ScienceAndPlannerTest {
         assertTrue("Favorite m_bar_pullup should appear on upper_push_pull", "m_bar_pullup" in favUpperIds)
         assertFalse("Same-movement m_lat_pull should be replaced by favorite m_bar_pullup", "m_lat_pull" in favUpperIds)
     }
+
+    @Test
+    fun deloadStaysLowVolumeAndIntentRationalesAreClear() {
+        val now = 1_767_000_000_000L
+        val lifts = ScienceEngine.buildSeedLifts(now).toMutableMap()
+        lifts["m_chest_press"] = LiftRecord(
+            e1rm = 52.65,
+            lastWeight = 41.0,
+            lastWorkingKg = 41.0,
+            lastRepMax = 8,
+            progressionState = "step_up",
+            calibrated = true,
+            lastReps = listOf(8, 8, 8),
+            lastAt = now - 2 * 86_400_000L,
+        )
+        lifts["m_lat_pull"] = LiftRecord(
+            e1rm = 79.8,
+            lastWeight = 66.0,
+            lastWorkingKg = 66.0,
+            lastRepMax = 8,
+            progressionState = "hold",
+            calibrated = true,
+            lastReps = listOf(7, 7, 7),
+            lastAt = now - 2 * 86_400_000L,
+        )
+
+        // 1. Deload W4 with 60m default targetMinutes MUST stay short (~30-42m) & low-volume (<= 2 work sets/lift)
+        val deloadState = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("max_strength"),
+                focusAreas = listOf("pull", "core"),
+                climberMode = true,
+                targetMinutes = 60,
+                sleepHours = 5.5,
+                mesocycle = com.tsuro.weights.model.MesocycleState(week = 4, sessionInWeek = 1, totalCompleted = 9),
+                lifts = lifts,
+            ),
+        )
+        val deloadSess = PlannerEngine.createDynamicSession(deloadState, requestedSplitId = "upper_push_pull", nowMs = now)
+        assertTrue(deloadSess.isDeload)
+        assertTrue("Deload session should stay <= 42 min (got ${deloadSess.estimatedMin})", deloadSess.estimatedMin <= 42)
+        val deloadLifts = deloadSess.steps.filter { it.type == "lift" }
+        assertTrue(
+            "Deload lifts should stay <= 2 work sets each, got ${deloadLifts.map { it.stationId to it.sets.count { s -> s.kind == "work" } }}",
+            deloadLifts.all { st -> st.sets.count { it.kind == "work" } <= 2 },
+        )
+        assertTrue(deloadLifts.all { it.rationale.startsWith("Deload") })
+
+        val deloadIntent = PlannerEngine.describeSessionIntent(deloadState, deloadSess, now)
+        assertTrue(deloadIntent.canSkipDeload)
+        assertEquals(5, deloadIntent.nextNonDeloadWeek)
+        assertEquals("Bridge W5", deloadIntent.nextNonDeloadLabel)
+        assertTrue(deloadIntent.why.contains("Sleep 5.5h"))
+
+        // 2. Normal W2 week produces clear per-lift progression rationales (▲ +1 step, Hold, climber leg cap)
+        val normalState = deloadState.copy(
+            athlete = deloadState.athlete.copy(
+                sleepHours = 7.5,
+                mesocycle = com.tsuro.weights.model.MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+            ),
+        )
+        val upperNormal = PlannerEngine.createDynamicSession(normalState, requestedSplitId = "upper_push_pull", nowMs = now)
+        val chestStep = upperNormal.steps.first { it.stationId == "m_chest_press" }
+        val latStep = upperNormal.steps.first { it.stationId == "m_lat_pull" }
+        assertTrue("Expected step_up rationale on chest press, got '${chestStep.rationale}'", chestStep.rationale.contains("+1 step"))
+        assertTrue("Expected hold rationale with last reps on lat pull, got '${latStep.rationale}'", latStep.rationale.contains("7/7/7"))
+
+        val lowerNormal = PlannerEngine.createDynamicSession(normalState, requestedSplitId = "finger_safe_lower", nowMs = now)
+        val legPressStep = lowerNormal.steps.first { it.stationId == "m_leg_press" }
+        assertTrue("Expected climber leg cap rationale, got '${legPressStep.rationale}'", legPressStep.rationale.contains("climber leg cap"))
+    }
 }
