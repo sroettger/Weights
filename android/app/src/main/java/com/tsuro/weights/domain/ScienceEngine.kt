@@ -339,7 +339,7 @@ object ScienceEngine {
         if (machine.loadType == "plate_per_side") {
             val out = mutableListOf<LadderEntry>()
             if (allowZero) out += LadderEntry(0.0, 0.0, 0, 0.0)
-            val baseStep = if (machine.stepKg > 0.0) machine.stepKg else 1.25
+            val baseStep = if (machine.stepKg > 0.0) machine.stepKg else 2.5
             val step = if (mainPinOnly) max(2.5, baseStep) else baseStep
             val maxPerSide = when (machine.matrixCode) {
                 "MG-PL70" -> 200.0
@@ -488,7 +488,7 @@ object ScienceEngine {
     }
 
     private fun greedyPlateBreakdown(perSideKg: Double): String {
-        val available = listOf(20.0, 15.0, 10.0, 5.0, 2.5, 1.25)
+        val available = listOf(20.0, 15.0, 10.0, 5.0, 2.5)
         var rem = round(perSideKg * 100.0) / 100.0
         val out = mutableListOf<String>()
         for (p in available) {

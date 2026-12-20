@@ -598,11 +598,16 @@ class ScienceAndPlannerTest {
         assertEquals(47.5, mainPins("m_func_trainer").last(), 0.01)
         assertEquals(48.6, maxKg("m_func_trainer"), 0.01)  // VS-VFT Heavy Stack 47.5 + 1.1
 
-        // 1.25 kg Olympic micro-plate support on Smith / barbell / preacher
+        // 2.5 kg smallest Olympic plate on Smith / barbell / plate-loaded (no 1.25 kg plates at Manegg Motion)
         val smith = FloorCatalog.getMachineById("m_smith_incline")!!
-        assertEquals(8.75, ScienceEngine.nudgeWeightKg(smith, 7.5, +1), 0.01)
-        assertEquals("8.75", ScienceEngine.formatKgNumber(8.75))
+        assertEquals(10.0, ScienceEngine.nudgeWeightKg(smith, 7.5, +1), 0.01)
+        assertEquals(2.5, ScienceEngine.nudgeWeightKg(smith, 5.0, -1), 0.01)
+        assertEquals("7.5", ScienceEngine.formatKgNumber(7.5))
         assertEquals("/side", ScienceEngine.loadUnitSuffix(smith))
+        assertTrue(
+            "All plate_per_side machines should use >= 2.5 kg plates",
+            FloorCatalog.GYM_MACHINES.filter { it.loadType == "plate_per_side" }.all { it.stepKg >= 2.5 },
+        )
 
         // MG-A538 Dumbbells (1..10 kg + 12.5..35 kg)
         val dbIncline = FloorCatalog.getMachineById("m_db_incline_press")!!
@@ -724,7 +729,7 @@ class ScienceAndPlannerTest {
             readiness = readiness,
         )
         val w3WorkKg = w3HeavyStep.sets.first { it.kind == "work" }.weightKg
-        assertTrue("Expected W3 Heavy Smith Incline >= 6.25 kg/side, got $w3WorkKg", w3WorkKg >= 6.25)
+        assertTrue("Expected W3 Heavy Smith Incline >= 7.5 kg/side, got $w3WorkKg", w3WorkKg >= 7.5)
 
         val w2SameRepsStep = PlannerEngine.buildLiftStepForMachine(
             machine = smithMachine,
@@ -733,7 +738,7 @@ class ScienceAndPlannerTest {
             readiness = readiness,
         )
         val w2WorkKg = w2SameRepsStep.sets.first { it.kind == "work" }.weightKg
-        assertEquals(3.75, w2WorkKg, 0.01)
+        assertEquals(2.5, w2WorkKg, 0.01)
 
         // 4. Block 2 (Week 5) rotates template slots to fresh Manegg Motion variants from the 55-station catalog
         val block2Ath = baseAthlete.copy(

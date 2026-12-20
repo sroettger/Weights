@@ -406,7 +406,7 @@ object FormCoachEngine {
                 "Bar/sled path or stance alignment slightly off, or working load 1 plate step above strict control.",
                 listOf(
                     "Recheck stance width, grip width, and safety catches before the next set",
-                    "Drop 1.25–2.5 kg per side and keep a controlled 2-second eccentric",
+                    "Drop 2.5 kg per side and keep a controlled 2-second eccentric",
                 ),
                 "Check stance & bar path · Smooth 2s eccentric",
             )
