@@ -401,7 +401,7 @@ class GoogleCloudSyncClient(
         val planIds = sess?.steps?.map { it.stationId }.orEmpty()
         val planSets = sess?.steps
             ?.filter { it.type == "lift" }
-            ?.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+            ?.associate { st -> st.stationId to com.tsuro.weights.domain.PlannerEngine.countWorkRounds(st) }
             .orEmpty()
         val estMin = sess?.estimatedMin ?: 0
         val targetMin = sess?.durationTargetMin ?: state.athlete.targetMinutes

@@ -77,6 +77,8 @@ data class GymMachine(
     val cue: String,
     val muscles: Map<String, Double>,
     val jointStress: Map<String, Double>,
+    val unilateral: Boolean = false,
+    val sideSwitchRestSec: Int = 20,
 )
 
 object FloorCatalog {
@@ -737,6 +739,8 @@ object FloorCatalog {
             cue = "Drive heel smoothly back & up through hip without overarching lower back · Repeat both legs",
             muscles = mapOf("glutes" to 1.0, "hamstrings" to 0.45),
             jointStress = mapOf("fingers" to 0.0, "shoulder" to 0.0, "lower_back" to 0.15, "knee" to 0.15),
+            unilateral = true,
+            sideSwitchRestSec = 20,
         ),
         GymMachine(
             id = "m_hip_adductor",
@@ -815,6 +819,8 @@ object FloorCatalog {
             cue = "Keep chest tall and rotate from obliques — zero arm yanking · Complete both sides",
             muscles = mapOf("core" to 1.0),
             jointStress = mapOf("fingers" to 0.05, "shoulder" to 0.1, "lower_back" to 0.35, "knee" to 0.15),
+            unilateral = true,
+            sideSwitchRestSec = 20,
         ),
 
         // ==================== MAGNUM PLATE-LOADED & VARSITY ====================
@@ -1029,6 +1035,8 @@ object FloorCatalog {
             cue = "Stand sideways, brace abs hard, press handle straight out & resist rotation 2s · Both sides",
             muscles = mapOf("core" to 1.0, "shoulders" to 0.25),
             jointStress = mapOf("fingers" to 0.15, "shoulder" to 0.15, "lower_back" to 0.1, "knee" to 0.0),
+            unilateral = true,
+            sideSwitchRestSec = 20,
         ),
 
         // ==================== FREE WEIGHTS, RACKS, BENCHES & DUMBBELLS ====================
@@ -1265,6 +1273,8 @@ object FloorCatalog {
             cue = "Row dumbbell smoothly back toward hip pocket (not straight up to shoulder) · Both sides",
             muscles = mapOf("lats" to 1.0, "upper_back" to 0.8, "rear_delt" to 0.45, "biceps" to 0.5),
             jointStress = mapOf("fingers" to 0.55, "shoulder" to 0.2, "lower_back" to 0.25, "knee" to 0.0),
+            unilateral = true,
+            sideSwitchRestSec = 20,
         ),
         GymMachine(
             id = "m_db_lat_raise",
@@ -1340,6 +1350,8 @@ object FloorCatalog {
             cue = "Drop back knee smoothly down with slight forward torso lean · Drive through front mid-foot · Both legs",
             muscles = mapOf("quads" to 1.0, "glutes" to 0.9, "hamstrings" to 0.35),
             jointStress = mapOf("fingers" to 0.35, "shoulder" to 0.05, "lower_back" to 0.15, "knee" to 0.55),
+            unilateral = true,
+            sideSwitchRestSec = 35,
         ),
         GymMachine(
             id = "m_ghd",

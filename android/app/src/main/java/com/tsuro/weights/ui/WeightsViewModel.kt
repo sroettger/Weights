@@ -373,8 +373,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Asymmetric HR Rest Brake at <= 1s remaining in rest mode
-        if (t.mode == "rest" && remSec <= 1) {
+        // Asymmetric HR Rest Brake at <= 1s remaining in rest mode (skip during short L→R side-switch rest)
+        if (t.mode == "rest" && remSec <= 1 && t.label != "Switch sides") {
             val elapsedSec = (((now - (t.startedAt ?: now)) / 1000.0).roundToInt()).coerceAtLeast(0)
             val (shouldExtend, reason) = ScienceEngine.evaluateHrRestBrake(
                 liveBpm = bleHr.live.value.bpm,
@@ -944,9 +944,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         if (next === cur || next == cur) return
         commit(next)
         broadcastPartnerSnapshot(next)
-        val step = next.activeSession?.steps?.getOrNull(stepIndex)
-        val workCount = step?.sets?.count { it.kind == "work" } ?: return
-        showToast("Added Set $workCount · ${step.stationName}")
+        val step = next.activeSession?.steps?.getOrNull(stepIndex) ?: return
+        val workRounds = PlannerEngine.countWorkRounds(step)
+        val uniTag = if (PlannerEngine.isUnilateralStep(step)) " (L+R)" else ""
+        showToast("Added Set $workRounds$uniTag · ${step.stationName}")
     }
 
     fun removeSetFromStep(stepIndex: Int) {
@@ -955,9 +956,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         if (next === cur || next == cur) return
         commit(next)
         broadcastPartnerSnapshot(next)
-        val step = next.activeSession?.steps?.getOrNull(stepIndex)
-        val workCount = step?.sets?.count { it.kind == "work" } ?: return
-        showToast("$workCount sets · ${step.stationName}")
+        val step = next.activeSession?.steps?.getOrNull(stepIndex) ?: return
+        val workRounds = PlannerEngine.countWorkRounds(step)
+        val uniTag = if (PlannerEngine.isUnilateralStep(step)) " (L+R)" else ""
+        showToast("$workRounds sets$uniTag · ${step.stationName}")
     }
 
     fun logSetReps(actualReps: Int) {
@@ -969,7 +971,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
         val nextTimer = if (loggedSet != null && updatedSession.phase == "resting") {
             lastTickedSecond = -1
-            val partnerExtra = if (cur.partner.enabled && updatedSession.steps.getOrNull(updatedSession.currentStepIndex)?.partner?.shared == true) 20 else 0
+            val curStep = updatedSession.steps.getOrNull(updatedSession.currentStepIndex)
+            val nextUndone = curStep?.sets?.firstOrNull { !it.done }
+            val isSideSwitch = loggedSet.side == "L" &&
+                nextUndone?.side == "R" &&
+                nextUndone.kind == loggedSet.kind &&
+                nextUndone.setIndex == loggedSet.setIndex &&
+                nextUndone.warmupIndex == loggedSet.warmupIndex
+            val partnerExtra = if (!isSideSwitch && cur.partner.enabled && curStep?.partner?.shared == true) 20 else 0
             val restDur = loggedSet.restSec + partnerExtra
             TimerState(
                 running = true,
@@ -978,7 +987,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 startedAt = now,
                 durationSec = restDur,
                 endTime = now + restDur * 1000L,
-                label = "Rest",
+                label = if (isSideSwitch) "Switch sides" else "Rest",
             )
         } else {
             TimerState(running = false)
@@ -1672,7 +1681,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(next)
         broadcastPartnerSnapshot(next)
         refreshPartnerSnapshots()
-        val totalSets = syncedSession.steps.filter { it.type == "lift" }.sumOf { st -> st.sets.count { it.kind == "work" } }
+        val totalSets = syncedSession.steps.filter { it.type == "lift" }.sumOf { st -> PlannerEngine.countWorkRounds(st) }
         val timeNote = effectiveSharedMin?.let { " · ${it}m cap" } ?: ""
         showToast("Synced w/ ${snap.friendName}: $totalSets sets$timeNote (your weights)")
     }

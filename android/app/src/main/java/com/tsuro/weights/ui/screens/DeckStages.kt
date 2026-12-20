@@ -475,7 +475,7 @@ fun BriefingStage(
     }
     val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
     val mySetCounts = remember(sess.steps) {
-        sess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+        sess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to PlannerEngine.countWorkRounds(st) }
     }
     val myTotalSets = remember(mySetCounts) { mySetCounts.values.sum() }
     val partnerTotalSets = remember(activePartnerSnap) { activePartnerSnap?.planSetCounts?.values?.sum() ?: 0 }
@@ -1024,14 +1024,17 @@ private fun BriefingStepRow(
     val c = LocalDeckColors.current
     val machine = FloorCatalog.getMachineById(step.stationId)
     val workSets = step.sets.filter { it.kind == "work" }
-    val undoneWorkCount = workSets.count { !it.done }
+    val workRounds = PlannerEngine.countWorkRounds(step)
+    val removableRounds = PlannerEngine.countRemovableWorkRounds(step)
+    val isUni = PlannerEngine.isUnilateralStep(step)
     val firstWork = workSets.firstOrNull()
 
     val prescription = when (step.type) {
         "warmup", "cardio" -> "${(step.durationSec / 60).coerceAtLeast(1)} min · ${step.targetHrZone}"
         else -> {
+            val sideTag = if (isUni) " L/R" else ""
             if (machine?.loadType == "bodyweight") {
-                "${workSets.size} × ${firstWork?.targetReps ?: 12} BW"
+                "$workRounds × ${firstWork?.targetReps ?: 12}$sideTag BW"
             } else {
                 val repStr = if (firstWork != null && firstWork.repMin != firstWork.repMax) {
                     "${firstWork.repMin}–${firstWork.repMax}"
@@ -1039,7 +1042,7 @@ private fun BriefingStepRow(
                     "${firstWork?.targetReps ?: 8}"
                 }
                 val suffix = ScienceEngine.loadUnitSuffix(machine)
-                "${workSets.size} × $repStr @ ${ScienceEngine.formatLoadWithUnit(firstWork?.weightKg ?: 0.0, unit)}$suffix"
+                "$workRounds × $repStr$sideTag @ ${ScienceEngine.formatLoadWithUnit(firstWork?.weightKg ?: 0.0, unit)}$suffix"
             }
         }
     }
@@ -1122,8 +1125,8 @@ private fun BriefingStepRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val canRemove = undoneWorkCount > 1
-                        val canAdd = workSets.size < 8
+                        val canRemove = removableRounds > 0
+                        val canAdd = workRounds < 8
                         Surface(
                             shape = RoundedCornerShape(7.dp),
                             color = c.surface1,
@@ -1375,7 +1378,7 @@ fun ActiveDeckStage(
                     val myPlanIds = sess.steps.map { it.stationId }
                     val mySetCounts = sess.steps
                         .filter { it.type == "lift" }
-                        .associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+                        .associate { st -> st.stationId to PlannerEngine.countWorkRounds(st) }
                     val setsDiverged = snap != null &&
                         snap.planSetCounts.isNotEmpty() &&
                         snap.planSetCounts.any { (stId, pSets) ->
@@ -1480,8 +1483,9 @@ fun ActiveDeckStage(
 
                 // Sets Checklist or Live Cardio / VO₂max Telemetry Cockpit
                 if (step.type == "lift") {
-                    val workCount = step.sets.count { it.kind == "work" }
-                    val undoneWorkCount = step.sets.count { it.kind == "work" && !it.done }
+                    val workRounds = PlannerEngine.countWorkRounds(step)
+                    val removableRounds = PlannerEngine.countRemovableWorkRounds(step)
+                    val isUni = PlannerEngine.isUnilateralStep(step)
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f)
@@ -1505,7 +1509,7 @@ fun ActiveDeckStage(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val canAdd = workCount < 8
+                                val canAdd = workRounds < 8
                                 Surface(
                                     shape = RoundedCornerShape(11.dp),
                                     color = c.surface2,
@@ -1531,14 +1535,14 @@ fun ActiveDeckStage(
                                         )
                                         Spacer(modifier = Modifier.width(5.dp))
                                         Text(
-                                            text = "Add set",
+                                            text = if (isUni) "Add set (L+R)" else "Add set",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (canAdd) c.accent else c.textMuted,
                                         )
                                     }
                                 }
-                                if (undoneWorkCount > 1) {
+                                if (removableRounds > 0) {
                                     Surface(
                                         shape = RoundedCornerShape(11.dp),
                                         color = c.surface2,
@@ -1697,9 +1701,20 @@ private fun DeckSetRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val badgeText = if (set.kind == "warmup") "WU ${set.warmupIndex}" else "SET ${set.setIndex}"
-            val badgeBg = if (set.kind == "warmup") c.warningSoft else c.surface1
-            val badgeFg = if (set.kind == "warmup") c.warning else c.textSecondary
+            val baseBadge = if (set.kind == "warmup") "WU ${set.warmupIndex}" else "SET ${set.setIndex}"
+            val badgeText = if (set.side.isNotBlank()) "$baseBadge · ${set.side}" else baseBadge
+            val badgeBg = when {
+                set.kind == "warmup" -> c.warningSoft
+                set.side == "L" -> c.tealSoft
+                set.side == "R" -> c.accentSoft
+                else -> c.surface1
+            }
+            val badgeFg = when {
+                set.kind == "warmup" -> c.warning
+                set.side == "L" -> c.teal
+                set.side == "R" -> c.accent
+                else -> c.textSecondary
+            }
             Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
                 Text(
                     text = badgeText,
@@ -1749,11 +1764,24 @@ private fun RestingDockContent(
     val secs = remainingSec % 60
     val clock = String.format(Locale.US, "%d:%02d", mins, secs)
 
+    val isSideSwitch = state.timer.label == "Switch sides"
+    val nextUndone = step.sets.firstOrNull { !it.done }
+    val nextSideWord = when (nextUndone?.side) {
+        "L" -> "Left"
+        "R" -> "Right"
+        else -> "Other Side"
+    }
+
     val machine = FloorCatalog.getMachineById(step.stationId)
     val rec = state.athlete.lifts[step.stationId]
-    val doneWorkSets = step.sets.count { it.kind == "work" && it.done }
+    val doneWork = step.sets.filter { it.kind == "work" && it.done }
+    val doneWorkRounds = if (doneWork.any { it.side.isNotBlank() }) {
+        doneWork.groupBy { it.setIndex }.count { (_, pair) -> pair.any { it.side == "R" } }
+    } else {
+        doneWork.size
+    }
     val showFirstExposureCalibration =
-        machine != null && machine.loadType != "bodyweight" && doneWorkSets == 1 &&
+        !isSideSwitch && machine != null && machine.loadType != "bodyweight" && doneWorkRounds == 1 &&
             rec?.calibrated != true && !step.calibrationShown
 
     Column(
@@ -1766,38 +1794,52 @@ private fun RestingDockContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("ATP-PCr RECOVERY REST", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.success)
+                Text(
+                    text = if (isSideSwitch) "SWITCH SIDES → ${nextSideWord.uppercase()}" else "ATP-PCr RECOVERY REST",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isSideSwitch) c.teal else c.success,
+                )
                 Text(clock, style = TabularMonoStyle, fontSize = 28.sp, color = c.text)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    onClick = onMinus15,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text("-15s", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
-                }
-                OutlinedButton(
-                    onClick = onPlus30,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text("+30s", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                if (!isSideSwitch) {
+                    OutlinedButton(
+                        onClick = onMinus15,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("-15s", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                    }
+                    OutlinedButton(
+                        onClick = onPlus30,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("+30s", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
+                    }
                 }
                 Button(
                     onClick = onNextSet,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isSideSwitch) c.teal else c.accent,
+                        contentColor = if (isSideSwitch) c.bg else c.accentFg,
+                    ),
                     contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(10.dp),
                 ) {
-                    Text("Next Set →", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                    Text(
+                        text = if (isSideSwitch) "Start $nextSideWord →" else "Next Set →",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                    )
                 }
             }
         }
 
         LinearProgressIndicator(
             progress = { progress },
-            color = c.success,
+            color = if (isSideSwitch) c.teal else c.success,
             trackColor = c.surface3,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1849,12 +1891,17 @@ private fun WarmupSetDockContent(
     onSkipWarmup: () -> Unit,
 ) {
     val c = LocalDeckColors.current
+    val sideWord = when (set.side) {
+        "L" -> " · LEFT"
+        "R" -> " · RIGHT"
+        else -> ""
+    }
     Column(
         modifier = Modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "WARM-UP SET ${set.warmupIndex}/${set.warmupTotal} · GROOVE & JOINT PREP",
+            text = "WARM-UP SET ${set.warmupIndex}/${set.warmupTotal}$sideWord · GROOVE & JOINT PREP",
             fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             color = c.warning,
@@ -1886,7 +1933,7 @@ private fun WarmupSetDockContent(
                     .height(48.dp),
             ) {
                 Text(
-                    text = "Log ${set.targetReps} WU @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix",
+                    text = "Log ${set.targetReps} WU${if (set.side.isNotBlank()) " (${set.side})" else ""} @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp,
                 )
@@ -1904,12 +1951,17 @@ private fun WorkingRepPickerDockContent(
     val c = LocalDeckColors.current
     val choices = remember(set) { PlannerEngine.buildRepChoices(set) }
     val effortCue = remember(set, isLastSet) { PlannerEngine.describeSetEffortTarget(set, isLastSet) }
-    var pickerMode by remember(set.setIndex, set.kind, set.done, set.weightKg) { mutableStateOf("main") }
+    var pickerMode by remember(set.setIndex, set.side, set.kind, set.done, set.weightKg) { mutableStateOf("main") }
 
     val lowChoice = choices.firstOrNull()
     val highChoice = choices.lastOrNull()
     val lowCap = lowChoice?.second ?: 1
     val highFloor = highChoice?.second ?: (set.targetReps + 3)
+    val sideTag = when (set.side) {
+        "L" -> " · LEFT"
+        "R" -> " · RIGHT"
+        else -> ""
+    }
 
     Column(
         modifier = Modifier.padding(12.dp),
@@ -1921,15 +1973,20 @@ private fun WorkingRepPickerDockContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val title = when (pickerMode) {
-                "low" -> "EXACT REPS (0–$lowCap) · SET ${set.setIndex}"
-                "high" -> "EXACT REPS ($highFloor+) · SET ${set.setIndex}"
-                else -> "TAP COMPLETED REPS · SET ${set.setIndex}"
+                "low" -> "EXACT REPS (0–$lowCap) · SET ${set.setIndex}$sideTag"
+                "high" -> "EXACT REPS ($highFloor+) · SET ${set.setIndex}$sideTag"
+                else -> "TAP COMPLETED REPS · SET ${set.setIndex}$sideTag"
             }
             Text(
                 text = title,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = if (pickerMode == "low") c.warning else c.textMuted,
+                color = when {
+                    pickerMode == "low" -> c.warning
+                    set.side == "L" -> c.teal
+                    set.side == "R" -> c.accent
+                    else -> c.textMuted
+                },
             )
             if (pickerMode != "main") {
                 Text(
@@ -2093,7 +2150,10 @@ fun SummaryStage(
 ) {
     val c = LocalDeckColors.current
     val sess: WorkoutSession = state.activeSession ?: return
-    val totalWorkingSets = sess.steps.sumOf { st -> st.sets.count { it.kind == "work" && it.done } }
+    val totalWorkingSets = sess.steps.sumOf { st ->
+        val doneWork = st.sets.filter { it.kind == "work" && it.done }
+        if (doneWork.any { it.side.isNotBlank() }) doneWork.map { it.setIndex }.distinct().size else doneWork.size
+    }
     val cardioMin = sess.steps.filter { it.type == "cardio" && it.done }.sumOf { it.durationSec } / 60
     val avgBpm = sess.bpmSamples.takeIf { it.isNotEmpty() }?.average()?.toInt()
     val peakBpm = sess.bpmSamples.maxOrNull()
@@ -2140,7 +2200,7 @@ fun SummaryStage(
                     val loggedLifts = sess.steps.filter { st -> st.type == "lift" && st.sets.any { it.kind == "work" && it.done } }
                     itemsIndexed(loggedLifts) { _, st ->
                         val doneSets = st.sets.filter { it.kind == "work" && it.done }
-                        val reps = doneSets.map { it.actualReps ?: it.targetReps }
+                        val repSummary = PlannerEngine.formatStepRepSummary(doneSets)
                         val w = doneSets.last().weightKg
                         val allTop = doneSets.all { (it.actualReps ?: 0) >= it.repMax }
                         Row(
@@ -2154,7 +2214,7 @@ fun SummaryStage(
                         ) {
                             Text(st.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
                             Text(
-                                text = "${ScienceEngine.formatLoadWithUnit(w, state.settings.unit)} · [${reps.joinToString(",")}]${if (allTop) " ↑" else ""}",
+                                text = "${ScienceEngine.formatLoadWithUnit(w, state.settings.unit)} · $repSummary${if (allTop) " ↑" else ""}",
                                 style = TabularMonoStyle,
                                 fontSize = 12.sp,
                                 color = if (allTop) c.success else c.textSecondary,

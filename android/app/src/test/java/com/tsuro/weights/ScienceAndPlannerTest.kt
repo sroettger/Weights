@@ -1355,4 +1355,117 @@ class ScienceAndPlannerTest {
         assertEquals(0, latAfterSkip2.sets.count { it.kind == "warmup" })
         assertEquals("work", latAfterSkip2.sets.first().kind)
     }
+
+    @Test
+    fun testUnilateralLeftRightFlowAndProportionalRepOverload() {
+        val now = 1_797_400_000_000L
+        val rotary = FloorCatalog.getMachineById("m_rotary_torso")!!
+        val splitSquat = FloorCatalog.getMachineById("m_db_split_squat")!!
+        assertTrue(rotary.unilateral)
+        assertEquals(20, rotary.sideSwitchRestSec)
+        assertTrue(splitSquat.unilateral)
+        assertEquals(35, splitSquat.sideSwitchRestSec)
+
+        // 1. Rotary Torso builds paired L/R sets with short 20s switch rest after L and full rest after R
+        val athlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("hypertrophy"),
+            focusAreas = listOf("core"),
+            targetMinutes = 60,
+            sleepHours = 7.5,
+            mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+        )
+        val meso = ScienceEngine.getMesocyclePhase(athlete, 2)
+        val readiness = ScienceEngine.evaluateReadiness(athlete, now)
+        val rotaryStep = PlannerEngine.buildLiftStepForMachine(rotary, athlete, meso, readiness)
+        val work = rotaryStep.sets.filter { it.kind == "work" }
+        val rounds = PlannerEngine.countWorkRounds(rotaryStep)
+        assertEquals("Each unilateral round emits both L and R sets", rounds * 2, work.size)
+        assertEquals("L", work[0].side)
+        assertEquals("R", work[1].side)
+        assertEquals(work[0].setIndex, work[1].setIndex)
+        assertEquals(20, work[0].restSec)
+        assertTrue("Full rest after R (${work[1].restSec}s) should exceed 20s switch rest", work[1].restSec >= 60)
+
+        // 2. Adding / removing a set on unilateral lifts adds/removes a full L+R pair
+        val addedStep = PlannerEngine.addWorkSet(rotaryStep)
+        assertEquals(rounds + 1, PlannerEngine.countWorkRounds(addedStep))
+        assertEquals((rounds + 1) * 2, addedStep.sets.count { it.kind == "work" })
+        val removedStep = PlannerEngine.removeLastWorkSet(addedStep)
+        assertEquals(rounds, PlannerEngine.countWorkRounds(removedStep))
+        assertEquals(rounds * 2, removedStep.sets.count { it.kind == "work" })
+
+        // 3. Logging L does NOT change same-round R weight; logging R adapts Round 2+ by weaker side (min(L, R))
+        val baseSess = com.tsuro.weights.model.WorkoutSession(
+            id = "sess_uni",
+            phase = "active",
+            splitId = "upper_push_pull",
+            splitName = "Test",
+            currentStepIndex = 0,
+            steps = listOf(rotaryStep),
+        )
+        val startW = rotaryStep.sets.first { it.kind == "work" }.weightKg
+        val repMax = rotaryStep.sets.first { it.kind == "work" }.repMax
+        // Crush Left by +6 reps -> Right in Round 1 MUST stay at startW
+        val (afterLeft, loggedL) = PlannerEngine.recordLiftSetAndAdapt(baseSess, repMax + 6)
+        assertEquals("L", loggedL?.side)
+        val round1R = afterLeft.steps[0].sets.first { it.setIndex == 1 && it.side == "R" }
+        assertEquals("Right in Round 1 must keep same weight as Left", startW, round1R.weightKg, 0.01)
+        val round2LBeforeR = afterLeft.steps[0].sets.first { it.setIndex == 2 && it.side == "L" }
+        assertEquals("Round 2 should wait for Right before bumping", startW, round2LBeforeR.weightKg, 0.01)
+
+        // Now Right also crushes (+5 reps over repMax) -> Round 2 L & R jump proportionally (more than +1 dial step!)
+        val (afterRight, loggedR) = PlannerEngine.recordLiftSetAndAdapt(afterLeft, repMax + 5)
+        assertEquals("R", loggedR?.side)
+        val round2L = afterRight.steps[0].sets.first { it.setIndex == 2 && it.side == "L" }
+        val round2R = afterRight.steps[0].sets.first { it.setIndex == 2 && it.side == "R" }
+        val oneStep = ScienceEngine.nudgeWeightKg(rotary, startW, +1)
+        assertEquals("Round 2 L and R should match weight", round2L.weightKg, round2R.weightKg, 0.01)
+        assertTrue("Beating repMax by 5+ reps should jump beyond a single +1.1 kg dial step ($oneStep -> ${round2L.weightKg})", round2L.weightKg > oneStep + 0.5)
+
+        // 4. Finalizing with an L/R gap (L hits repMax, R falls short) must NOT trigger step_up and formats L/R summary
+        val asymStep = WorkoutStep(
+            stationId = rotary.id,
+            stationName = rotary.name,
+            type = "lift",
+            done = true,
+            sets = listOf(
+                LiftSet(kind = "work", side = "L", setIndex = 1, targetReps = 11, repMin = 10, repMax = 12, weightKg = 27.0, done = true, actualReps = 13),
+                LiftSet(kind = "work", side = "R", setIndex = 1, targetReps = 11, repMin = 10, repMax = 12, weightKg = 27.0, done = true, actualReps = 10),
+                LiftSet(kind = "work", side = "L", setIndex = 2, targetReps = 11, repMin = 10, repMax = 12, weightKg = 27.0, done = true, actualReps = 12),
+                LiftSet(kind = "work", side = "R", setIndex = 2, targetReps = 11, repMin = 10, repMax = 12, weightKg = 27.0, done = true, actualReps = 10),
+            ),
+        )
+        val stAsym = WeightsState(
+            athlete = athlete,
+            activeSession = baseSess.copy(steps = listOf(asymStep)),
+        )
+        val finalized = PlannerEngine.finalizeSessionToPlan(stAsym, nowMs = now)
+        assertEquals("Should hold when weaker side didn't hit repMax", "hold", finalized.athlete.lifts[rotary.id]?.progressionState)
+        val hl = finalized.history.first().highlights.first().summary
+        assertTrue("Expected L/R paired highlight with gap note, got '$hl'", hl.contains("13/10") && hl.contains("L/R") && hl.contains("L/R gap"))
+
+        // 5. Bilateral proportional overload: 1 rep over = +1 step; 6 reps over = larger Epley jump capped at +30%
+        val chest = FloorCatalog.getMachineById("m_chest_press")!!
+        val chestStep = WorkoutStep(
+            stationId = chest.id,
+            stationName = chest.name,
+            type = "lift",
+            sets = listOf(
+                LiftSet(kind = "work", setIndex = 1, targetReps = 9, repMin = 8, repMax = 10, weightKg = 41.0, rir = 2),
+                LiftSet(kind = "work", setIndex = 2, targetReps = 9, repMin = 8, repMax = 10, weightKg = 41.0, rir = 2),
+            ),
+        )
+        val chestSess = baseSess.copy(steps = listOf(chestStep))
+        val (mild, _) = PlannerEngine.recordLiftSetAndAdapt(chestSess, 11) // +1 over
+        assertEquals("1 rep over should bump exactly +1 dial step", ScienceEngine.nudgeWeightKg(chest, 41.0, +1), mild.steps[0].sets[1].weightKg, 0.01)
+
+        val (crushed, _) = PlannerEngine.recordLiftSetAndAdapt(chestSess, 16) // +6 over
+        val jumpedW = crushed.steps[0].sets[1].weightKg
+        assertTrue("6 reps over on 41 kg should jump meaningfully (~48–50 kg, got $jumpedW)", jumpedW in 46.0..53.5)
+
+        val (extreme, _) = PlannerEngine.recordLiftSetAndAdapt(chestSess, 35) // +25 over -> capped at +30% (<= 54 kg)
+        val cappedW = extreme.steps[0].sets[1].weightKg
+        assertTrue("Extreme overage must be safely capped around +30% (<= 54.5 kg, got $cappedW)", cappedW <= 54.5)
+    }
 }

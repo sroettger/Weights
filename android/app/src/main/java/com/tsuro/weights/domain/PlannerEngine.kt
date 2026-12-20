@@ -666,7 +666,7 @@ object PlannerEngine {
         val lifts = baseMachines.map { buildLift(it) }.toMutableList()
         fun assemble(list: List<WorkoutStep> = lifts): List<WorkoutStep> = listOfNotNull(warmupStep) + list + listOfNotNull(cardioStep)
         fun estMin(): Int = (estimateSessionSeconds(assemble()) / 60.0).roundToInt()
-        fun workCount(st: WorkoutStep): Int = st.sets.count { it.kind == "work" }
+        fun workCount(st: WorkoutStep): Int = countWorkRounds(st)
         fun isCompound(st: WorkoutStep): Boolean = FloorCatalog.getMachineById(st.stationId)?.compound == true
         fun keepScore(idx: Int): Double {
             val st = lifts[idx]
@@ -913,10 +913,76 @@ object PlannerEngine {
         targetHrZone = "Z2",
     )
 
-    /** Removes the last undone work set; the new final set inherits a 0-RIR finisher if there was one. */
+    /** True when the step contains unilateral L/R sets or targets a unilateral machine. */
+    fun isUnilateralStep(step: WorkoutStep): Boolean =
+        step.sets.any { it.side.isNotBlank() } || FloorCatalog.getMachineById(step.stationId)?.unilateral == true
+
+    /** Number of working rounds (each L+R pair on a unilateral lift counts as 1 round). */
+    fun countWorkRounds(step: WorkoutStep): Int {
+        val work = step.sets.filter { it.kind == "work" }
+        if (work.isEmpty()) return 0
+        return if (work.any { it.side.isNotBlank() }) {
+            work.map { it.setIndex }.distinct().size
+        } else {
+            work.size
+        }
+    }
+
+    /** Number of completely undone working rounds (for unilateral lifts, rounds where neither side is done). */
+    fun countRemovableWorkRounds(step: WorkoutStep): Int {
+        val work = step.sets.filter { it.kind == "work" }
+        if (work.isEmpty()) return 0
+        return if (work.any { it.side.isNotBlank() }) {
+            val undoneRoundIds = work.filter { !it.done }.map { it.setIndex }.distinct()
+            if (undoneRoundIds.size <= 1) return 0
+            work.groupBy { it.setIndex }.count { (_, pair) -> pair.all { !it.done } }
+        } else {
+            work.count { !it.done }.let { if (it <= 1) 0 else it - 1 }
+        }
+    }
+
+    /** Formats completed working reps cleanly for summary & history (e.g. "[12/10, 12/11] L/R" or "[10,10,9]"). */
+    fun formatStepRepSummary(doneWork: List<LiftSet>): String {
+        if (doneWork.isEmpty()) return "[]"
+        if (doneWork.any { it.side.isNotBlank() }) {
+            val grouped = doneWork.groupBy { it.setIndex }.toSortedMap()
+            val pairs = grouped.values.map { round ->
+                val l = round.firstOrNull { it.side == "L" }?.let { it.actualReps ?: it.targetReps }
+                val r = round.firstOrNull { it.side == "R" }?.let { it.actualReps ?: it.targetReps }
+                when {
+                    l != null && r != null -> "$l/$r"
+                    l != null -> "${l}L"
+                    r != null -> "${r}R"
+                    else -> round.joinToString("/") { (it.actualReps ?: it.targetReps).toString() }
+                }
+            }
+            return "[${pairs.joinToString(", ")}] L/R"
+        }
+        return "[${doneWork.joinToString(",") { (it.actualReps ?: it.targetReps).toString() }}]"
+    }
+
+    /** Removes the last undone work round (both L & R on unilateral lifts); the new final round inherits a 0-RIR finisher. */
     fun removeLastWorkSet(step: WorkoutStep): WorkoutStep {
+        val work = step.sets.filter { it.kind == "work" }
+        if (work.any { it.side.isNotBlank() }) {
+            val totalRounds = work.map { it.setIndex }.distinct().size
+            val undoneRoundIds = work.filter { !it.done }.map { it.setIndex }.distinct().sorted()
+            if (totalRounds <= 1 || undoneRoundIds.size <= 1) return step
+            val lastRoundId = undoneRoundIds.last()
+            val lastRoundSets = work.filter { it.setIndex == lastRoundId }
+            if (lastRoundSets.any { it.done }) return step
+            val lastRir = lastRoundSets.minOf { it.rir }
+            val list = step.sets.filterNot { it.kind == "work" && it.setIndex == lastRoundId }.toMutableList()
+            val newLastRoundId = undoneRoundIds[undoneRoundIds.size - 2]
+            for (i in list.indices) {
+                if (list[i].kind == "work" && list[i].setIndex == newLastRoundId) {
+                    list[i] = list[i].copy(rir = min(list[i].rir, lastRir))
+                }
+            }
+            return step.copy(sets = list)
+        }
         val workIdx = step.sets.indices.filter { step.sets[it].kind == "work" && !step.sets[it].done }
-        if (workIdx.size <= 1 || step.sets.count { it.kind == "work" } <= 1) return step
+        if (workIdx.size <= 1 || work.size <= 1) return step
         val lastI = workIdx.last()
         val lastRir = step.sets[lastI].rir
         val list = step.sets.toMutableList()
@@ -931,24 +997,51 @@ object PlannerEngine {
         if (lastI < 0) return step
         val last = step.sets[lastI]
         val list = step.sets.toMutableList()
+        if (last.side.isNotBlank() || FloorCatalog.getMachineById(step.stationId)?.unilateral == true) {
+            val machine = FloorCatalog.getMachineById(step.stationId)
+            val nextIdx = (step.sets.filter { it.kind == "work" }.maxOfOrNull { it.setIndex } ?: 0) + 1
+            val lastLeft = step.sets.lastOrNull { it.kind == "work" && it.side == "L" }
+            val lastRight = step.sets.lastOrNull { it.kind == "work" && it.side == "R" } ?: last
+            val switchRest = lastLeft?.restSec ?: (machine?.sideSwitchRestSec ?: 20)
+            val fullRest = lastRight.restSec
+            val leftNew = lastRight.copy(
+                side = "L",
+                setIndex = nextIdx,
+                restSec = switchRest,
+                done = false,
+                actualReps = null,
+                hitFailureEarly = false,
+            )
+            val rightNew = lastRight.copy(
+                side = "R",
+                setIndex = nextIdx,
+                restSec = fullRest,
+                done = false,
+                actualReps = null,
+                hitFailureEarly = false,
+            )
+            list.add(lastI + 1, leftNew)
+            list.add(lastI + 2, rightNew)
+            return step.copy(sets = list, done = false)
+        }
         list.add(lastI + 1, last.copy(setIndex = last.setIndex + 1, done = false, actualReps = null, hitFailureEarly = false))
         return step.copy(sets = list, done = false)
     }
 
-    /** Appends one more working set to the lift at [stepIndex] and records the override in tweaks. */
+    /** Appends one more working round (L+R pair on unilateral lifts) and records the override in tweaks. */
     fun addSetToStep(state: WeightsState, stepIndex: Int, maxWorkSets: Int = 8): WeightsState {
         val session = state.activeSession ?: return state
         if (stepIndex !in session.steps.indices) return state
         val step = session.steps[stepIndex]
         if (step.type != "lift") return state
-        val curWorkCount = step.sets.count { it.kind == "work" }
-        if (curWorkCount >= maxWorkSets) return state
+        val curWorkRounds = countWorkRounds(step)
+        if (curWorkRounds >= maxWorkSets) return state
         val updatedStep = addWorkSet(step)
         if (updatedStep == step) return state
         val nextSteps = session.steps.toMutableList().also { it[stepIndex] = updatedStep }
-        val nextWorkCount = updatedStep.sets.count { it.kind == "work" }
+        val nextWorkRounds = countWorkRounds(updatedStep)
         val nextTweaks = session.tweaks.copy(
-            setCountOverrides = session.tweaks.setCountOverrides + (step.stationId to nextWorkCount),
+            setCountOverrides = session.tweaks.setCountOverrides + (step.stationId to nextWorkRounds),
         )
         return state.copy(
             activeSession = session.copy(
@@ -959,7 +1052,7 @@ object PlannerEngine {
         )
     }
 
-    /** Removes the last undone working set from the lift at [stepIndex] (never removing completed sets or the last undone set). */
+    /** Removes the last undone working round from the lift at [stepIndex] (never removing completed sets or the active round). */
     fun removeUndoneSetFromStep(state: WeightsState, stepIndex: Int): WeightsState {
         val session = state.activeSession ?: return state
         if (stepIndex !in session.steps.indices) return state
@@ -968,9 +1061,9 @@ object PlannerEngine {
         val updatedStep = removeLastWorkSet(step)
         if (updatedStep == step) return state
         val nextSteps = session.steps.toMutableList().also { it[stepIndex] = updatedStep }
-        val nextWorkCount = updatedStep.sets.count { it.kind == "work" }
+        val nextWorkRounds = countWorkRounds(updatedStep)
         val nextTweaks = session.tweaks.copy(
-            setCountOverrides = session.tweaks.setCountOverrides + (step.stationId to nextWorkCount),
+            setCountOverrides = session.tweaks.setCountOverrides + (step.stationId to nextWorkRounds),
         )
         return state.copy(
             activeSession = session.copy(
@@ -984,8 +1077,9 @@ object PlannerEngine {
     /**
      * Nudges weights for the active undone set of [step]:
      * - On a working set: shifts all remaining undone working sets by [stepsDelta].
-     * - On a warm-up set: shifts the warm-up cleanly (main pins on stacks), scales all undone working sets
-     *   proportionally so working weights stay in sync, and re-centers any remaining warm-up (e.g. WU 2) at 75%.
+     * - On a warm-up set: shifts the warm-up cleanly (main pins on stacks), keeps the matching opposite side
+     *   in the same warm-up round synced, scales all undone working sets proportionally so working weights
+     *   stay in sync, and re-centers any subsequent warm-up round (e.g. WU 2) at 75%.
      */
     fun nudgeStepWeight(step: WorkoutStep, machine: GymMachine, stepsDelta: Int): WorkoutStep {
         if (stepsDelta == 0 || machine.loadType == "bodyweight" || machine.loadType == "cardio") return step
@@ -1034,6 +1128,8 @@ object PlannerEngine {
             when {
                 s.done -> s
                 sIdx == firstUndoneIdx -> s.copy(weightKg = newCurWuKg)
+                s.kind == "warmup" && s.warmupIndex == curSet.warmupIndex && s.side.isNotBlank() ->
+                    s.copy(weightKg = newCurWuKg)
                 s.kind == "work" && newWorkKg != null -> s.copy(weightKg = newWorkKg)
                 s.kind == "warmup" && sIdx > firstUndoneIdx && newWorkKg != null -> {
                     val midDisp = ScienceEngine.displayedFromTotalKg(machine, (newWorkMech ?: 0.0) * 0.75)
@@ -1056,14 +1152,28 @@ object PlannerEngine {
         val firstUndoneIdx = step.sets.indexOfFirst { !it.done }
         if (firstUndoneIdx < 0 || step.sets[firstUndoneIdx].kind != "warmup") return state
         val remaining = step.sets.toMutableList().also { it.removeAt(firstUndoneIdx) }
-        val remainingWarmups = remaining.count { it.kind == "warmup" }
-        var wuCounter = 0
-        val reindexed = remaining.map { s ->
-            if (s.kind == "warmup") {
-                wuCounter++
-                s.copy(warmupIndex = wuCounter, warmupTotal = remainingWarmups)
-            } else {
-                s
+        val remainingWarmups = remaining.filter { it.kind == "warmup" }
+        val isUniWu = remainingWarmups.any { it.side.isNotBlank() }
+        val reindexed = if (isUniWu) {
+            val distinctRounds = remainingWarmups.map { it.warmupIndex }.distinct().sorted()
+            val roundMap = distinctRounds.withIndex().associate { (i, old) -> old to (i + 1) }
+            remaining.map { s ->
+                if (s.kind == "warmup") {
+                    s.copy(warmupIndex = roundMap[s.warmupIndex] ?: 1, warmupTotal = distinctRounds.size)
+                } else {
+                    s
+                }
+            }
+        } else {
+            val total = remainingWarmups.size
+            var wuCounter = 0
+            remaining.map { s ->
+                if (s.kind == "warmup") {
+                    wuCounter++
+                    s.copy(warmupIndex = wuCounter, warmupTotal = total)
+                } else {
+                    s
+                }
             }
         }
         val nextSteps = session.steps.toMutableList().also { it[stepIndex] = step.copy(sets = reindexed) }
@@ -1225,6 +1335,15 @@ object PlannerEngine {
 
         val sets = mutableListOf<LiftSet>()
 
+        fun appendSet(template: LiftSet, switchRest: Int = machine.sideSwitchRestSec) {
+            if (machine.unilateral) {
+                sets += template.copy(side = "L", restSec = switchRest)
+                sets += template.copy(side = "R")
+            } else {
+                sets += template
+            }
+        }
+
         // Warm-up ramp sets for heavy compounds (collapse to 1 warm-up whenever WU 1 & WU 2 aren't meaningfully separated)
         val totalWorkMechanical = ScienceEngine.totalMechanicalKg(machine, workingKg)
         if (machine.compound && machine.loadType != "bodyweight" && totalWorkMechanical >= 25.0) {
@@ -1247,44 +1366,53 @@ object PlannerEngine {
                 (totalWorkMechanical - wu1Mech) >= 18.0
 
             if (hasRealTwoStepRamp) {
-                sets += LiftSet(
-                    kind = "warmup",
-                    warmupIndex = 1,
-                    warmupTotal = 2,
-                    setIndex = 0,
-                    targetReps = 8,
-                    repMin = 8,
-                    repMax = 8,
-                    weightKg = wu1Cand,
-                    rir = 4,
-                    restSec = 60,
+                appendSet(
+                    LiftSet(
+                        kind = "warmup",
+                        warmupIndex = 1,
+                        warmupTotal = 2,
+                        setIndex = 0,
+                        targetReps = 8,
+                        repMin = 8,
+                        repMax = 8,
+                        weightKg = wu1Cand,
+                        rir = 4,
+                        restSec = 60,
+                    ),
+                    switchRest = 15,
                 )
-                sets += LiftSet(
-                    kind = "warmup",
-                    warmupIndex = 2,
-                    warmupTotal = 2,
-                    setIndex = 0,
-                    targetReps = 4,
-                    repMin = 4,
-                    repMax = 4,
-                    weightKg = wu2Cand,
-                    rir = 3,
-                    restSec = 75,
+                appendSet(
+                    LiftSet(
+                        kind = "warmup",
+                        warmupIndex = 2,
+                        warmupTotal = 2,
+                        setIndex = 0,
+                        targetReps = 4,
+                        repMin = 4,
+                        repMax = 4,
+                        weightKg = wu2Cand,
+                        rir = 3,
+                        restSec = 75,
+                    ),
+                    switchRest = 15,
                 )
             } else {
                 val wuDisp = ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.58)
                 val wuKg = ScienceEngine.snapMachineLoadKg(machine, wuDisp, mainPinOnly = true)
-                sets += LiftSet(
-                    kind = "warmup",
-                    warmupIndex = 1,
-                    warmupTotal = 1,
-                    setIndex = 0,
-                    targetReps = 8,
-                    repMin = 8,
-                    repMax = 8,
-                    weightKg = wuKg,
-                    rir = 4,
-                    restSec = 60,
+                appendSet(
+                    LiftSet(
+                        kind = "warmup",
+                        warmupIndex = 1,
+                        warmupTotal = 1,
+                        setIndex = 0,
+                        targetReps = 8,
+                        repMin = 8,
+                        repMax = 8,
+                        weightKg = wuKg,
+                        rir = 4,
+                        restSec = 60,
+                    ),
+                    switchRest = 15,
                 )
             }
         }
@@ -1301,15 +1429,17 @@ object PlannerEngine {
                 allowFailureLast -> 0
                 else -> meso.rir
             }
-            sets += LiftSet(
-                kind = "work",
-                setIndex = idx,
-                targetReps = targetReps + bwBonus,
-                repMin = repMin + bwBonus,
-                repMax = repMax + bwBonus,
-                weightKg = workingKg,
-                rir = setRir,
-                restSec = baseRest,
+            appendSet(
+                LiftSet(
+                    kind = "work",
+                    setIndex = idx,
+                    targetReps = targetReps + bwBonus,
+                    repMin = repMin + bwBonus,
+                    repMax = repMax + bwBonus,
+                    weightKg = workingKg,
+                    rir = setRir,
+                    restSec = baseRest,
+                ),
             )
         }
 
@@ -1477,7 +1607,7 @@ object PlannerEngine {
     private fun adjustStepWorkSetCount(step: WorkoutStep, targetWorkSets: Int): WorkoutStep {
         val desired = targetWorkSets.coerceIn(1, 8)
         var cur = step
-        var curWork = cur.sets.count { it.kind == "work" }
+        var curWork = countWorkRounds(cur)
         while (curWork < desired) {
             val next = addWorkSet(cur)
             if (next == cur) break
@@ -1584,7 +1714,7 @@ object PlannerEngine {
         val shouldAutoFitSets = sharedMaxMinutes != null && fixedSetsPerLift == null && !(matchPartnerSets && partnerSetCounts.isNotEmpty())
         if (shouldAutoFitSets) {
             val budget = effectiveTargetMin
-            fun workCount(st: WorkoutStep) = st.sets.count { it.kind == "work" }
+            fun workCount(st: WorkoutStep) = countWorkRounds(st)
             fun isCompound(st: WorkoutStep) = FloorCatalog.getMachineById(st.stationId)?.compound == true
 
             var guard = 0
@@ -1667,7 +1797,7 @@ object PlannerEngine {
         val liftOrder = finalSteps.filter { it.type == "lift" }.map { it.stationId }.distinct()
         val matchedSetMap = finalSteps
             .filter { it.type == "lift" }
-            .associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+            .associate { st -> st.stationId to countWorkRounds(st) }
         val firstUndoneIdx = finalSteps.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: 0
         val keepActivePhase = old != null && old.phase != "briefing" && old.phase != "summary"
         val finalEstMin = estimateSessionMinutes(finalSteps)
@@ -1873,9 +2003,13 @@ object PlannerEngine {
 
     /**
      * Logs the current set and performs live intra-session double progression:
-     * - Surpassing repMax (+1 step on remaining working sets today, non-deload)
-     * - Falling <= repMin - 2 (-1 step and +20s rest on remaining sets)
-     * - Falling == repMin - 1 (+15s rest)
+     * - On unilateral lifts (side = "L" / "R"): locks weight during the L→R pair so both sides lift the same load,
+     *   then evaluates the completed round using the weaker side (`min(L, R)`) to adapt remaining rounds.
+     * - Surpassing repMax (non-deload): +1 step for 1–2 reps over; Epley-scaled jump (capped at +30% mechanical)
+     *   when 3+ reps over repMax.
+     * - Falling <= repMin - 4 (-2 steps and +25s rest on full-rest sets)
+     * - Falling <= repMin - 2 (-1 step and +20s rest on full-rest sets)
+     * - Falling == repMin - 1 (+15s rest on full-rest sets)
      */
     fun recordLiftSetAndAdapt(
         session: WorkoutSession,
@@ -1897,51 +2031,92 @@ object PlannerEngine {
 
         var banner = step.adaptationBanner
         if (loggedSet.kind == "work" && machine != null && machine.loadType != "bodyweight") {
-            val priorMisses = mutableSets.take(setIdx).count { it.kind == "work" && it.done && (it.actualReps ?: it.repMin) < it.repMin }
-            if (!session.isDeload && actualReps > loggedSet.repMax) {
-                for (j in (setIdx + 1) until mutableSets.size) {
-                    val rem = mutableSets[j]
-                    if (rem.kind == "work" && !rem.done) {
-                        val nextW = ScienceEngine.nudgeWeightKg(machine, rem.weightKg, +1)
-                        mutableSets[j] = rem.copy(weightKg = nextW)
+            val isUnilateralLeft = loggedSet.side == "L" &&
+                mutableSets.drop(setIdx + 1).any { !it.done && it.kind == "work" && it.setIndex == loggedSet.setIndex && it.side == "R" }
+
+            if (!isUnilateralLeft) {
+                // For unilateral right-side completion, evaluate the round using the weaker of (L, R)
+                val pairLeft = if (loggedSet.side == "R") {
+                    mutableSets.take(setIdx).lastOrNull { it.kind == "work" && it.done && it.setIndex == loggedSet.setIndex && it.side == "L" }
+                } else {
+                    null
+                }
+                val leftReps = pairLeft?.actualReps
+                val effectiveReps = if (leftReps != null) min(leftReps, actualReps) else actualReps
+                val repLabel = if (leftReps != null) "$leftReps/$actualReps L/R" else "$actualReps reps"
+
+                val priorMisses = mutableSets.take(setIdx).count {
+                    it.kind == "work" && it.done && it.setIndex < loggedSet.setIndex && (it.actualReps ?: it.repMin) < it.repMin
+                }
+
+                if (!session.isDeload && effectiveReps > loggedSet.repMax) {
+                    val over = effectiveReps - loggedSet.repMax
+                    fun computeBumpedWeight(curWeightKg: Double): Double {
+                        val oneStepUp = ScienceEngine.nudgeWeightKg(machine, curWeightKg, +1)
+                        if (over <= 2) return oneStepUp
+                        val curMech = ScienceEngine.totalMechanicalKg(machine, curWeightKg)
+                        val impliedE1rm = ScienceEngine.estimate1RM(curMech, effectiveReps, loggedSet.rir)
+                        val targetMech = ScienceEngine.inverseEpleyKg(impliedE1rm, loggedSet.targetReps, loggedSet.rir)
+                        val maxMech = curMech * 1.30
+                        val clampedMech = min(targetMech, maxMech)
+                        val rawDisp = ScienceEngine.displayedFromTotalKg(machine, clampedMech)
+                        val snapped = ScienceEngine.snapMachineLoadKg(machine, rawDisp)
+                        return max(oneStepUp, snapped)
                     }
-                }
-                val newW = mutableSets.getOrNull(setIdx + 1)?.weightKg
-                if (newW != null && abs(newW - loggedSet.weightKg) > 0.05) {
-                    banner = "Strong set ($actualReps reps) · nudged remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg"
-                }
-            } else if (actualReps <= loggedSet.repMin - 4) {
-                for (j in (setIdx + 1) until mutableSets.size) {
-                    val rem = mutableSets[j]
-                    if (rem.kind == "work" && !rem.done) {
-                        val nextW = ScienceEngine.nudgeWeightKg(machine, rem.weightKg, -2)
-                        mutableSets[j] = rem.copy(weightKg = nextW, restSec = rem.restSec + 25)
+
+                    var appliedNewW: Double? = null
+                    for (j in (setIdx + 1) until mutableSets.size) {
+                        val rem = mutableSets[j]
+                        if (rem.kind == "work" && !rem.done && rem.setIndex > loggedSet.setIndex) {
+                            val nextW = computeBumpedWeight(rem.weightKg)
+                            mutableSets[j] = rem.copy(weightKg = nextW)
+                            if (appliedNewW == null) appliedNewW = nextW
+                        }
                     }
-                }
-                val newW = mutableSets.getOrNull(setIdx + 1)?.weightKg
-                if (newW != null) {
-                    banner = "Too heavy ($actualReps reps) · dropped remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg (+25s rest)"
-                }
-            } else if (actualReps <= loggedSet.repMin - 2 || (actualReps < loggedSet.repMin && priorMisses >= 1)) {
-                for (j in (setIdx + 1) until mutableSets.size) {
-                    val rem = mutableSets[j]
-                    if (rem.kind == "work" && !rem.done) {
-                        val nextW = ScienceEngine.nudgeWeightKg(machine, rem.weightKg, -1)
-                        mutableSets[j] = rem.copy(weightKg = nextW, restSec = rem.restSec + 20)
+                    if (appliedNewW != null && abs(appliedNewW - loggedSet.weightKg) > 0.05) {
+                        val verb = if (over >= 3) "Crushed" else "Strong"
+                        val suffix = ScienceEngine.loadUnitSuffix(machine)
+                        banner = "$verb set ($repLabel) · bumped remaining sets to ${ScienceEngine.formatKgNumber(appliedNewW)} kg$suffix"
                     }
-                }
-                val newW = mutableSets.getOrNull(setIdx + 1)?.weightKg
-                if (newW != null) {
-                    banner = "Tough set ($actualReps reps) · eased remaining sets to ${ScienceEngine.formatKgNumber(newW)} kg (+20s rest)"
-                }
-            } else if (actualReps == loggedSet.repMin - 1) {
-                for (j in (setIdx + 1) until mutableSets.size) {
-                    val rem = mutableSets[j]
-                    if (rem.kind == "work" && !rem.done) {
-                        mutableSets[j] = rem.copy(restSec = rem.restSec + 15)
+                } else if (effectiveReps <= loggedSet.repMin - 4) {
+                    var appliedNewW: Double? = null
+                    for (j in (setIdx + 1) until mutableSets.size) {
+                        val rem = mutableSets[j]
+                        if (rem.kind == "work" && !rem.done && rem.setIndex > loggedSet.setIndex) {
+                            val nextW = ScienceEngine.nudgeWeightKg(machine, rem.weightKg, -2)
+                            val nextRest = if (rem.side == "L") rem.restSec else rem.restSec + 25
+                            mutableSets[j] = rem.copy(weightKg = nextW, restSec = nextRest)
+                            if (appliedNewW == null) appliedNewW = nextW
+                        }
                     }
+                    if (appliedNewW != null) {
+                        val suffix = ScienceEngine.loadUnitSuffix(machine)
+                        banner = "Too heavy ($repLabel) · dropped remaining sets to ${ScienceEngine.formatKgNumber(appliedNewW)} kg$suffix (+25s rest)"
+                    }
+                } else if (effectiveReps <= loggedSet.repMin - 2 || (effectiveReps < loggedSet.repMin && priorMisses >= 1)) {
+                    var appliedNewW: Double? = null
+                    for (j in (setIdx + 1) until mutableSets.size) {
+                        val rem = mutableSets[j]
+                        if (rem.kind == "work" && !rem.done && rem.setIndex > loggedSet.setIndex) {
+                            val nextW = ScienceEngine.nudgeWeightKg(machine, rem.weightKg, -1)
+                            val nextRest = if (rem.side == "L") rem.restSec else rem.restSec + 20
+                            mutableSets[j] = rem.copy(weightKg = nextW, restSec = nextRest)
+                            if (appliedNewW == null) appliedNewW = nextW
+                        }
+                    }
+                    if (appliedNewW != null) {
+                        val suffix = ScienceEngine.loadUnitSuffix(machine)
+                        banner = "Tough set ($repLabel) · eased remaining sets to ${ScienceEngine.formatKgNumber(appliedNewW)} kg$suffix (+20s rest)"
+                    }
+                } else if (effectiveReps == loggedSet.repMin - 1) {
+                    for (j in (setIdx + 1) until mutableSets.size) {
+                        val rem = mutableSets[j]
+                        if (rem.kind == "work" && !rem.done && rem.setIndex > loggedSet.setIndex && rem.side != "L") {
+                            mutableSets[j] = rem.copy(restSec = rem.restSec + 15)
+                        }
+                    }
+                    banner = "Near cap ($repLabel) · added +15s ATP-PCr recovery"
                 }
-                banner = "Near cap · added +15s ATP-PCr recovery"
             }
         }
 
@@ -2154,11 +2329,10 @@ object PlannerEngine {
             } else if (st.type == "cardio") {
                 st.copy(durationSec = max(300, (st.durationSec * 0.65).roundToInt()))
             } else if (st.type == "lift") {
-                val undoneWork = st.sets.filter { it.kind == "work" && !it.done }
-                val trimmed = if (undoneWork.size >= 3) st.sets.dropLast(1) else st.sets
-                st.copy(
-                    sets = trimmed.map { s ->
-                        if (!s.done) s.copy(restSec = max(55, s.restSec - 20)) else s
+                val baseTrimmed = if (countRemovableWorkRounds(st) >= 2) removeLastWorkSet(st) else st
+                baseTrimmed.copy(
+                    sets = baseTrimmed.sets.map { s ->
+                        if (!s.done && s.side != "L") s.copy(restSec = max(55, s.restSec - 20)) else s
                     },
                 )
             } else {
@@ -2292,7 +2466,9 @@ object PlannerEngine {
             if (step.type != "lift") continue
             val doneWork = step.sets.filter { it.kind == "work" && it.done }
             if (doneWork.isEmpty()) continue
-            totalWorkingSets += doneWork.size
+            val isUnilateral = doneWork.any { it.side.isNotBlank() }
+            val doneRounds = if (isUnilateral) doneWork.map { it.setIndex }.distinct().size else doneWork.size
+            totalWorkingSets += doneRounds
 
             val machine = FloorCatalog.getMachineById(step.stationId) ?: continue
             val prev = lifts[machine.id]
@@ -2300,7 +2476,13 @@ object PlannerEngine {
             if (machine.loadType == "bodyweight") {
                 val allTop = doneWork.all { (it.actualReps ?: it.targetReps) >= it.repMax }
                 val nextBonus = ((prev?.repBonus ?: 0) + if (allTop && !session.isDeload) 1 else 0).coerceIn(0, 12)
-                val repsList = doneWork.map { it.actualReps ?: it.targetReps }
+                val repsList = if (isUnilateral) {
+                    doneWork.groupBy { it.setIndex }.toSortedMap().values.map { round ->
+                        round.minOf { it.actualReps ?: it.targetReps }
+                    }
+                } else {
+                    doneWork.map { it.actualReps ?: it.targetReps }
+                }
                 lifts[machine.id] = (prev ?: LiftRecord()).copy(
                     repBonus = nextBonus,
                     progressionState = if (allTop) "step_up" else "hold",
@@ -2308,25 +2490,35 @@ object PlannerEngine {
                     lastReps = repsList,
                     lastAt = nowMs,
                 )
+                val repStr = if (isUnilateral) formatStepRepSummary(doneWork) else repsList.joinToString("/")
                 highlights += WorkoutHighlight(
                     name = machine.name,
-                    summary = "${doneWork.size}×${repsList.joinToString("/")} BW",
+                    summary = "${doneRounds}×$repStr BW",
                     e1rmGain = 0.0,
                 )
                 continue
             }
 
-            val setE1rms = doneWork.map { s ->
+            fun computeSetE1rm(s: LiftSet): Double {
                 val reps = s.actualReps ?: s.targetReps
                 val totalKg = ScienceEngine.totalMechanicalKg(machine, s.weightKg)
-                if (reps <= 0) {
+                return if (reps <= 0) {
                     round(totalKg * 0.90 * 100.0) / 100.0
                 } else {
                     val effectiveRir = if (reps < s.repMin) 0 else s.rir
                     ScienceEngine.estimate1RM(totalKg, reps, effectiveRir)
                 }
-            }.sorted()
-            val medianE1rm = setE1rms[setE1rms.size / 2]
+            }
+
+            // On unilateral lifts, govern e1RM by the weaker side of each round so progression never outpaces a lagging side.
+            val roundE1rms = if (isUnilateral) {
+                doneWork.groupBy { it.setIndex }.toSortedMap().values.map { round ->
+                    round.minOf { computeSetE1rm(it) }
+                }.sorted()
+            } else {
+                doneWork.map { computeSetE1rm(it) }.sorted()
+            }
+            val medianE1rm = roundE1rms[roundE1rms.size / 2]
             val prevE1rm = ScienceEngine.resolveMachineE1rm(machine, prev)
             val severeMiss = !session.isDeload && doneWork.any { (it.actualReps ?: it.repMin) <= it.repMin - 3 }
 
@@ -2338,14 +2530,27 @@ object PlannerEngine {
             }
 
             val allHitTop = !session.isDeload && doneWork.all { (it.actualReps ?: 0) >= it.repMax }
-            val missedBadly = !session.isDeload && (doneWork.count { (it.actualReps ?: it.repMin) < it.repMin } >= 2 || severeMiss)
+            val missedRounds = if (isUnilateral) {
+                doneWork.groupBy { it.setIndex }.values.count { round ->
+                    round.any { (it.actualReps ?: it.repMin) < it.repMin }
+                }
+            } else {
+                doneWork.count { (it.actualReps ?: it.repMin) < it.repMin }
+            }
+            val missedBadly = !session.isDeload && (missedRounds >= 2 || severeMiss)
             val nextProg = when {
                 allHitTop -> "step_up"
                 missedBadly -> "step_down"
                 else -> "hold"
             }
             val lastWorkW = doneWork.last().weightKg
-            val repsArr = doneWork.map { it.actualReps ?: it.targetReps }
+            val repsArr = if (isUnilateral) {
+                doneWork.groupBy { it.setIndex }.toSortedMap().values.map { round ->
+                    round.minOf { it.actualReps ?: it.targetReps }
+                }
+            } else {
+                doneWork.map { it.actualReps ?: it.targetReps }
+            }
             val hist = ((prev?.history ?: emptyList()) + LiftHistoryPoint(
                 date = nowMs,
                 e1rm = updatedE1rm,
@@ -2368,9 +2573,19 @@ object PlannerEngine {
 
             val gain = round((updatedE1rm - prevE1rm) * 10.0) / 10.0
             val suffix = ScienceEngine.loadUnitSuffix(machine)
+            val gapNote = if (isUnilateral) {
+                val gaps = doneWork.groupBy { it.setIndex }.values.mapNotNull { round ->
+                    val l = round.firstOrNull { it.side == "L" }?.actualReps
+                    val r = round.firstOrNull { it.side == "R" }?.actualReps
+                    if (l != null && r != null) abs(l - r) else null
+                }
+                if (gaps.isNotEmpty() && gaps.average() >= 2.0) " · L/R gap" else ""
+            } else {
+                ""
+            }
             highlights += WorkoutHighlight(
                 name = machine.name,
-                summary = "${doneWork.size}×[${repsArr.joinToString(",")}] @ ${ScienceEngine.formatKgNumber(lastWorkW)} kg$suffix",
+                summary = "${doneRounds}×${formatStepRepSummary(doneWork)} @ ${ScienceEngine.formatKgNumber(lastWorkW)} kg$suffix$gapNote",
                 e1rmGain = max(0.0, gain),
             )
         }

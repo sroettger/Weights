@@ -199,7 +199,7 @@ private fun PreWorkoutCheckinSheet(state: WeightsState, viewModel: WeightsViewMo
     }
     val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
     val mySetCounts = remember(sess.steps) {
-        sess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+        sess.steps.filter { it.type == "lift" }.associate { st -> st.stationId to PlannerEngine.countWorkRounds(st) }
     }
     val myTotalSets = remember(mySetCounts) { mySetCounts.values.sum() }
     val partnerTotalSets = remember(activePartnerSnap) { activePartnerSnap?.planSetCounts?.values?.sum() ?: 0 }
@@ -710,7 +710,7 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
     var noteInput by remember { mutableStateOf("") }
 
     val liftSteps = sess.steps.filter { it.type == "lift" }
-    val workSetCount = liftSteps.sumOf { st -> st.sets.count { it.kind == "work" } }
+    val workSetCount = liftSteps.sumOf { st -> PlannerEngine.countWorkRounds(st) }
     val chosenMin = tw.durationMin ?: state.athlete.targetMinutes
     val cardioChoice = when {
         tw.skipCardio -> "skip"
@@ -858,15 +858,18 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
         sess.steps.forEachIndexed { idx, st ->
             val machine = FloorCatalog.getMachineById(st.stationId)
             val work = st.sets.filter { it.kind == "work" }
+            val workRounds = PlannerEngine.countWorkRounds(st)
+            val isUni = PlannerEngine.isUnilateralStep(st)
             val first = work.firstOrNull()
             val prescription = when (st.type) {
                 "warmup", "cardio" -> "${(st.durationSec / 60).coerceAtLeast(1)} min · ${st.targetHrZone}"
                 else -> if (machine?.loadType == "bodyweight") {
-                    "${work.size} × ${first?.targetReps ?: 12} BW"
+                    "$workRounds × ${first?.targetReps ?: 12}${if (isUni) " L/R" else ""} BW"
                 } else {
                     val reps = if (first != null && first.repMin != first.repMax) "${first.repMin}–${first.repMax}" else "${first?.targetReps ?: 8}"
                     val suffix = ScienceEngine.loadUnitSuffix(machine)
-                    "${work.size} × $reps @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: 0.0, state.settings.unit)}$suffix"
+                    val sideTag = if (isUni) " L/R" else ""
+                    "$workRounds × $reps$sideTag @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: 0.0, state.settings.unit)}$suffix"
                 }
             }
             val canMoveUp = !st.done && idx > 0 && !sess.steps[idx - 1].done
@@ -895,7 +898,7 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (st.type == "lift") {
-                            val canAdd = st.sets.count { it.kind == "work" } < 8
+                            val canAdd = workRounds < 8
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
                                 color = c.surface1,
@@ -2703,7 +2706,7 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
             Text("PAIRED GYM PARTNERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
             val mySetCounts = state.activeSession?.steps
                 ?.filter { it.type == "lift" }
-                ?.associate { st -> st.stationId to st.sets.count { it.kind == "work" } }
+                ?.associate { st -> st.stationId to PlannerEngine.countWorkRounds(st) }
                 .orEmpty()
             val myTotalSets = mySetCounts.values.sum()
             val myEstMin = state.activeSession?.estimatedMin ?: state.athlete.targetMinutes

@@ -357,6 +357,7 @@ data class WorkoutStep(
 @Serializable
 data class LiftSet(
     val kind: String = "work", // "warmup" | "work"
+    val side: String = "", // "" (bilateral) | "L" | "R"
     val warmupIndex: Int = 0,
     val warmupTotal: Int = 0,
     val setIndex: Int = 1,
