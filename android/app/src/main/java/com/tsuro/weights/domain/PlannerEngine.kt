@@ -637,7 +637,8 @@ object PlannerEngine {
         }
 
         // ---- Cardio finisher ----
-        val autoVo2 = split.cardioMode == "vo2_4x3" && !meso.deload && readiness.status != "fatigued"
+        val autoVo2 = split.cardioMode == "vo2_4x3" && !meso.deload &&
+            readiness.status != "fatigued" && readiness.status != "recover"
         val wantedVo2 = when (tw.cardioMode) {
             "vo2_4x3" -> true
             "zone2" -> false
@@ -844,6 +845,12 @@ object PlannerEngine {
             adaptations += "Cardio: VO₂max intervals"
         } else if (tw.cardioMode == "zone2" && !tw.tired) {
             adaptations += "Cardio: easy Zone 2"
+        } else if (split.cardioMode == "vo2_4x3" && !isVo2 && !tw.tired) {
+            when {
+                meso.deload -> adaptations += "VO₂max → Zone 2 (Deload week)"
+                readiness.status == "fatigued" || readiness.status == "recover" ->
+                    adaptations += "VO₂max → Zone 2 (${readiness.label} readiness)"
+            }
         }
         if (removed.isNotEmpty()) {
             adaptations += "Removed ${removed.mapNotNull { FloorCatalog.getMachineById(it)?.shortName }.joinToString(", ")}"
@@ -852,13 +859,15 @@ object PlannerEngine {
             adaptations += "Added ${forcedMachines.joinToString(", ") { it.shortName }}"
         }
 
+        val dynamicSplitName = resolveDynamicSplitName(split.id, split.name, finalSteps)
+
         return WorkoutSession(
             id = "sess_${nowMs}_${UUID.randomUUID().toString().take(6)}",
             createdAt = nowMs,
             phase = "briefing",
             splitId = split.id,
             splitCode = split.code,
-            splitName = split.name,
+            splitName = dynamicSplitName,
             splitReason = splitReason,
             mesoWeek = meso.week,
             mesoBlock = meso.block,
@@ -875,6 +884,41 @@ object PlannerEngine {
             steps = finalSteps,
             tweaks = tw,
         )
+    }
+
+    /**
+     * Resolves the display/history split title so it accurately reflects the actual cardio steps
+     * (never calling a session "Force Compounds & VO₂max" when VO₂max was downgraded to Zone 2 or skipped).
+     * When [completedOnly] is true (for summary/history/Health Connect), only completed cardio steps count.
+     */
+    fun resolveDynamicSplitName(
+        baseSplitId: String,
+        baseSplitName: String,
+        steps: List<WorkoutStep>,
+        completedOnly: Boolean = false,
+    ): String {
+        val cardioSteps = steps.filter { it.type == "cardio" && (!completedOnly || it.done) }
+        val hasVo2 = cardioSteps.any { it.cardioMode == "vo2_4x3" }
+        val hasZone2 = cardioSteps.any { it.cardioMode != "vo2_4x3" }
+        val mentionsVo2 = baseSplitName.contains("VO₂max", ignoreCase = true) || baseSplitName.contains("VO2", ignoreCase = true)
+
+        if (baseSplitId == "power_vo2" || mentionsVo2) {
+            val baseStem = baseSplitName
+                .replace(Regex("\\s*[&+·]\\s*VO[₂2]max", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s*[&+·]\\s*Zone\\s*2", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { "Force Compounds" }
+            return when {
+                hasVo2 -> "$baseStem & VO₂max"
+                hasZone2 -> "$baseStem & Zone 2"
+                else -> baseStem
+            }
+        }
+        return if (hasVo2) {
+            "$baseSplitName & VO₂max"
+        } else {
+            baseSplitName
+        }
     }
 
     private fun buildVo2Step(machine: GymMachine, rounds: Int): WorkoutStep {
@@ -1239,6 +1283,11 @@ object PlannerEngine {
             completedAt = if (allDone) old.completedAt else null,
             lastStepDoneAt = old.lastStepDoneAt,
             phase = if (!allDone && old.phase == "summary") "active" else old.phase,
+            splitName = resolveDynamicSplitName(
+                baseSplitId = fresh.splitId,
+                baseSplitName = SPLIT_TEMPLATES[fresh.splitId]?.name ?: fresh.splitName,
+                steps = merged,
+            ),
             steps = merged,
             currentStepIndex = idx,
             estimatedMin = estimateSessionMinutes(merged),
@@ -1818,7 +1867,11 @@ object PlannerEngine {
             phase = if (keepActivePhase) old!!.phase else "briefing",
             splitId = tpl?.id ?: partnerSplitId.ifBlank { old?.splitId ?: "upper_push_pull" },
             splitCode = tpl?.code ?: "SYNC",
-            splitName = partnerSplitName.ifBlank { tpl?.name ?: "Synced Partner Workout" },
+            splitName = resolveDynamicSplitName(
+                baseSplitId = tpl?.id ?: partnerSplitId,
+                baseSplitName = partnerSplitName.ifBlank { tpl?.name ?: "Synced Partner Workout" },
+                steps = finalSteps,
+            ),
             splitReason = "Synced with ${partnerProfile.name} · exact same stations & sets, your own weights",
             mesoWeek = meso.week,
             mesoBlock = meso.block,
@@ -2406,6 +2459,11 @@ object PlannerEngine {
         }
         return state.copy(
             activeSession = session.copy(
+                splitName = resolveDynamicSplitName(
+                    baseSplitId = session.splitId,
+                    baseSplitName = SPLIT_TEMPLATES[session.splitId]?.name ?: session.splitName,
+                    steps = list,
+                ),
                 steps = list,
                 currentStepIndex = if (session.phase == "summary") nextIndex else session.currentStepIndex,
                 phase = nextPhase,
@@ -2628,12 +2686,19 @@ object PlannerEngine {
             }
         }
 
+        val finalizedSplitName = resolveDynamicSplitName(
+            baseSplitId = session.splitId,
+            baseSplitName = SPLIT_TEMPLATES[session.splitId]?.name ?: session.splitName,
+            steps = session.steps,
+            completedOnly = true,
+        )
+
         val newHistoryEntry = WorkoutHistoryEntry(
             id = session.id.ifBlank { "hist_$nowMs" },
             startedAt = startedMs,
             date = effectiveEndMs,
             isFingerSession = false,
-            splitName = session.splitName,
+            splitName = finalizedSplitName,
             mesoWeek = session.mesoWeek,
             mesoName = session.mesoName,
             durationMin = healedDurMin,

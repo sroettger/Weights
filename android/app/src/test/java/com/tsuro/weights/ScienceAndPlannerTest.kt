@@ -1468,4 +1468,101 @@ class ScienceAndPlannerTest {
         val cappedW = extreme.steps[0].sets[1].weightKg
         assertTrue("Extreme overage must be safely capped around +30% (<= 54.5 kg, got $cappedW)", cappedW <= 54.5)
     }
+
+    @Test
+    fun testDynamicSplitNameReflectsActualCardioAndHealthConnectType() {
+        val now = 1_797_500_000_000L
+        val freshAthlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull", "core"),
+            targetMinutes = 60,
+            sleepHours = 8.0,
+            todayHrv = 35.0,
+            baselineHrv = 32.0,
+            todayRhr = 68,
+            baselineRhr = 70,
+            mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+        )
+
+        // 1. Fresh power_vo2 has real VO2max intervals -> title includes VO2max
+        val freshSess = PlannerEngine.createDynamicSession(WeightsState(athlete = freshAthlete), requestedSplitId = "power_vo2", nowMs = now)
+        assertEquals("Force Compounds & VO₂max", freshSess.splitName)
+        assertTrue(freshSess.steps.any { it.type == "cardio" && it.cardioMode == "vo2_4x3" })
+
+        // 2. Deload week auto-downgrades VO2max -> Zone 2, renames title, and explains why in adaptations
+        val deloadAthlete = freshAthlete.copy(mesocycle = MesocycleState(week = 4, sessionInWeek = 1, totalCompleted = 9))
+        val deloadSess = PlannerEngine.createDynamicSession(WeightsState(athlete = deloadAthlete), requestedSplitId = "power_vo2", nowMs = now)
+        assertEquals("Force Compounds & Zone 2", deloadSess.splitName)
+        assertTrue(deloadSess.steps.any { it.type == "cardio" && it.cardioMode == "zone2" })
+        assertTrue("Expected deload downgrade adaptation note, got ${deloadSess.adaptations}", deloadSess.adaptations.any { it.contains("Deload week") })
+
+        // 3. Recover/Fatigued readiness auto-downgrades VO2max -> Zone 2 with explicit note
+        val fatiguedAthlete = freshAthlete.copy(
+            sleepHours = 4.2,
+            sleepAvg7d = 4.5,
+            todayHrv = 12.0,
+            baselineHrv = 32.0,
+            baselineHrvSd = 3.0,
+            todayRhr = 82,
+            baselineRhr = 68,
+        )
+        val fatiguedSess = PlannerEngine.createDynamicSession(WeightsState(athlete = fatiguedAthlete), requestedSplitId = "power_vo2", nowMs = now)
+        assertEquals("Force Compounds & Zone 2", fatiguedSess.splitName)
+        assertTrue(
+            "Expected readiness downgrade adaptation note, got ${fatiguedSess.adaptations}",
+            fatiguedSess.adaptations.any { it.contains("VO₂max → Zone 2") && it.contains("readiness") },
+        )
+
+        // 4. Skip cardio -> title strips cardio suffix completely
+        val noCardioSess = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = freshAthlete),
+            requestedSplitId = "power_vo2",
+            nowMs = now,
+            tweaks = com.tsuro.weights.model.SessionTweaks(skipCardio = true),
+        )
+        assertEquals("Force Compounds", noCardioSess.splitName)
+
+        // 5. Finalizing a planned power_vo2 where the athlete skipped the VO2max step saves as "Force Compounds" (Strength, NOT HIIT)
+        val liftsDoneCardioSkipped = freshSess.copy(
+            steps = freshSess.steps.map { st ->
+                if (st.type == "lift") {
+                    st.copy(done = true, sets = st.sets.map { s -> s.copy(done = true, actualReps = s.targetReps) })
+                } else {
+                    st.copy(done = false)
+                }
+            },
+        )
+        val savedNoVo2 = PlannerEngine.finalizeSessionToPlan(
+            WeightsState(athlete = freshAthlete, activeSession = liftsDoneCardioSkipped),
+            nowMs = now,
+        )
+        val entryNoVo2 = savedNoVo2.history.first()
+        assertEquals("Force Compounds", entryNoVo2.splitName)
+        assertEquals(
+            ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+            HealthConnectManager.mapWeightsWorkoutToExerciseType(entryNoVo2),
+        )
+
+        // 6. Finalizing when the VO2max step WAS completed keeps VO2max and maps to HIIT
+        val allDone = freshSess.copy(
+            steps = freshSess.steps.map { st ->
+                if (st.type == "lift") {
+                    st.copy(done = true, sets = st.sets.map { s -> s.copy(done = true, actualReps = s.targetReps) })
+                } else {
+                    st.copy(done = true)
+                }
+            },
+        )
+        val savedWithVo2 = PlannerEngine.finalizeSessionToPlan(
+            WeightsState(athlete = freshAthlete, activeSession = allDone),
+            nowMs = now,
+        )
+        val entryWithVo2 = savedWithVo2.history.first()
+        assertEquals("Force Compounds & VO₂max", entryWithVo2.splitName)
+        assertEquals(
+            ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING,
+            HealthConnectManager.mapWeightsWorkoutToExerciseType(entryWithVo2),
+        )
+    }
 }

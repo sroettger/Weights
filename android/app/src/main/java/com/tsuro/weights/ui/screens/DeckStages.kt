@@ -2179,7 +2179,13 @@ fun SummaryStage(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("SESSION COMPLETE · ${sess.mesoHeaderTag.uppercase()}", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.success)
-                Text(sess.splitName, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp, color = c.text)
+                val completedSplitName = PlannerEngine.resolveDynamicSplitName(
+                    baseSplitId = sess.splitId,
+                    baseSplitName = PlannerEngine.SPLIT_TEMPLATES[sess.splitId]?.name ?: sess.splitName,
+                    steps = sess.steps,
+                    completedOnly = true,
+                )
+                Text(completedSplitName, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp, color = c.text)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
