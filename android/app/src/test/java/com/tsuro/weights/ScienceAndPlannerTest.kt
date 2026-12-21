@@ -1603,5 +1603,34 @@ class ScienceAndPlannerTest {
                 vertPull.size <= 1,
             )
         }
+
+        // Photo-verified South Window #2 = GHD (MG-A96), NW corner = 45° Back Extension (MG-A52); no phantom MG-405
+        assertEquals(null, FloorCatalog.getMachineById("m_rev_hyper"))
+        val ghd = FloorCatalog.getMachineById("m_ghd")!!
+        assertEquals("MG-A96", ghd.matrixCode)
+        assertEquals(5.5, ghd.pos.x, 0.01)
+        assertEquals(16.2, ghd.pos.y, 0.01)
+        val backExt45 = FloorCatalog.getMachineById("m_back_ext_45")!!
+        assertEquals("MG-A52", backExt45.matrixCode)
+        assertEquals(1.95, backExt45.pos.x, 0.01)
+
+        // Legacy active sessions with undone m_rev_hyper auto-heal to m_back_ext_45
+        val legacySess = com.tsuro.weights.model.WorkoutSession(
+            id = "sess_legacy_rev",
+            phase = "briefing",
+            steps = listOf(
+                WorkoutStep(
+                    stationId = "m_rev_hyper",
+                    stationName = "Reverse Back Extension",
+                    type = "lift",
+                    sets = listOf(LiftSet(kind = "work", setIndex = 1, weightKg = 5.0)),
+                ),
+            ),
+        )
+        val healed = ScienceEngine.resnapStateToCatalog(WeightsState(activeSession = legacySess))
+        val healedStep = healed.activeSession!!.steps.first()
+        assertEquals("m_back_ext_45", healedStep.stationId)
+        assertEquals("45° Back Extension", healedStep.stationName)
+        assertEquals(0.0, healedStep.sets.first().weightKg, 0.01)
     }
 }

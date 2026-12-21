@@ -343,7 +343,6 @@ object ScienceEngine {
             val step = if (mainPinOnly) max(2.5, baseStep) else baseStep
             val maxPerSide = when (machine.matrixCode) {
                 "MG-PL70" -> 200.0
-                "MG-405" -> 40.0
                 "MG-A62" -> 35.0
                 else -> 120.0
             }
@@ -577,6 +576,20 @@ object ScienceEngine {
                         targetHrZone = "Z4–Z5",
                         cue = "4 × 3 min @ Z4–Z5 (85–93% HRR) with 2 min easy Z1–Z2 recovery between intervals",
                     )
+                }
+                if (st.type == "lift" && !st.done && st.stationId == "m_rev_hyper") {
+                    val realBackExt = FloorCatalog.getMachineById("m_back_ext_45")
+                    if (realBackExt != null) {
+                        return@map st.copy(
+                            stationId = realBackExt.id,
+                            stationName = realBackExt.name,
+                            gymLabel = realBackExt.gymLabel,
+                            zoneCode = realBackExt.zoneCode,
+                            setup = realBackExt.setup,
+                            cue = realBackExt.cue,
+                            sets = st.sets.map { s -> if (s.done) s else s.copy(weightKg = 0.0) },
+                        )
+                    }
                 }
                 val m = if (st.type == "lift") FloorCatalog.getMachineById(st.stationId) else null
                 if (m == null || m.loadType == "cardio" || m.loadType == "bodyweight") {

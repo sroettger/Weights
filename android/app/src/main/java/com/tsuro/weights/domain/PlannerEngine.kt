@@ -142,7 +142,7 @@ object PlannerEngine {
         "m_smith_incline" to "m_db_incline_press",
         "m_reverse_fly" to "m_face_pull",
         "m_seated_leg_press" to "m_perfect_squat",
-        "m_lower_back" to "m_rev_hyper",
+        "m_lower_back" to "m_back_ext_45",
         "m_butterfly" to "m_cable_fly",
         "m_abs_mat" to "m_func_trainer",
     )
