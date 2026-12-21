@@ -569,6 +569,8 @@ object PlannerEngine {
 
         // ---- 3. Extras ranked by fit, favorites, focus areas, 7-day muscle deficit & staleness ----
         val baseMachines = templateMachines + forcedMachines
+        val baseMovements = baseMachines.map { it.movement }.toSet()
+        val hasLeanLegCompound = baseMachines.any { it.tier == "t2_lean_legs" }
         val templateMuscles = mutableMapOf<String, Double>()
         for (m in baseMachines) {
             for ((k, w) in m.muscles) templateMuscles[k] = max(templateMuscles[k] ?: 0.0, w)
@@ -585,6 +587,8 @@ object PlannerEngine {
                             m.id != "m_lower_back" &&
                             m.id != "m_abs_mat" &&
                             baseMachines.none { it.id == m.id } &&
+                            m.movement !in baseMovements &&
+                            !(climber && hasLeanLegCompound && m.tier == "t2_lean_legs") &&
                             machineFitsSplit(m, split.id) &&
                             isJointSafe(m, activePains)
                     }
@@ -597,8 +601,7 @@ object PlannerEngine {
                         } ?: 0.0
                         val staleness = min(1.5, daysSinceMachineTrained(athlete, m.id, nowMs) / 14.0)
                         val favBoost = if (m.id in favoriteSet) 3.5 else 0.0
-                        val dupMove = if (baseMachines.any { it.movement == m.movement }) 2.5 else 0.0
-                        overlap + maxFocusHit * 1.8 + deficit * 1.6 + staleness + favBoost - dupMove
+                        overlap + maxFocusHit * 1.8 + deficit * 1.6 + staleness + favBoost
                     }
             },
         )
@@ -746,7 +749,7 @@ object PlannerEngine {
             guard = 0
             while (budgetMin - estMin() > 6 && extraQueue.isNotEmpty() && guard++ < 12) {
                 val m = extraQueue.removeFirst()
-                if (lifts.any { it.stationId == m.id }) continue
+                if (lifts.any { it.stationId == m.id || FloorCatalog.getMachineById(it.stationId)?.movement == m.movement }) continue
                 lifts += buildLift(m)
                 while (estMin() > budgetMin + tolerance && workCount(lifts.last()) > 2) {
                     lifts[lifts.lastIndex] = removeLastWorkSet(lifts.last())

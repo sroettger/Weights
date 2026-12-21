@@ -1565,4 +1565,43 @@ class ScienceAndPlannerTest {
             HealthConnectManager.mapWeightsWorkoutToExerciseType(entryWithVo2),
         )
     }
+
+    @Test
+    fun testExtraQueueNeverDuplicatesMovementPatterns() {
+        val now = 1_797_600_000_000L
+        val climberAthlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull", "core"),
+            climberMode = true,
+            targetMinutes = 75, // Plenty of spare budget to trigger extraQueue expansion
+            sleepHours = 8.0,
+            mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+        )
+        for (splitId in listOf("finger_safe_lower", "lower_a", "lower_b", "upper_push_pull", "power_vo2")) {
+            val sess = PlannerEngine.createDynamicSession(
+                WeightsState(athlete = climberAthlete),
+                requestedSplitId = splitId,
+                nowMs = now,
+            )
+            val liftMachines = sess.steps
+                .filter { it.type == "lift" }
+                .mapNotNull { FloorCatalog.getMachineById(it.stationId) }
+            val squats = liftMachines.filter { it.movement == "squat" }
+            assertTrue(
+                "Split $splitId should never auto-schedule multiple squat/leg-press stations, got ${squats.map { it.id }}",
+                squats.size <= 1,
+            )
+            val horizPush = liftMachines.filter { it.movement == "horiz_push" }
+            assertTrue(
+                "Split $splitId should never auto-schedule multiple horiz_push stations, got ${horizPush.map { it.id }}",
+                horizPush.size <= 1,
+            )
+            val vertPull = liftMachines.filter { it.movement == "vert_pull" }
+            assertTrue(
+                "Split $splitId should never auto-schedule multiple vert_pull stations, got ${vertPull.map { it.id }}",
+                vertPull.size <= 1,
+            )
+        }
+    }
 }
