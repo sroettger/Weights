@@ -291,20 +291,20 @@ object ScienceEngine {
     fun totalMechanicalKg(machine: GymMachine, displayedKg: Double): Double {
         if (machine.loadType == "cardio" || machine.loadType == "bodyweight") return 0.0
         val d = max(0.0, displayedKg)
-        return if (machine.loadType == "plate_per_side") {
-            machine.tareKg + 2.0 * d
-        } else {
-            d
+        return when (machine.loadType) {
+            "plate_per_side" -> machine.tareKg + 2.0 * d
+            "plate_held" -> machine.tareKg + d
+            else -> d
         }
     }
 
     fun displayedFromTotalKg(machine: GymMachine, totalKg: Double): Double {
         if (machine.loadType == "cardio" || machine.loadType == "bodyweight") return 0.0
         val t = max(0.0, totalKg)
-        return if (machine.loadType == "plate_per_side") {
-            max(0.0, (t - machine.tareKg) / 2.0)
-        } else {
-            t
+        return when (machine.loadType) {
+            "plate_per_side" -> max(0.0, (t - machine.tareKg) / 2.0)
+            "plate_held" -> max(0.0, t - machine.tareKg)
+            else -> t
         }
     }
 
@@ -325,7 +325,7 @@ object ScienceEngine {
     }
 
     fun canUseZeroPlates(machine: GymMachine): Boolean =
-        machine.loadType == "plate_per_side" && machine.tareKg > 0.0
+        (machine.loadType == "plate_per_side" || machine.loadType == "plate_held") && machine.tareKg > 0.0
 
     fun getMachineLoadLadder(
         machine: GymMachine,
@@ -335,6 +335,18 @@ object ScienceEngine {
         if (machine.loadType == "cardio" || machine.loadType == "bodyweight") return emptyList()
         if (machine.loadType == "dumbbell") {
             return DUMBBELL_KG_LADDER.map { w -> LadderEntry(w, w, 0, 0.0) }
+        }
+        if (machine.loadType == "plate_held") {
+            val out = mutableListOf<LadderEntry>()
+            if (allowZero) out += LadderEntry(0.0, 0.0, 0, 0.0)
+            val step = if (machine.stepKg > 0.0) machine.stepKg else 2.5
+            var w = step
+            while (w <= 40.0 + 1e-6) {
+                val clean = round(w * 100.0) / 100.0
+                out += LadderEntry(clean, clean, 0, 0.0)
+                w += step
+            }
+            return out
         }
         if (machine.loadType == "plate_per_side") {
             val out = mutableListOf<LadderEntry>()
@@ -453,6 +465,14 @@ object ScienceEngine {
         else -> ""
     }
 
+    fun formatSetLoadDisplay(machine: GymMachine?, weightKg: Double, unit: String = "kg"): String {
+        if (machine?.loadType == "bodyweight") return "Bodyweight"
+        if (machine?.loadType == "plate_held") {
+            return if (weightKg <= 0.01) "Bodyweight" else "+${formatLoadWithUnit(weightKg, unit)}"
+        }
+        return "${formatLoadWithUnit(weightKg, unit)}${loadUnitSuffix(machine)}"
+    }
+
     fun describeMachineSetupLoad(machine: GymMachine, displayedKg: Double, unit: String = "kg"): String {
         if (machine.loadType == "bodyweight") return "Bodyweight · ${machine.gymLabel}"
         if (machine.loadType == "cardio") return "Matrix Console"
@@ -460,6 +480,13 @@ object ScienceEngine {
             val entry = findNearestLadderEntry(machine, displayedKg)
             val w = entry?.kg ?: displayedKg
             return "Dumbbells: ${formatLoadWithUnit(w, unit)} per hand"
+        }
+        if (machine.loadType == "plate_held") {
+            if (displayedKg <= 0.01) {
+                return "Bodyweight (no plate · tap + to hold a plate)"
+            }
+            val plates = greedyPlateBreakdown(displayedKg)
+            return "Hold in hands / chest: $plates"
         }
         if (machine.loadType == "plate_per_side") {
             val total = totalMechanicalKg(machine, displayedKg)
@@ -633,13 +660,17 @@ object ScienceEngine {
         val lifts = mutableMapOf<String, LiftRecord>()
         for (m in FloorCatalog.GYM_MACHINES) {
             if (m.loadType == "cardio" || m.loadType == "bodyweight") continue
-            val baseTotal = totalMechanicalKg(m, m.baselineWorkKg.takeIf { it > 0.0 } ?: 25.0)
+            val baseTotal = if (m.loadType == "plate_held") {
+                totalMechanicalKg(m, m.baselineWorkKg)
+            } else {
+                totalMechanicalKg(m, m.baselineWorkKg.takeIf { it > 0.0 } ?: 25.0)
+            }
             val targetTotal = baseTotal * mult
             val allowZero = canUseZeroPlates(m)
-            val rawDisplayed = if (m.loadType == "plate_per_side") {
-                max(0.0, (targetTotal - m.tareKg) / 2.0)
-            } else {
-                max(4.5, targetTotal)
+            val rawDisplayed = when (m.loadType) {
+                "plate_per_side" -> max(0.0, (targetTotal - m.tareKg) / 2.0)
+                "plate_held" -> if (m.baselineWorkKg <= 0.01) 0.0 else max(0.0, targetTotal - m.tareKg)
+                else -> max(4.5, targetTotal)
             }
             val snapped = snapMachineLoadKg(m, rawDisplayed, allowZero = allowZero)
             val e1rm = estimate1RM(totalMechanicalKg(m, snapped), m.baselineReps, 2)

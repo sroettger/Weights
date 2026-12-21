@@ -1633,6 +1633,7 @@ object PlannerEngine {
                 val myMachine = FloorCatalog.getMachineById(step.stationId)
                 val rx = when (myMachine?.loadType) {
                     "plate_per_side" -> "Work in together · swap plates between sets"
+                    "plate_held" -> "Alternate sets · swap chest plate between sets"
                     "dumbbell" -> "Work in together · grab your own DBs"
                     "bodyweight" -> "Alternate sets together"
                     else -> "Share stack · flip pin between sets (+20s rest)"
@@ -2633,7 +2634,6 @@ object PlannerEngine {
             )
 
             val gain = round((updatedE1rm - prevE1rm) * 10.0) / 10.0
-            val suffix = ScienceEngine.loadUnitSuffix(machine)
             val gapNote = if (isUnilateral) {
                 val gaps = doneWork.groupBy { it.setIndex }.values.mapNotNull { round ->
                     val l = round.firstOrNull { it.side == "L" }?.actualReps
@@ -2644,9 +2644,10 @@ object PlannerEngine {
             } else {
                 ""
             }
+            val loadStr = ScienceEngine.formatSetLoadDisplay(machine, lastWorkW, "kg")
             highlights += WorkoutHighlight(
                 name = machine.name,
-                summary = "${doneRounds}×${formatStepRepSummary(doneWork)} @ ${ScienceEngine.formatKgNumber(lastWorkW)} kg$suffix$gapNote",
+                summary = "${doneRounds}×${formatStepRepSummary(doneWork)} @ $loadStr$gapNote",
                 e1rmGain = max(0.0, gain),
             )
         }

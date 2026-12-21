@@ -867,9 +867,8 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                     "$workRounds × ${first?.targetReps ?: 12}${if (isUni) " L/R" else ""} BW"
                 } else {
                     val reps = if (first != null && first.repMin != first.repMax) "${first.repMin}–${first.repMax}" else "${first?.targetReps ?: 8}"
-                    val suffix = ScienceEngine.loadUnitSuffix(machine)
                     val sideTag = if (isUni) " L/R" else ""
-                    "$workRounds × $reps$sideTag @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: 0.0, state.settings.unit)}$suffix"
+                    "$workRounds × $reps$sideTag @ ${ScienceEngine.formatSetLoadDisplay(machine, first?.weightKg ?: 0.0, state.settings.unit)}"
                 }
             }
             val canMoveUp = !st.done && idx > 0 && !sess.steps[idx - 1].done
@@ -1322,7 +1321,7 @@ private fun machineMatchesCategory(m: GymMachine, category: String): Boolean = w
     "Core" -> m.loadType != "cardio" && (
         m.movement == "core" || m.muscles.containsKey("core") || m.muscles.containsKey("lower_back")
         )
-    "Free Weights" -> m.loadType in setOf("plate_per_side", "dumbbell", "bodyweight")
+    "Free Weights" -> m.loadType in setOf("plate_per_side", "plate_held", "dumbbell", "bodyweight")
     "Cables" -> m.zoneCode == "M2" || m.matrixCode in setOf("MG-5STACK", "MG-924", "VS-VFT")
     else -> true
 }
@@ -1338,6 +1337,7 @@ private fun machineLoadBadge(m: GymMachine): String = when (m.loadType) {
     "cardio" -> "Cardio"
     "dumbbell" -> "DB"
     "plate_per_side" -> "Plates"
+    "plate_held" -> "BW+Plate"
     "bodyweight" -> "BW"
     else -> "Stack"
 }

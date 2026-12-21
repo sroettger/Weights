@@ -1041,8 +1041,7 @@ private fun BriefingStepRow(
                 } else {
                     "${firstWork?.targetReps ?: 8}"
                 }
-                val suffix = ScienceEngine.loadUnitSuffix(machine)
-                "$workRounds × $repStr$sideTag @ ${ScienceEngine.formatLoadWithUnit(firstWork?.weightKg ?: 0.0, unit)}$suffix"
+                "$workRounds × $repStr$sideTag @ ${ScienceEngine.formatSetLoadDisplay(machine, firstWork?.weightKg ?: 0.0, unit)}"
             }
         }
     }
@@ -1496,8 +1495,7 @@ fun ActiveDeckStage(
                             DeckSetRow(
                                 set = set,
                                 isCurrent = sIdx == nextSetIndex,
-                                loadSuffix = ScienceEngine.loadUnitSuffix(machine),
-                                isBodyweight = machine?.loadType == "bodyweight",
+                                machine = machine,
                                 unit = state.settings.unit,
                             )
                         }
@@ -1672,8 +1670,7 @@ fun ActiveDeckStage(
 private fun DeckSetRow(
     set: LiftSet,
     isCurrent: Boolean,
-    loadSuffix: String,
-    isBodyweight: Boolean,
+    machine: com.tsuro.weights.domain.GymMachine?,
     unit: String,
 ) {
     val c = LocalDeckColors.current
@@ -1724,11 +1721,7 @@ private fun DeckSetRow(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
-            val loadStr = if (isBodyweight) {
-                "Bodyweight"
-            } else {
-                "${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix"
-            }
+            val loadStr = ScienceEngine.formatSetLoadDisplay(machine, set.weightKg, unit)
             Text(loadStr, style = TabularMonoStyle, fontSize = 14.sp, color = c.text)
         }
 
@@ -2208,6 +2201,7 @@ fun SummaryStage(
                         val doneSets = st.sets.filter { it.kind == "work" && it.done }
                         val repSummary = PlannerEngine.formatStepRepSummary(doneSets)
                         val w = doneSets.last().weightKg
+                        val m = FloorCatalog.getMachineById(st.stationId)
                         val allTop = doneSets.all { (it.actualReps ?: 0) >= it.repMax }
                         Row(
                             modifier = Modifier
@@ -2220,7 +2214,7 @@ fun SummaryStage(
                         ) {
                             Text(st.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
                             Text(
-                                text = "${ScienceEngine.formatLoadWithUnit(w, state.settings.unit)} · $repSummary${if (allTop) " ↑" else ""}",
+                                text = "${ScienceEngine.formatSetLoadDisplay(m, w, state.settings.unit)} · $repSummary${if (allTop) " ↑" else ""}",
                                 style = TabularMonoStyle,
                                 fontSize = 12.sp,
                                 color = if (allTop) c.success else c.textSecondary,

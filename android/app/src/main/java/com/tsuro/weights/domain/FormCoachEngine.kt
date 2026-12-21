@@ -410,6 +410,14 @@ object FormCoachEngine {
                 ),
                 "Check stance & bar path · Smooth 2s eccentric",
             )
+            "plate_held" -> Triple(
+                "Held plate shifting away from chest or lumbar hyperextending at the top.",
+                listOf(
+                    "Hug the plate tight to your collarbone and stop at a straight neutral spine",
+                    "Drop 2.5–5 kg (or switch to bodyweight) and hold a 1-second glute squeeze at horizontal",
+                ),
+                "Hug plate tight · Neutral spine · Glute squeeze",
+            )
             "bodyweight" -> Triple(
                 "Range of motion or bracing tension breaking down late in the set.",
                 listOf(

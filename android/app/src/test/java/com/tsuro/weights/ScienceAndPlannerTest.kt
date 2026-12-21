@@ -1632,5 +1632,20 @@ class ScienceAndPlannerTest {
         assertEquals("m_back_ext_45", healedStep.stationId)
         assertEquals("45° Back Extension", healedStep.stationName)
         assertEquals(0.0, healedStep.sets.first().weightKg, 0.01)
+
+        // GHD (MG-A96) & 45° Back Extension (MG-A52) support bodyweight (0 kg) + held weight plates in 2.5 kg steps
+        assertEquals("plate_held", ghd.loadType)
+        assertEquals("plate_held", backExt45.loadType)
+        assertTrue(ScienceEngine.canUseZeroPlates(ghd))
+        assertEquals(0.0, ScienceEngine.nudgeWeightKg(ghd, 2.5, -1), 0.01)
+        assertEquals(2.5, ScienceEngine.nudgeWeightKg(ghd, 0.0, +1), 0.01)
+        assertEquals(10.0, ScienceEngine.nudgeWeightKg(ghd, 7.5, +1), 0.01)
+        assertEquals(32.0, ScienceEngine.totalMechanicalKg(ghd, 0.0), 0.01)
+        assertEquals(42.0, ScienceEngine.totalMechanicalKg(ghd, 10.0), 0.01)
+        assertEquals(10.0, ScienceEngine.displayedFromTotalKg(ghd, 42.0), 0.01)
+        assertEquals("Bodyweight", ScienceEngine.formatSetLoadDisplay(ghd, 0.0))
+        assertEquals("+10 kg", ScienceEngine.formatSetLoadDisplay(ghd, 10.0))
+        assertTrue(ScienceEngine.describeMachineSetupLoad(ghd, 0.0).contains("Bodyweight"))
+        assertTrue(ScienceEngine.describeMachineSetupLoad(ghd, 12.5).contains("10 + 2.5 kg"))
     }
 }
