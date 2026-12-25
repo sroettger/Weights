@@ -79,6 +79,7 @@ data class GymMachine(
     val jointStress: Map<String, Double>,
     val unilateral: Boolean = false,
     val sideSwitchRestSec: Int = 20,
+    val allowSingleSidePlate: Boolean = false,
 )
 
 object FloorCatalog {
@@ -160,6 +161,7 @@ object FloorCatalog {
             cue = "Lower bar to upper chest with elbows ~45° · Press up and rotate hooks to rack",
             muscles = mapOf("chest" to 1.0, "shoulders" to 0.65, "triceps" to 0.55),
             jointStress = mapOf("fingers" to 0.15, "shoulder" to 0.6, "lower_back" to 0.1, "knee" to 0.0),
+            allowSingleSidePlate = true,
         ),
         GymMachine(
             id = "m_leg_press",
@@ -186,6 +188,7 @@ object FloorCatalog {
             cue = "Lower sled 2s to ~90° knees (keep tailbone glued down) · Drive without locking knees",
             muscles = mapOf("quads" to 1.0, "glutes" to 0.75, "adductors" to 0.4, "calves" to 0.25),
             jointStress = mapOf("fingers" to 0.0, "shoulder" to 0.0, "lower_back" to 0.2, "knee" to 0.65),
+            allowSingleSidePlate = true,
         ),
         GymMachine(
             id = "m_low_row",
@@ -875,6 +878,7 @@ object FloorCatalog {
             cue = "Brace core, drop hips straight down to parallel, drive through mid-foot",
             muscles = mapOf("quads" to 1.0, "glutes" to 0.8, "hamstrings" to 0.3),
             jointStress = mapOf("fingers" to 0.0, "shoulder" to 0.1, "lower_back" to 0.25, "knee" to 0.55),
+            allowSingleSidePlate = true,
         ),
         GymMachine(
             id = "m_back_ext_45",

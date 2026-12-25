@@ -598,10 +598,15 @@ class ScienceAndPlannerTest {
         assertEquals(47.5, mainPins("m_func_trainer").last(), 0.01)
         assertEquals(48.6, maxKg("m_func_trainer"), 0.01)  // VS-VFT Heavy Stack 47.5 + 1.1
 
-        // 2.5 kg smallest Olympic plate on Smith / barbell / plate-loaded (no 1.25 kg plates at Manegg Motion)
+        // 2.5 kg smallest Olympic plate: guided rails (Smith/Sled/Perfect Squat) allow a single 2.5 kg plate on one side
+        // for low weights (< 7.5 kg/side), while free barbells stay strictly symmetric (2.5 kg/side steps)
         val smith = FloorCatalog.getMachineById("m_smith_incline")!!
+        val bbBench = FloorCatalog.getMachineById("m_bb_bench")!!
+        assertEquals(1.25, ScienceEngine.nudgeWeightKg(smith, 0.0, +1), 0.01)
+        assertEquals(3.75, ScienceEngine.nudgeWeightKg(smith, 5.0, -1), 0.01)
         assertEquals(10.0, ScienceEngine.nudgeWeightKg(smith, 7.5, +1), 0.01)
-        assertEquals(2.5, ScienceEngine.nudgeWeightKg(smith, 5.0, -1), 0.01)
+        assertEquals(2.5, ScienceEngine.nudgeWeightKg(bbBench, 0.0, +1), 0.01)
+        assertEquals(2.5, ScienceEngine.nudgeWeightKg(bbBench, 5.0, -1), 0.01)
         assertEquals("7.5", ScienceEngine.formatKgNumber(7.5))
         assertEquals("/side", ScienceEngine.loadUnitSuffix(smith))
         assertTrue(
@@ -738,7 +743,7 @@ class ScienceAndPlannerTest {
             readiness = readiness,
         )
         val w2WorkKg = w2SameRepsStep.sets.first { it.kind == "work" }.weightKg
-        assertEquals(2.5, w2WorkKg, 0.01)
+        assertEquals(3.75, w2WorkKg, 0.01)
 
         // 4. Block 2 (Week 5) rotates template slots to fresh Manegg Motion variants from the 55-station catalog
         val block2Ath = baseAthlete.copy(
@@ -1885,5 +1890,66 @@ class ScienceAndPlannerTest {
             "After auto-applying, divergence must be false immediately",
             PlannerEngine.hasPartnerPlanDiverged(autoApplied, snapSharedSwap, syncedPlanVersion = 2000L),
         )
+    }
+
+    @Test
+    fun testSingleSidePlateLoadingOnGuidedRailMachines() {
+        val now = 1_797_600_000_000L
+        val smith = FloorCatalog.getMachineById("m_smith_incline")!!
+        val sled = FloorCatalog.getMachineById("m_leg_press")!!
+        val perfectSquat = FloorCatalog.getMachineById("m_perfect_squat")!!
+        val plChest = FloorCatalog.getMachineById("m_vert_chest_press")!!
+        val bbBench = FloorCatalog.getMachineById("m_bb_bench")!!
+        val bbSquat = FloorCatalog.getMachineById("m_bb_squat")!!
+
+        // 1. Only fixed-rail guided carriages enable single-side plates; free barbells & independent-arm machines stay symmetric
+        assertTrue(smith.allowSingleSidePlate)
+        assertTrue(sled.allowSingleSidePlate)
+        assertTrue(perfectSquat.allowSingleSidePlate)
+        assertFalse("Independent-arm PL Chest Press must NOT allow asymmetric loading", plChest.allowSingleSidePlate)
+        assertFalse("Free Barbell Bench must NOT allow asymmetric loading", bbBench.allowSingleSidePlate)
+        assertFalse("Free Barbell Squat must NOT allow asymmetric loading", bbSquat.allowSingleSidePlate)
+
+        // 2. Ladder on Smith: 0, 1.25, 2.5, 3.75, 5.0, 6.25, 7.5, 10.0, 12.5 ... (warm-up mainPinOnly stays symmetric)
+        val smithLadder = ScienceEngine.getMachineLoadLadder(smith).take(9).map { it.kg }
+        assertEquals(listOf(0.0, 1.25, 2.5, 3.75, 5.0, 6.25, 7.5, 10.0, 12.5), smithLadder)
+        val smithWarmupLadder = ScienceEngine.getMachineLoadLadder(smith, mainPinOnly = true).take(5).map { it.kg }
+        assertEquals(listOf(0.0, 2.5, 5.0, 7.5, 10.0), smithWarmupLadder)
+
+        // 3. Clear, unambiguous display & setup banner text (never confusing "1.25 kg/side")
+        assertEquals("2.5 kg (1 side)", ScienceEngine.formatSetLoadDisplay(smith, 1.25))
+        assertEquals("2.5/side + 1×2.5", ScienceEngine.formatSetLoadDisplay(smith, 3.75))
+        assertEquals("5/side + 1×2.5", ScienceEngine.formatSetLoadDisplay(smith, 6.25))
+        assertEquals("7.5 kg/side", ScienceEngine.formatSetLoadDisplay(smith, 7.5))
+        assertEquals("One side only: 2.5 kg · (13.8 kg total)", ScienceEngine.describeMachineSetupLoad(smith, 1.25))
+        assertEquals("Each side: 2.5 kg + one extra 2.5 kg · (18.8 kg total)", ScienceEngine.describeMachineSetupLoad(smith, 3.75))
+        assertEquals(13.8, ScienceEngine.totalMechanicalKg(smith, 1.25), 0.01)
+
+        // 4. Empty-bar Smith progression (0 kg step_up) progresses cleanly to a single 2.5 kg plate on one side (1.25 effective)
+        val athlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("hypertrophy"),
+            sleepHours = 7.5,
+            mesocycle = com.tsuro.weights.model.MesocycleState(week = 2),
+            lifts = mapOf(
+                "m_smith_incline" to LiftRecord(
+                    e1rm = ScienceEngine.estimate1RM(11.3, 12, 2),
+                    tareKg = 11.3,
+                    lastWeight = 0.0,
+                    lastWorkingKg = 0.0,
+                    lastRepMax = 12,
+                    progressionState = "step_up",
+                    calibrated = true,
+                    lastReps = listOf(12, 12, 12),
+                    lastAt = now - 2 * 86_400_000L,
+                ),
+            ),
+        )
+        val meso = ScienceEngine.getMesocyclePhase(athlete)
+        val readiness = ScienceEngine.evaluateReadiness(athlete, now)
+        val nextStep = PlannerEngine.buildLiftStepForMachine(smith, athlete, meso, readiness)
+        val workSet = nextStep.sets.first { it.kind == "work" }
+        assertEquals("Crushing empty Smith bar should progress to single 2.5 kg plate on one side (1.25)", 1.25, workSet.weightKg, 0.01)
+        assertTrue("Rationale should show +1 step", nextStep.rationale.contains("+1 step"))
     }
 }

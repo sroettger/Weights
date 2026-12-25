@@ -6,6 +6,7 @@ import com.tsuro.weights.model.ReadinessSnapshot
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
@@ -324,8 +325,22 @@ object ScienceEngine {
         return e1rm / (1.0 + effReps / 30.0)
     }
 
+    /** Upper effective per-side bound where a single extra 2.5 kg plate on one side is offered on guided rails (1.25, 3.75, 6.25). */
+    const val SINGLE_SIDE_PLATE_MAX_PER_SIDE_KG = 6.5
+
     fun canUseZeroPlates(machine: GymMachine): Boolean =
         (machine.loadType == "plate_per_side" || machine.loadType == "plate_held") && machine.tareKg > 0.0
+
+    /**
+     * Returns true when [perSideKg] represents an asymmetric single-side 2.5 kg plate increment on a fixed-rail machine
+     * (e.g., 1.25 = one 2.5 kg plate on one side only; 3.75 = 2.5 kg/side + one extra 2.5 kg on one side).
+     */
+    fun isSingleSideHalfStep(machine: GymMachine?, perSideKg: Double): Boolean {
+        if (machine == null || machine.loadType != "plate_per_side" || !machine.allowSingleSidePlate) return false
+        if (perSideKg <= 0.01) return false
+        val halfSteps = round(perSideKg / 1.25).toInt()
+        return halfSteps > 0 && halfSteps % 2 == 1 && abs(perSideKg - halfSteps * 1.25) < 0.05
+    }
 
     fun getMachineLoadLadder(
         machine: GymMachine,
@@ -358,11 +373,33 @@ object ScienceEngine {
                 "MG-A62" -> 35.0
                 else -> 120.0
             }
-            var w = step
-            while (w <= maxPerSide + 1e-6) {
-                val clean = round(w * 100.0) / 100.0
-                out += LadderEntry(clean, clean, 0, 0.0)
-                w += step
+            if (!mainPinOnly && machine.allowSingleSidePlate && abs(step - 2.5) < 0.05) {
+                var w = 1.25
+                while (w <= SINGLE_SIDE_PLATE_MAX_PER_SIDE_KG + 1e-6) {
+                    val clean = round(w * 100.0) / 100.0
+                    val isHalf = isSingleSideHalfStep(machine, clean)
+                    val symBase = floor((clean + 1e-4) / 2.5) * 2.5
+                    out += LadderEntry(
+                        kg = clean,
+                        pin = symBase,
+                        addons = if (isHalf) 1 else 0,
+                        addonKg = if (isHalf) 1.25 else 0.0,
+                    )
+                    w += 1.25
+                }
+                var sym = 7.5
+                while (sym <= maxPerSide + 1e-6) {
+                    val clean = round(sym * 100.0) / 100.0
+                    out += LadderEntry(clean, clean, 0, 0.0)
+                    sym += step
+                }
+            } else {
+                var w = step
+                while (w <= maxPerSide + 1e-6) {
+                    val clean = round(w * 100.0) / 100.0
+                    out += LadderEntry(clean, clean, 0, 0.0)
+                    w += step
+                }
             }
             return out
         }
@@ -470,6 +507,16 @@ object ScienceEngine {
         if (machine?.loadType == "plate_held") {
             return if (weightKg <= 0.01) "Bodyweight" else "+${formatLoadWithUnit(weightKg, unit)}"
         }
+        if (isSingleSideHalfStep(machine, weightKg)) {
+            val baseSide = floor((weightKg + 1e-4) / 2.5) * 2.5
+            return if (baseSide <= 0.01) {
+                "${formatLoadWithUnit(2.5, unit)} (1 side)"
+            } else if (unit == "lb") {
+                "${formatLoadWithUnit(baseSide, unit)}/side + 1×${formatLoadWithUnit(2.5, unit)}"
+            } else {
+                "${formatKgNumber(baseSide)}/side + 1×2.5"
+            }
+        }
         return "${formatLoadWithUnit(weightKg, unit)}${loadUnitSuffix(machine)}"
     }
 
@@ -492,6 +539,15 @@ object ScienceEngine {
             val total = totalMechanicalKg(machine, displayedKg)
             if (displayedKg <= 0.01) {
                 return "Empty bar/sled (${formatKgNumber(total)} kg total)"
+            }
+            if (isSingleSideHalfStep(machine, displayedKg)) {
+                val baseSide = floor((displayedKg + 1e-4) / 2.5) * 2.5
+                return if (baseSide <= 0.01) {
+                    "One side only: 2.5 kg · (${formatLoadWithUnit(total, unit)} total)"
+                } else {
+                    val plates = greedyPlateBreakdown(baseSide)
+                    "Each side: $plates + one extra 2.5 kg · (${formatLoadWithUnit(total, unit)} total)"
+                }
             }
             val plates = greedyPlateBreakdown(displayedKg)
             return "Each side: $plates · (${formatLoadWithUnit(total, unit)} total)"
@@ -532,13 +588,14 @@ object ScienceEngine {
         return out
     }
 
-    /**
-     * Effort score to transition one side of a bar/sled from [fromPerSideKg] to [toPerSideKg].
-     * Inner plates shared as a prefix stay on the bar (cost 0); removing a plate costs 2.2, adding costs 1.0.
-     */
-    fun plateChangeEffort(fromPerSideKg: Double, toPerSideKg: Double): Double {
-        val from = plateListForPerSide(fromPerSideKg)
-        val to = plateListForPerSide(toPerSideKg)
+    private fun sidePlatePair(perSideKg: Double): Pair<List<Double>, List<Double>> {
+        val baseSide = floor((max(0.0, perSideKg) + 1e-4) / 2.5) * 2.5
+        val hasSingleExtra = abs(perSideKg - baseSide - 1.25) < 0.05
+        val basePlates = plateListForPerSide(baseSide)
+        return if (hasSingleExtra) basePlates to (basePlates + 2.5) else basePlates to basePlates
+    }
+
+    private fun singleSideTransitionCost(from: List<Double>, to: List<Double>): Double {
         var shared = 0
         while (shared < from.size && shared < to.size && abs(from[shared] - to[shared]) < 0.05) {
             shared++
@@ -546,6 +603,17 @@ object ScienceEngine {
         val removals = from.size - shared
         val additions = to.size - shared
         return removals * 2.2 + additions * 1.0
+    }
+
+    /**
+     * Effort score to transition a bar/sled from [fromPerSideKg] to [toPerSideKg] (averaged per side).
+     * Inner plates shared as a prefix stay on the bar (cost 0); removing a plate costs 2.2, adding costs 1.0.
+     * Supports asymmetric single-side 2.5 kg increments on guided rails.
+     */
+    fun plateChangeEffort(fromPerSideKg: Double, toPerSideKg: Double): Double {
+        val (fromL, fromR) = sidePlatePair(fromPerSideKg)
+        val (toL, toR) = sidePlatePair(toPerSideKg)
+        return (singleSideTransitionCost(fromL, toL) + singleSideTransitionCost(fromR, toR)) / 2.0
     }
 
     /**

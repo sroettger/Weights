@@ -1375,10 +1375,10 @@ object PlannerEngine {
             val rawDisp = ScienceEngine.displayedFromTotalKg(machine, targetTotalKg)
             var snapped = ScienceEngine.snapMachineLoadKg(machine, rawDisp)
 
-            // Anti-stall step_up guarantee on non-deload, fresh days
+            // Anti-stall step_up guarantee on non-deload, fresh days (including empty bar/sled -> first plate step)
             if (!meso.deload && readiness.loadMult >= 0.99 && existingRec?.progressionState == "step_up") {
                 val prevW = existingRec.lastWorkingKg
-                if (prevW > 0.0 && snapped <= prevW + 1e-4) {
+                if ((prevW > 0.0 || ScienceEngine.canUseZeroPlates(machine)) && snapped <= prevW + 1e-4) {
                     snapped = ScienceEngine.nudgeWeightKg(machine, prevW, +1)
                 }
             }
@@ -1549,9 +1549,10 @@ object PlannerEngine {
 
         val savedCue = athlete.formNotes[machine.id]?.pinnedCue?.takeIf { it.isNotBlank() }
         val rationale = buildString {
-            val suffix = ScienceEngine.loadUnitSuffix(machine)
             val prevRepsStr = existingRec?.lastReps?.takeIf { it.isNotEmpty() }?.joinToString("/")
-            val prevWStr = existingRec?.lastWorkingKg?.takeIf { it > 0.0 }?.let { "${ScienceEngine.formatKgNumber(it)} kg$suffix" }
+            val prevWStr = existingRec?.lastWorkingKg
+                ?.takeIf { it > 0.0 || ScienceEngine.canUseZeroPlates(machine) }
+                ?.let { ScienceEngine.formatSetLoadDisplay(machine, it) }
             when {
                 meso.deload -> {
                     append("Deload −10% load · $rawWorkSets crisp sets (stop ~3 reps shy of failure)")
@@ -1572,7 +1573,7 @@ object PlannerEngine {
                     if (prevRepsStr != null && prevWStr != null) append(" (last: $prevRepsStr @ $prevWStr)")
                 }
                 else -> {
-                    val curW = "${ScienceEngine.formatKgNumber(workingKg)} kg$suffix"
+                    val curW = ScienceEngine.formatSetLoadDisplay(machine, workingKg)
                     if (prevRepsStr != null) {
                         append("Last: $prevRepsStr")
                         if (prevWStr != null && abs(workingKg - existingRec.lastWorkingKg) > 0.05) {
@@ -2143,11 +2144,10 @@ object PlannerEngine {
                 val previewStep = buildLiftStepForMachine(cand, state.athlete, meso, session.readiness, activePains = activePains)
                 val workSets = previewStep.sets.filter { it.kind == "work" }
                 val first = workSets.firstOrNull()
-                val suffix = ScienceEngine.loadUnitSuffix(cand)
                 val previewText = if (cand.loadType == "bodyweight") {
                     "${workSets.size}×${first?.targetReps ?: 12} BW"
                 } else {
-                    "${workSets.size}×${first?.repMin ?: 8}–${first?.repMax ?: 10} @ ${ScienceEngine.formatLoadWithUnit(first?.weightKg ?: cand.baselineWorkKg, state.settings.unit)}$suffix"
+                    "${workSets.size}×${first?.repMin ?: 8}–${first?.repMax ?: 10} @ ${ScienceEngine.formatSetLoadDisplay(cand, first?.weightKg ?: cand.baselineWorkKg, state.settings.unit)}"
                 }
                 SwapProposal(
                     machine = cand,
@@ -2258,8 +2258,8 @@ object PlannerEngine {
                     }
                     if (appliedNewW != null && abs(appliedNewW - loggedSet.weightKg) > 0.05) {
                         val verb = if (over >= 3) "Crushed" else "Strong"
-                        val suffix = ScienceEngine.loadUnitSuffix(machine)
-                        banner = "$verb set ($repLabel) · bumped remaining sets to ${ScienceEngine.formatKgNumber(appliedNewW)} kg$suffix"
+                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW)
+                        banner = "$verb set ($repLabel) · bumped remaining sets to $loadStr"
                     }
                 } else if (effectiveReps <= loggedSet.repMin - 4) {
                     var appliedNewW: Double? = null
@@ -2273,8 +2273,8 @@ object PlannerEngine {
                         }
                     }
                     if (appliedNewW != null) {
-                        val suffix = ScienceEngine.loadUnitSuffix(machine)
-                        banner = "Too heavy ($repLabel) · dropped remaining sets to ${ScienceEngine.formatKgNumber(appliedNewW)} kg$suffix (+25s rest)"
+                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW)
+                        banner = "Too heavy ($repLabel) · dropped remaining sets to $loadStr (+25s rest)"
                     }
                 } else if (effectiveReps <= loggedSet.repMin - 2 || (effectiveReps < loggedSet.repMin && priorMisses >= 1)) {
                     var appliedNewW: Double? = null
@@ -2288,8 +2288,8 @@ object PlannerEngine {
                         }
                     }
                     if (appliedNewW != null) {
-                        val suffix = ScienceEngine.loadUnitSuffix(machine)
-                        banner = "Tough set ($repLabel) · eased remaining sets to ${ScienceEngine.formatKgNumber(appliedNewW)} kg$suffix (+20s rest)"
+                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW)
+                        banner = "Tough set ($repLabel) · eased remaining sets to $loadStr (+20s rest)"
                     }
                 } else if (effectiveReps == loggedSet.repMin - 1) {
                     for (j in (setIdx + 1) until mutableSets.size) {
