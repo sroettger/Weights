@@ -682,6 +682,14 @@ object ProgressAnalytics {
         return byDay.values.sortedBy { it.date }.takeLast(maxEntries)
     }
 
+    private val DIGEST_KEY_STATION_IDS = listOf(
+        "m_lat_pull", "m_pullup", "m_low_row", "m_div_seated_row", "m_face_pull",
+        "m_chest_press", "m_smith_incline", "m_shoulder_press", "m_butterfly", "m_reverse_fly",
+        "m_leg_press", "m_seated_leg_press", "m_perfect_squat", "m_leg_curl", "m_leg_ext",
+        "m_hip_thrust", "m_glute_builder", "m_hip_abduction", "m_lower_back",
+        "m_ab_crunch", "m_rotary_torso", "m_abs_mat", "m_calf",
+    )
+
     /**
      * Builds a concise, structured training digest for Gemini to evaluate multi-week progress
      * and propose concrete, schema-valid training plan changes.
@@ -697,53 +705,47 @@ object ProgressAnalytics {
         val goals = ScienceEngine.normalizeAthleteGoals(ath)
         val climber = ScienceEngine.isClimberAthlete(ath)
 
-        return buildString {
-            appendLine("ATHLETE PROFILE:")
-            appendLine("- Name: ${ath.name}, Age: ${ath.age}, BW: ${ath.bodyweightKg} kg, Experience: ${ath.experience}")
-            appendLine("- Goals: ${goals.joinToString(", ")} | Climber mode: $climber | Cardio goal: ${ath.cardioGoal}")
-            appendLine("- Focus areas: ${ath.focusAreas.joinToString(", ").ifBlank { "none" }}")
-            appendLine("- Plan schedule: ${ath.daysPerWeek} gym days/wk, ${ath.targetMinutes} min/session | Mesocycle: W${ath.mesocycle.week} (session ${ath.mesocycle.sessionInWeek}, total ${ath.mesocycle.totalCompleted})")
-            appendLine("- Favorite stations: ${ath.favoriteStationIds.joinToString(", ").ifBlank { "none" }}")
-            appendLine()
+        // Trim leading all-zero weeks while keeping at least the last 4 weeks (up to 6).
+        val firstNonZero = freq.weeks.indexOfFirst { it.liftSessions > 0 }
+        val visibleWeeks = if (firstNonZero in 0 until freq.weeks.size) {
+            freq.weeks.drop(min(firstNonZero, (freq.weeks.size - 4).coerceAtLeast(0))).takeLast(6)
+        } else {
+            freq.weeks.takeLast(4)
+        }
 
-            appendLine("GYM WEEKLY FREQUENCY (last 8 weeks, Mon-Sun; excludes home finger/tendon hangs):")
-            freq.weeks.forEach { w ->
-                appendLine("- ${w.label}: ${w.liftSessions} gym visits (${w.totalSets} sets, ${w.cardioMin}m cardio)")
-            }
-            appendLine("- 4-week avg: ${freq.avgLiftsPerWeek4w} gym/wk vs target ${freq.targetDaysPerWeek}/wk | Streak: ${freq.activeWeekStreak}w | Total gym: ${freq.totalLiftSessions}")
-            appendLine()
+        // Compact station catalog: key gym machines + any already-tracked or favorited lifts.
+        val relevantIds = LinkedHashSet<String>().apply {
+            addAll(DIGEST_KEY_STATION_IDS)
+            addAll(ath.favoriteStationIds)
+            addAll(ath.lifts.keys)
+        }
+        val catalogHint = FloorCatalog.GYM_MACHINES
+            .filter { it.loadType != "cardio" && it.id in relevantIds }
+            .joinToString(", ") { "${it.id}(${it.shortName})" }
+
+        return buildString {
+            appendLine("ATHLETE: ${ath.name}, ${ath.age}y, ${ath.bodyweightKg}kg, ${ath.experience} | Goals: ${goals.joinToString(",")} | Climber: $climber | Cardio: ${ath.cardioGoal}")
+            appendLine("PLAN: ${ath.daysPerWeek}d/wk, ${ath.targetMinutes}m | Focus: ${ath.focusAreas.joinToString(",").ifBlank { "none" }} | Meso: W${ath.mesocycle.week} (#${ath.mesocycle.sessionInWeek}, total ${ath.mesocycle.totalCompleted}) | Favs: ${ath.favoriteStationIds.joinToString(",").ifBlank { "none" }}")
+
+            val wkSummary = visibleWeeks.joinToString(" | ") { w -> "${w.label}:${w.liftSessions}d/${w.totalSets}s/${w.cardioMin}m" }
+            appendLine("GYM FREQ (excludes home hangs): $wkSummary | 4w avg ${freq.avgLiftsPerWeek4w}/${freq.targetDaysPerWeek}d | Streak ${freq.activeWeekStreak}w | Total ${freq.totalLiftSessions}")
 
             if (climber || finger.totalSessions > 0) {
-                appendLine("HOME FINGER & TENDON TRAINING (Beastmaker 2000 — tracked separately, does NOT count as gym):")
-                appendLine("- 4-week avg: ${finger.avgSessionsPerWeek4w}/wk | This week: ${finger.thisWeekSessions} | Total: ${finger.totalSessions} (${finger.submaxTotal} submax, ${finger.maxTotal} max)")
-                appendLine("- 20mm MVC: 2H ${finger.mvc2HandKg} kg, L ${finger.mvcLeftKg} kg, R ${finger.mvcRightKg} kg | Latest peak: ${finger.latestPeakKg ?: "n/a"} kg (delta ${finger.deltaPeakKg ?: "n/a"} kg)")
-                appendLine()
+                appendLine("HOME FINGER (separate from gym): ${finger.avgSessionsPerWeek4w}/wk, this wk ${finger.thisWeekSessions}, total ${finger.totalSessions} (${finger.submaxTotal} submax/${finger.maxTotal} max) | 20mm MVC 2H ${finger.mvc2HandKg}kg L ${finger.mvcLeftKg} R ${finger.mvcRightKg} | Peak ${finger.latestPeakKg ?: "n/a"}kg (d ${finger.deltaPeakKg ?: "n/a"})")
             }
 
-            appendLine("GYM STRENGTH TRENDS BY AREA (e1RM):")
+            appendLine("STRENGTH BY AREA (e1RM):")
             snapshot.areas.filter { it.areaId != "all" }.forEach { area ->
                 val avgStr = area.avgDeltaPct?.let { "${if (it >= 0) "+" else ""}$it%" } ?: "n/a"
-                appendLine("- ${area.label} (${area.liftsTracked} lifts, avg $avgStr, ${area.liftsImproving} improving, ${area.liftsStalling} stalling):")
-                area.lifts.take(6).forEach { l ->
+                appendLine("- ${area.label} (${area.liftsTracked} lifts, avg $avgStr, +${area.liftsImproving}/=${area.liftsStalling}):")
+                area.lifts.take(4).forEach { l ->
                     val sign = if (l.deltaPct >= 0) "+" else ""
-                    appendLine("  * ${l.stationId} (${l.shortName}): ${l.firstValue} -> ${l.latestValue} ${l.unitLabel} ($sign${l.deltaPct}%, ${l.sessionsCount} logs, ${l.daysSinceLast}d ago, state=${l.progressionState})")
+                    appendLine("  * ${l.stationId}: ${l.firstValue}->${l.latestValue} ($sign${l.deltaPct}%, ${l.sessionsCount}x, ${l.daysSinceLast}d ago, ${l.progressionState})")
                 }
             }
-            appendLine()
 
-            appendLine("VO2MAX, CARDIO & RECOVERY:")
-            appendLine("- VO2max: ${vo2.headlineVo2Max ?: "unknown"} ml/kg/min (${vo2.sourceLabel}, tier=${vo2.fitnessTier}, trend=${vo2.deltaVo2 ?: "n/a"})")
-            appendLine("- RHR: ${vo2.rhrCurrent} bpm (baseline ${vo2.rhrBaseline}) | HRV: ${vo2.hrvCurrent ?: "n/a"} ms (baseline ${vo2.hrvBaseline}) | Sleep 7d avg: ${ath.sleepAvg7d ?: ath.sleepHours ?: "n/a"} h")
-            appendLine("- Last 30d cardio: ${vo2.cardioMin30d} min (${vo2.vo2Sessions30d} VO2 sessions) | Treadmill VO2 pace: ${vo2.vo2TreadmillKmh} km/h, Zone2: ${vo2.zone2TreadmillKmh} km/h")
-            appendLine("- Recent climbing 72h: ${ath.climbingMin72h} min | Joint flags: ${ath.jointFlags.keys.joinToString(", ").ifBlank { "none" }}")
-            appendLine()
-
-            appendLine("VALID OPTIONS FOR PROPOSALS:")
-            appendLine("- goals: max_strength, hypertrophy, body_focus, fat_loss, endurance")
-            appendLine("- focusAreas: pull, push, legs, glutes, core, arms, posture")
-            appendLine("- cardioGoal: cardio_health, fat_burn, minimal")
-            appendLine("- daysPerWeek: 2..6 | targetMinutes: 25..90")
-            appendLine("- Sample lift station IDs: " + FloorCatalog.GYM_MACHINES.filter { it.loadType != "cardio" }.joinToString(", ") { "${it.id}(${it.shortName})" })
+            appendLine("CARDIO & RECOVERY: VO2max ${vo2.headlineVo2Max ?: "n/a"} (${vo2.sourceLabel}, ${vo2.fitnessTier}, d ${vo2.deltaVo2 ?: "n/a"}) | RHR ${vo2.rhrCurrent}/${vo2.rhrBaseline} | HRV ${vo2.hrvCurrent ?: "n/a"}/${vo2.hrvBaseline} | Sleep7d ${ath.sleepAvg7d ?: ath.sleepHours ?: "n/a"}h | 30d cardio ${vo2.cardioMin30d}m (${vo2.vo2Sessions30d} VO2) | Pace VO2=${vo2.vo2TreadmillKmh} Z2=${vo2.zone2TreadmillKmh} km/h | Climb72h ${ath.climbingMin72h}m | Joints: ${ath.jointFlags.keys.joinToString(",").ifBlank { "none" }}")
+            appendLine("VALID IDS: goals=[max_strength,hypertrophy,body_focus,fat_loss,endurance] focus=[pull,push,legs,glutes,core,arms,posture] cardio=[cardio_health,fat_burn,minimal] stations=[$catalogHint]")
         }
     }
 

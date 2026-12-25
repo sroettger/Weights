@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -24,6 +25,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -60,10 +63,22 @@ data class GeminiModelOption(
 /** Calls the Gemini API with the user's key and returns a schema-constrained [AiTweakPlan]. */
 class GeminiCoachClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build(),
 ) {
+    /**
+     * Progress reviews run non-streaming `generateContent` with a multi-week digest and structured
+     * JSON output, which can take 35–90s on Pro or thinking-enabled Gemini models.
+     */
+    private val progressHttp: OkHttpClient = http.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(135, TimeUnit.SECONDS)
+        .build()
+
     companion object {
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         val SUGGESTED_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash")
@@ -211,15 +226,45 @@ class GeminiCoachClient(
             }
         }
 
+        /**
+         * Joins non-thought text parts from the first candidate so Gemini 2.5 / 3 reasoning parts
+         * (`"thought": true`, which may contain prose or `{...}` braces) never corrupt JSON parsing.
+         */
+        internal fun extractCandidateText(root: JsonObject): String? {
+            val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("parts")?.jsonArray
+                ?: return null
+            val answerParts = parts.mapNotNull { el ->
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+                obj["text"]?.jsonPrimitive?.content
+            }
+            val joined = answerParts.joinToString("").trim()
+            if (joined.isNotBlank()) return joined
+            return parts.mapNotNull { runCatching { it.jsonObject["text"]?.jsonPrimitive?.content }.getOrNull() }
+                .joinToString("")
+                .trim()
+                .takeIf { it.isNotBlank() }
+        }
+
+        /**
+         * Caps internal reasoning on Gemini 2.5 / 3 thinking models so structured JSON calls return
+         * in seconds instead of burning 30–60s of hidden chain-of-thought before emitting tokens.
+         */
+        internal fun thinkingConfigForModel(model: String, budgetTokens: Int): JsonObject? {
+            val lower = model.lowercase().removePrefix("models/")
+            return when {
+                lower.startsWith("gemini-2.5") -> buildJsonObject { put("thinkingBudget", budgetTokens) }
+                lower.startsWith("gemini-3") -> buildJsonObject { put("thinkingLevel", "low") }
+                else -> null
+            }
+        }
+
         /** Extracts the model's JSON text and parses it, tolerating code fences or leading prose. */
         fun parsePlanFromResponse(body: String): AiTweakPlan {
             val root = json.parseToJsonElement(body).jsonObject
-            val text = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("content")?.jsonObject
-                ?.get("parts")?.jsonArray
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
-                ?.joinToString("")
-                ?.trim()
+            val text = extractCandidateText(root)
             if (text.isNullOrBlank()) {
                 val reason = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
                     ?: root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finishReason")?.jsonPrimitive?.content
@@ -235,25 +280,25 @@ class GeminiCoachClient(
         private val PROGRESS_SYSTEM_PROMPT = """
             You are an evidence-based strength, conditioning & climbing coach reviewing an athlete's multi-week
             training log in the Weights gym app. Analyze their weekly frequency, per-area strength progression,
-            VO2max/cardio fitness, recovery (RHR/HRV/sleep), and goals, then return JSON matching the schema.
+            VO2max/cardio fitness, recovery (RHR/HRV/sleep), and goals, then return concise JSON matching the schema.
             Rules:
-            - Be specific and cite real numbers from the athlete digest (e.g. "+15% pull e1RM", "2.3 days/wk vs 3 target").
-            - headline: concise 1-line verdict (<= 75 chars, no markdown).
+            - Be specific and concise; cite real numbers from the digest (e.g. "+15% pull e1RM", "2.3 gym/wk vs 3 target").
+            - headline: crisp 1-line verdict (<= 75 chars, no markdown).
             - grade: letter grade like "A", "A-", "B+", "B", "B-", "C+".
-            - summary: 2-3 clear sentences on overall trajectory, strengths, and main bottleneck (no markdown).
-            - wins: 2-3 short concrete wins backed by data.
-            - watchouts: 1-3 concrete risks, stalls, imbalances, or recovery issues.
-            - proposals: 1-4 actionable, concrete training plan changes the athlete can apply with 1 tap.
-              For each proposal, ONLY populate the fields that actually change; use 0 for unused ints/numbers,
-              "" for unused strings, false for unused booleans, and [] for unused arrays.
-              * daysPerWeek: 2..6 (or 0 if unchanged)
-              * targetMinutes: 25..90 (or 0 if unchanged)
-              * focusAreas: subset of ["pull","push","legs","glutes","core","arms","posture"] (max 3; [] if unchanged)
-              * cardioGoal: "cardio_health" | "fat_burn" | "minimal" (or "" if unchanged)
-              * goals: subset of ["max_strength","hypertrophy","body_focus","fat_loss","endurance"] (max 2; [] if unchanged)
-              * addFavoriteStationIds / removeFavoriteStationIds / todayAddStations / todayRemoveStations: ONLY valid station IDs from the digest ([] if unchanged)
-              * vo2TreadmillKmh / zone2TreadmillKmh: 0 if unchanged
-              * diffLabel: short human-readable diff like "3d/wk -> 2d/wk" or "Focus: Pull, Core -> Pull, Core, Legs".
+            - summary: 2 concise sentences on trajectory, strength, and main bottleneck (no markdown).
+            - wins: 2-3 short bullets backed by data.
+            - watchouts: 1-2 short concrete risks, stalls, imbalances, or recovery flags.
+            - proposals: 1-3 highest-impact 1-tap plan changes.
+              For each proposal, ONLY include fields that actually change (omit unchanged optional fields):
+              * daysPerWeek: 2..6
+              * targetMinutes: 25..90
+              * focusAreas: subset of ["pull","push","legs","glutes","core","arms","posture"] (max 3)
+              * cardioGoal: "cardio_health" | "fat_burn" | "minimal"
+              * goals: subset of ["max_strength","hypertrophy","body_focus","fat_loss","endurance"] (max 2)
+              * addFavoriteStationIds / removeFavoriteStationIds / todayAddStations / todayRemoveStations: ONLY valid station IDs from the digest
+              * vo2TreadmillKmh / zone2TreadmillKmh: numeric km/h
+              * skipDeload / triggerDeload: true only if proposing a deload change
+              * diffLabel: short diff like "3d/wk -> 2d/wk" or "Focus: Pull, Core -> Pull, Core, Legs".
         """.trimIndent()
 
         val PROGRESS_RESPONSE_SCHEMA: JsonObject = buildJsonObject {
@@ -307,12 +352,7 @@ class GeminiCoachClient(
             nowMs: Long = System.currentTimeMillis(),
         ): AiProgressReport {
             val root = json.parseToJsonElement(body).jsonObject
-            val text = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("content")?.jsonObject
-                ?.get("parts")?.jsonArray
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
-                ?.joinToString("")
-                ?.trim()
+            val text = extractCandidateText(root)
             if (text.isNullOrBlank()) {
                 val reason = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
                     ?: root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finishReason")?.jsonPrimitive?.content
@@ -373,7 +413,13 @@ class GeminiCoachClient(
         }
     }
 
-    private fun buildBody(userText: String, context: String, withSchema: Boolean): String = buildJsonObject {
+    internal fun buildBody(
+        model: String,
+        userText: String,
+        context: String,
+        withSchema: Boolean,
+        includeThinkingCap: Boolean = true,
+    ): String = buildJsonObject {
         putJsonObject("systemInstruction") {
             putJsonArray("parts") { add(buildJsonObject { put("text", SYSTEM_PROMPT) }) }
         }
@@ -390,11 +436,20 @@ class GeminiCoachClient(
         putJsonObject("generationConfig") {
             put("temperature", 0.2)
             put("responseMimeType", "application/json")
+            put("maxOutputTokens", if (includeThinkingCap) 1536 else 3072)
             if (withSchema) put("responseSchema", RESPONSE_SCHEMA)
+            if (includeThinkingCap) {
+                thinkingConfigForModel(model, budgetTokens = 256)?.let { put("thinkingConfig", it) }
+            }
         }
     }.toString()
 
-    private fun buildProgressBody(digest: String, withSchema: Boolean): String = buildJsonObject {
+    internal fun buildProgressBody(
+        model: String,
+        digest: String,
+        withSchema: Boolean,
+        includeThinkingCap: Boolean = true,
+    ): String = buildJsonObject {
         putJsonObject("systemInstruction") {
             putJsonArray("parts") { add(buildJsonObject { put("text", PROGRESS_SYSTEM_PROMPT) }) }
         }
@@ -403,15 +458,19 @@ class GeminiCoachClient(
                 buildJsonObject {
                     put("role", "user")
                     putJsonArray("parts") {
-                        add(buildJsonObject { put("text", "$digest\nPlease review my progress and propose the highest-impact training plan adjustments.") })
+                        add(buildJsonObject { put("text", "$digest\nReview my progress and propose 1-3 highest-impact plan adjustments.") })
                     }
                 },
             )
         }
         putJsonObject("generationConfig") {
-            put("temperature", 0.35)
+            put("temperature", 0.3)
             put("responseMimeType", "application/json")
+            put("maxOutputTokens", if (includeThinkingCap) 4096 else 8192)
             if (withSchema) put("responseSchema", PROGRESS_RESPONSE_SCHEMA)
+            if (includeThinkingCap) {
+                thinkingConfigForModel(model, budgetTokens = 512)?.let { put("thinkingConfig", it) }
+            }
         }
     }.toString()
 
@@ -452,26 +511,46 @@ class GeminiCoachClient(
             sortAndDedupeModels(collected)
         }
 
+    private fun attemptsForModel(safeModel: String): List<Pair<Boolean, Boolean>> =
+        if (thinkingConfigForModel(safeModel, budgetTokens = 512) != null) {
+            listOf(
+                true to true,   // schema + capped thinking (fastest & cleanest)
+                true to false,  // schema without thinkingConfig (if snapshot rejects thinkingConfig)
+                false to false, // plain JSON fallback (if snapshot rejects responseSchema)
+            )
+        } else {
+            listOf(
+                true to false,
+                false to false,
+            )
+        }
+
     suspend fun interpret(apiKey: String, model: String, userText: String, context: String): AiTweakPlan =
         withContext(Dispatchers.IO) {
             if (apiKey.isBlank()) throw GeminiCoachException("No Gemini API key set")
             val safeModel = model.trim().ifBlank { DEFAULT_MODEL }.removePrefix("models/")
             val url = "$ENDPOINT/$safeModel:generateContent"
             var lastError = ""
-            for (withSchema in listOf(true, false)) {
+            for ((withSchema, includeThinkingCap) in attemptsForModel(safeModel)) {
                 val req = Request.Builder()
                     .url(url)
                     .header("x-goog-api-key", apiKey.trim())
-                    .post(buildBody(userText, context, withSchema).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .post(buildBody(safeModel, userText, context, withSchema, includeThinkingCap).toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                http.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful) return@withContext parsePlanFromResponse(body)
-                    lastError = runCatching {
-                        json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                    }.getOrNull() ?: "HTTP ${resp.code}"
-                    // 400 may be a schema incompatibility on some models → retry once without the schema.
-                    if (resp.code != 400) throw GeminiCoachException(friendly(resp.code, lastError))
+                try {
+                    http.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) return@withContext parsePlanFromResponse(body)
+                        lastError = runCatching {
+                            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                        }.getOrNull() ?: "HTTP ${resp.code}"
+                        // 400 may be a thinkingConfig/schema incompatibility on some models → try next fallback.
+                        if (resp.code != 400) throw GeminiCoachException(friendly(resp.code, lastError))
+                    }
+                } catch (e: SocketTimeoutException) {
+                    throw GeminiCoachException("Timed out waiting for $safeModel — try a faster Flash model in Settings")
+                } catch (e: InterruptedIOException) {
+                    throw GeminiCoachException("Timed out waiting for $safeModel — try a faster Flash model in Settings")
                 }
             }
             throw GeminiCoachException(friendly(400, lastError))
@@ -483,19 +562,25 @@ class GeminiCoachClient(
             val safeModel = model.trim().ifBlank { DEFAULT_MODEL }.removePrefix("models/")
             val url = "$ENDPOINT/$safeModel:generateContent"
             var lastError = ""
-            for (withSchema in listOf(true, false)) {
+            for ((withSchema, includeThinkingCap) in attemptsForModel(safeModel)) {
                 val req = Request.Builder()
                     .url(url)
                     .header("x-goog-api-key", apiKey.trim())
-                    .post(buildProgressBody(digest, withSchema).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .post(buildProgressBody(safeModel, digest, withSchema, includeThinkingCap).toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                http.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful) return@withContext parseProgressReportFromResponse(body)
-                    lastError = runCatching {
-                        json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                    }.getOrNull() ?: "HTTP ${resp.code}"
-                    if (resp.code != 400) throw GeminiCoachException(friendly(resp.code, lastError))
+                try {
+                    progressHttp.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) return@withContext parseProgressReportFromResponse(body)
+                        lastError = runCatching {
+                            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                        }.getOrNull() ?: "HTTP ${resp.code}"
+                        if (resp.code != 400) throw GeminiCoachException(friendly(resp.code, lastError))
+                    }
+                } catch (e: SocketTimeoutException) {
+                    throw GeminiCoachException("Timed out waiting for $safeModel — try a faster Flash model in Settings or tap Re-run")
+                } catch (e: InterruptedIOException) {
+                    throw GeminiCoachException("Timed out waiting for $safeModel — try a faster Flash model in Settings or tap Re-run")
                 }
             }
             throw GeminiCoachException(friendly(400, lastError))

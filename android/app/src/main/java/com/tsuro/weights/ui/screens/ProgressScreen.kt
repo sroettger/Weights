@@ -304,13 +304,16 @@ private fun AiProgressCoachCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (!aiKeySet) {
-                    TextButton(
-                        onClick = onOpenSettings,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text("Add Key", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.teal)
-                    }
+                TextButton(
+                    onClick = onOpenSettings,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (aiKeySet) "Model" else "Add Key",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.teal,
+                    )
                 }
             }
 
@@ -330,7 +333,13 @@ private fun AiProgressCoachCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Analyzing progress & proposing changes…", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = if (aiKeySet) "Analyzing with $aiModel…" else "Analyzing progress…",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 } else {
                     Text(
                         text = if (report == null) "✨ Analyze Progress & Propose Plan Changes" else "✨ Re-run AI Analysis",
@@ -340,12 +349,42 @@ private fun AiProgressCoachCard(
                 }
             }
 
-            if (!errorText.isNullOrBlank()) {
+            if (busy && aiKeySet) {
                 Text(
-                    text = errorText,
+                    text = "Deep progress reviews can take 10–45s on reasoning models.",
                     fontSize = 11.sp,
-                    color = c.warning,
+                    color = c.textMuted,
                 )
+            }
+
+            if (!errorText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.surface2,
+                    border = BorderStroke(1.dp, c.warning.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = errorText,
+                            fontSize = 11.sp,
+                            color = c.warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (aiKeySet) {
+                            TextButton(
+                                onClick = onOpenSettings,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            ) {
+                                Text("Switch", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.teal)
+                            }
+                        }
+                    }
+                }
             }
 
             if (report != null) {

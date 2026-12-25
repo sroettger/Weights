@@ -2099,4 +2099,76 @@ class ScienceAndPlannerTest {
         assertTrue("m_hip_thrust" in appliedState.athlete.favoriteStationIds)
         assertTrue(notes.isNotEmpty())
     }
+
+    @Test
+    fun geminiProgressThinkingCapsAndThoughtPartFilteringTest() {
+        val client = com.tsuro.weights.data.GeminiCoachClient()
+
+        // 1. Thinking caps tailored by model family and removable on fallback
+        val body25 = client.buildProgressBody("gemini-2.5-pro", "DIGEST", withSchema = true, includeThinkingCap = true)
+        assertTrue("gemini-2.5 models should cap thinkingBudget", body25.contains("\"thinkingBudget\":512"))
+        assertTrue(body25.contains("\"maxOutputTokens\":4096"))
+
+        val body3 = client.buildProgressBody("gemini-3.8-flash", "DIGEST", withSchema = true, includeThinkingCap = true)
+        assertTrue("gemini-3 models should use low thinkingLevel", body3.contains("\"thinkingLevel\":\"low\""))
+
+        val body20 = client.buildProgressBody("gemini-2.0-flash", "DIGEST", withSchema = true, includeThinkingCap = true)
+        assertFalse("non-thinking models should omit thinkingConfig", body20.contains("thinkingConfig"))
+
+        val bodyNoCap = client.buildProgressBody("gemini-2.5-pro", "DIGEST", withSchema = true, includeThinkingCap = false)
+        assertFalse("fallback body must omit thinkingConfig", bodyNoCap.contains("thinkingConfig"))
+
+        // 2. Thinking parts ("thought": true) with braces must NOT break JSON extraction
+        val thinkingProgressResp = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    { "thought": true, "text": "Let me check {pull: +20%} before answering with JSON..." },
+                    { "text": "{\"headline\":\"Consistent pull gains\",\"grade\":\"A\",\"summary\":\"Strong pull progression across 4 weeks.\",\"wins\":[\"Pull +20%\"],\"watchouts\":[\"Add cardio\"],\"proposals\":[{\"id\":\"p1\",\"title\":\"Add VO2\",\"reason\":\"Boost fitness\",\"category\":\"cardio\",\"diffLabel\":\"minimal -> cardio_health\",\"cardioGoal\":\"cardio_health\"}]}" }
+                  ]
+                }
+              }]
+            }
+        """.trimIndent()
+        val parsedReport = com.tsuro.weights.data.GeminiCoachClient.parseProgressReportFromResponse(thinkingProgressResp, nowMs = 1_797_000_000_000L)
+        assertEquals("A", parsedReport.grade)
+        assertEquals("Consistent pull gains", parsedReport.headline)
+        assertEquals(1, parsedReport.proposals.size)
+        assertEquals("cardio_health", parsedReport.proposals.first().cardioGoal)
+
+        val thinkingTweakResp = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    { "thought": true, "text": "User wants {duration: 40} and feels tired." },
+                    { "text": "{\"durationMin\":40,\"split\":\"unchanged\",\"tired\":\"on\",\"feelStrong\":\"unchanged\",\"skipCardio\":\"unchanged\",\"cardioMode\":\"unchanged\",\"loadStepDelta\":0,\"reply\":\"Shortened to 40 min.\"}" }
+                  ]
+                }
+              }]
+            }
+        """.trimIndent()
+        val parsedPlan = com.tsuro.weights.data.GeminiCoachClient.parsePlanFromResponse(thinkingTweakResp)
+        assertEquals(40, parsedPlan.durationMin)
+        assertEquals("on", parsedPlan.tired)
+
+        // 3. Compact digest stays tight even with populated lifts so prompts stay fast
+        val sampleState = WeightsState(
+            athlete = AthleteProfile(
+                name = "Stephen",
+                daysPerWeek = 3,
+                focusAreas = listOf("pull", "core"),
+                lifts = mapOf(
+                    "m_lat_pull" to LiftRecord(e1rm = 80.0, lastWorkingKg = 63.0, calibrated = true),
+                    "m_low_row" to LiftRecord(e1rm = 61.5, lastWorkingKg = 45.0, calibrated = true),
+                    "m_chest_press" to LiftRecord(e1rm = 52.6, lastWorkingKg = 40.5, calibrated = true),
+                    "m_leg_press" to LiftRecord(e1rm = 150.0, tareKg = 75.7, lastWorkingKg = 15.0, calibrated = true),
+                ),
+            ),
+        )
+        val digest = com.tsuro.weights.domain.ProgressAnalytics.buildProgressAnalysisDigest(sampleState)
+        assertTrue("Digest should stay compact (< 2500 chars), got ${digest.length}", digest.length < 2500)
+        assertTrue(digest.contains("m_lat_pull"))
+    }
 }

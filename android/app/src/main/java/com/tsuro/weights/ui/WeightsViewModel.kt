@@ -1710,7 +1710,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     runCatching {
                         geminiCoach.analyzeProgress(key, aiPrefs.model, digest)
                     }.getOrElse { err ->
-                        _progressReportError.value = "Gemini unavailable (${err.message ?: "error"}) — showing local coach review"
+                        val reason = err.message?.trim().takeUnless { it.isNullOrBlank() } ?: "Gemini request failed"
+                        _progressReportError.value = "$reason — showing local coach review"
                         ProgressAnalytics.buildOfflineProgressReport(cur, snap)
                     }
                 } else {
