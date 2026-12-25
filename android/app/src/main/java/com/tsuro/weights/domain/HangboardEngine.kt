@@ -459,31 +459,11 @@ object HangboardEngine {
         ft = ft.copy(
             targetOffsetKg = 0.0,
             totalSessions = ft.totalSessions + 1,
-            recentLogs = (listOf(log) + ft.recentLogs).take(20),
-        )
-
-        val histEntry = WorkoutHistoryEntry(
-            id = log.id,
-            startedAt = nowMs - (proto.estMin * 60_000).toLong(),
-            date = nowMs,
-            isFingerSession = true,
-            splitName = "🧗 ${proto.shortLabel} · Beastmaker 2000",
-            mesoWeek = state.athlete.mesocycle.week,
-            mesoName = meso.name,
-            durationMin = proto.estMin.roundToInt().coerceAtLeast(3),
-            totalSets = workDone.size,
-            highlights = listOf(
-                WorkoutHighlight(
-                    name = proto.name,
-                    summary = "${workDone.size} pulls · 2H MVC ${ScienceEngine.formatKgNumber(ft.mvc2Hand20mmKg)} kg",
-                    e1rmGain = if (steppedUp) 1.5 else 0.0,
-                ),
-            ),
+            recentLogs = (listOf(log) + ft.recentLogs).take(80),
         )
 
         return state.copy(
             athlete = state.athlete.copy(fingerTraining = ft),
-            history = (listOf(histEntry) + state.history).take(80),
             updatedAt = nowMs,
         )
     }

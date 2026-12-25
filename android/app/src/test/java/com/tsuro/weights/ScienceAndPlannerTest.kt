@@ -2025,14 +2025,13 @@ class ScienceAndPlannerTest {
 
         val snap = com.tsuro.weights.domain.ProgressAnalytics.computeSnapshot(state, nowMs = now, zone = zone)
 
-        // 1. Weekly frequency buckets (8 weeks, Mon-Sun)
+        // 1. Gym weekly frequency buckets (8 weeks, Mon-Sun) — strictly excludes finger/tendon hangs!
         assertEquals(8, snap.frequency.weeks.size)
-        assertEquals(2, snap.frequency.thisWeekLifts) // Dec 22 & Dec 24 fall in current Mon Dec 21–Sun Dec 27 week
+        assertEquals(2, snap.frequency.thisWeekLifts) // Dec 22 & Dec 24 fall in current Mon Dec 21–Sun Dec 27 week (NOT f1!)
         assertEquals(3, snap.frequency.totalLiftSessions)
-        assertEquals(1, snap.frequency.totalFingerSessions)
         assertEquals(2, snap.frequency.activeWeekStreak)
 
-        // 2. Area strength & legacy pre-tare point sanitization
+        // 2. Gym area strength & legacy pre-tare point sanitization (no Beastmaker mixed into gym areas!)
         val pullArea = snap.areas.first { it.areaId == "pull" }
         assertEquals(1, pullArea.lifts.size)
         assertEquals(33.3, pullArea.lifts.first().deltaPct, 0.2) // 60 -> 80 = +33.3%
@@ -2043,8 +2042,26 @@ class ScienceAndPlannerTest {
         assertEquals(149.7, legPressSeries.firstValue, 0.1)
         assertTrue("Sanitized Leg Press deltaPct should be realistic (~3.5%), got ${legPressSeries.deltaPct}", legPressSeries.deltaPct in 2.0..6.0)
 
-        val coreFingers = snap.areas.first { it.areaId == "core_fingers" }
-        assertTrue("Beastmaker 2H finger curve should appear under Core & Fingers", coreFingers.lifts.any { it.stationId == "m_beastmaker_2h" })
+        val coreArea = snap.areas.first { it.areaId == "core" }
+        assertFalse("Finger hangs must NOT be mixed into gym Core or All strength areas", coreArea.lifts.any { it.stationId == "m_beastmaker_2h" })
+
+        // 2b. Dedicated Finger & Tendon tracker captures recentLogs + legacy isFingerSession entries separately
+        assertEquals(8, snap.finger.weeks.size)
+        assertEquals(3, snap.finger.recentLogs.size) // h1, h2, and legacy f1 unified
+        assertEquals(2, snap.finger.thisWeekSessions) // h2 + f1 in current week
+        assertEquals(2, snap.finger.peakForcePoints.size)
+        assertEquals(4.0, snap.finger.deltaPeakKg ?: 0.0, 0.1) // 38 -> 42 kg
+
+        // 2c. Finalizing a new Beastmaker session must NOT increment gym history
+        val (_, hbPlan) = HangboardEngine.buildHangboardPlan(state.athlete, "submax_daily")
+        val afterHb = HangboardEngine.finalizeHangboardWorkout(
+            state = state,
+            protocolId = "submax_daily",
+            completedSteps = hbPlan.map { it.copy(done = true, peakKg = 40.0, meanKg = 34.0) },
+            nowMs = now,
+        )
+        assertEquals("Saving hangboard session must NOT add to gym history", state.history.size, afterHb.history.size)
+        assertEquals("Saving hangboard session adds to fingerTraining.recentLogs", state.athlete.fingerTraining.recentLogs.size + 1, afterHb.athlete.fingerTraining.recentLogs.size)
 
         // 3. VO2max falls back cleanly to Uth-Sorensen RHR/MaxHR estimate & builds trend from rhrHistory
         assertEquals("rhr", snap.vo2.sourceCode)

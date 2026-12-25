@@ -2074,15 +2074,35 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(finalized)
         showToast("Saved Beastmaker finger session!")
 
-        val latestEntry = finalized.history.firstOrNull()
-        if (finalized.wearable.googleHealthAutoWrite && latestEntry != null && latestEntry.isFingerSession) {
-            viewModelScope.launch {
-                healthConnect.writeWorkoutToHealthConnect(latestEntry)
-            }
-        }
+        // Finger/tendon hangs stay in their own tracker (not written to Health Connect as gym strength workouts)
         if (!finalized.cloudSync.auth?.accessToken.isNullOrBlank()) {
             syncCloudNow(silent = true)
         }
+    }
+
+    fun deleteFingerLog(logId: String) {
+        val cur = _state.value
+        val ft = cur.athlete.fingerTraining
+        val nextLogs = ft.recentLogs.filterNot { it.id == logId }
+        val nextHistory = cur.history.filterNot { it.id == logId && it.isFingerSession }
+        val nextDeleted = if (cur.history.any { it.id == logId }) {
+            (cur.deletedHistoryIds + logId).distinct().takeLast(120)
+        } else {
+            cur.deletedHistoryIds
+        }
+        commit(
+            cur.copy(
+                athlete = cur.athlete.copy(
+                    fingerTraining = ft.copy(
+                        recentLogs = nextLogs,
+                        totalSessions = max(0, ft.totalSessions - 1).coerceAtLeast(nextLogs.size),
+                    ),
+                ),
+                history = nextHistory,
+                deletedHistoryIds = nextDeleted,
+            ),
+        )
+        showToast("Removed finger session")
     }
 
     fun deleteAllAccountAndLocalData() {

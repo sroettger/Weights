@@ -549,6 +549,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
         }
 
         // Menu Navigation Rows
+        val gymHistoryCount = state.history.count { !it.isFingerSession && it.id != "hist_seed_1" }
         SettingsNavGroup(
             items = listOf(
                 "📈 Progress, VO₂max & AI Plan Review" to { viewModel.openModal("progress", fromSettings = true) },
@@ -557,7 +558,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
                 "👥 Friends & Partner Co-Location" to { viewModel.openModal("partner", fromSettings = true) },
                 "🩹 7-Day Joint Pain Protection" to { viewModel.openModal("pain", fromSettings = true) },
                 "🧗 Beastmaker 2000 · Morning Fingers" to { viewModel.openModal("hangboard", fromSettings = true) },
-                "📋 Workout Queue & History (${state.history.size})" to { viewModel.openModal("plan", fromSettings = true) },
+                "📋 Gym Queue & History ($gymHistoryCount)" to { viewModel.openModal("plan", fromSettings = true) },
                 "🗺️ Manegg Motion 2D Floor Editor" to { viewModel.openModal("floor", fromSettings = true) },
             ),
         )
@@ -2349,30 +2350,96 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
         }
 
         HorizontalDivider(color = c.border)
-        Text("RECENT WORKOUT HISTORY", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-        if (state.history.isEmpty()) {
-            Text("Completed workouts will appear here.", fontSize = 13.sp, color = c.textSecondary)
-        } else {
-            state.history.take(30).forEach { h ->
-                Surface(shape = RoundedCornerShape(12.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(h.splitName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
+        val gymHistory = remember(state.history) {
+            state.history.filter { !it.isFingerSession && it.id != "hist_seed_1" }
+        }
+        val fingerLogs = remember(state.athlete.fingerTraining.recentLogs, state.history) {
+            com.tsuro.weights.domain.ProgressAnalytics.collectUnifiedFingerLogs(state)
+        }
+        var historyTab by remember { mutableStateOf("gym") }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DeckChip(
+                label = "🏋️ Gym Workouts (${gymHistory.size})",
+                selected = historyTab == "gym",
+                onClick = { historyTab = "gym" },
+            )
+            if (fingerLogs.isNotEmpty() || ScienceEngine.isClimberAthlete(state.athlete)) {
+                DeckChip(
+                    label = "🧗 Finger / Tendon (${fingerLogs.size})",
+                    selected = historyTab == "finger",
+                    onClick = { historyTab = "finger" },
+                )
+            }
+        }
+
+        if (historyTab == "gym") {
+            if (gymHistory.isEmpty()) {
+                Text("Completed gym workouts will appear here.", fontSize = 13.sp, color = c.textSecondary)
+            } else {
+                gymHistory.take(30).forEach { h ->
+                    Surface(shape = RoundedCornerShape(12.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(h.splitName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
+                                Text(
+                                    text = "×",
+                                    fontSize = 16.sp,
+                                    color = c.textMuted,
+                                    modifier = Modifier.clickable { viewModel.deleteHistoryItem(h.id) },
+                                )
+                            }
                             Text(
-                                text = "×",
-                                fontSize = 16.sp,
-                                color = c.textMuted,
-                                modifier = Modifier.clickable { viewModel.deleteHistoryItem(h.id) },
+                                text = "${fmt.format(Date(h.date))} · ${h.mesoName} · ${h.durationMin}m · ${h.totalSets} sets",
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = c.textSecondary,
                             )
+                            h.highlights.take(3).forEach { hl ->
+                                Text("• ${hl.name}: ${hl.summary}", fontSize = 12.sp, color = c.textSecondary)
+                            }
                         }
-                        Text(
-                            text = "${fmt.format(Date(h.date))} · ${h.mesoName} · ${h.durationMin}m · ${h.totalSets} sets",
-                            style = TabularMonoStyle,
-                            fontSize = 11.sp,
-                            color = c.textSecondary,
-                        )
-                        h.highlights.take(3).forEach { hl ->
-                            Text("• ${hl.name}: ${hl.summary}", fontSize = 12.sp, color = c.textSecondary)
+                    }
+                }
+            }
+        } else {
+            if (fingerLogs.isEmpty()) {
+                Text("Completed Beastmaker finger & tendon sessions will appear here separately from gym workouts.", fontSize = 13.sp, color = c.textSecondary)
+            } else {
+                fingerLogs.take(30).forEach { log ->
+                    Surface(shape = RoundedCornerShape(12.dp), color = c.surface1, border = BorderStroke(1.dp, c.teal.copy(alpha = 0.45f)), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    text = "🧗 ${log.protocolName.ifBlank { "Beastmaker Hang" }}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = c.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "×",
+                                    fontSize = 16.sp,
+                                    color = c.textMuted,
+                                    modifier = Modifier.clickable { viewModel.deleteFingerLog(log.id) },
+                                )
+                            }
+                            val metrics = buildList {
+                                add(fmt.format(Date(log.date)))
+                                if (log.completedIntervals > 0) add("${log.completedIntervals} pulls")
+                                log.peak2HandKg?.let { add("Peak ${ScienceEngine.formatKgNumber(it)} kg") }
+                                log.meanWorkKg?.let { add("Avg ${ScienceEngine.formatKgNumber(it)} kg") }
+                                if (log.steppedUp) add("▲ Stepped up")
+                            }.joinToString(" · ")
+                            Text(
+                                text = metrics,
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = c.teal,
+                            )
                         }
                     }
                 }

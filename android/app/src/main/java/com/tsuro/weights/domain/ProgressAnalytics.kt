@@ -1,6 +1,7 @@
 package com.tsuro.weights.domain
 
 import com.tsuro.weights.model.AthleteProfile
+import com.tsuro.weights.model.HangboardLog
 import com.tsuro.weights.model.LiftHistoryPoint
 import com.tsuro.weights.model.LiftRecord
 import com.tsuro.weights.model.MetricTrendPoint
@@ -31,7 +32,6 @@ data class WeekFrequencyBucket(
     val weekStartMs: Long,
     val label: String,
     val liftSessions: Int,
-    val fingerSessions: Int,
     val cardioMin: Int,
     val totalSets: Int,
     val isCurrentWeek: Boolean,
@@ -45,7 +45,33 @@ data class WeeklyFrequencySummary(
     val avgCardioMinPerWeek4w: Int,
     val activeWeekStreak: Int,
     val totalLiftSessions: Int,
-    val totalFingerSessions: Int,
+)
+
+data class FingerWeekBucket(
+    val weekStartMs: Long,
+    val label: String,
+    val submaxSessions: Int,
+    val maxSessions: Int,
+    val isCurrentWeek: Boolean,
+) {
+    val totalSessions: Int get() = submaxSessions + maxSessions
+}
+
+data class FingerProgressSummary(
+    val weeks: List<FingerWeekBucket>,
+    val thisWeekSessions: Int,
+    val avgSessionsPerWeek4w: Double,
+    val activeWeekStreak: Int,
+    val totalSessions: Int,
+    val submaxTotal: Int,
+    val maxTotal: Int,
+    val mvc2HandKg: Double,
+    val mvcLeftKg: Double,
+    val mvcRightKg: Double,
+    val peakForcePoints: List<TrendPoint>,
+    val latestPeakKg: Double?,
+    val deltaPeakKg: Double?,
+    val recentLogs: List<HangboardLog>,
 )
 
 data class LiftProgressSeries(
@@ -53,8 +79,8 @@ data class LiftProgressSeries(
     val name: String,
     val shortName: String,
     val areaId: String,
-    val unitLabel: String, // "e1RM kg" or "2H Peak kg"
-    val points: List<TrendPoint>, // value = e1RM (or peak kg), secondaryValue = working weight
+    val unitLabel: String, // "e1RM kg"
+    val points: List<TrendPoint>, // value = e1RM, secondaryValue = working weight
     val firstValue: Double,
     val latestValue: Double,
     val deltaValue: Double,
@@ -103,6 +129,7 @@ data class ProgressSnapshot(
     val frequency: WeeklyFrequencySummary,
     val areas: List<AreaProgressSummary>,
     val vo2: Vo2ProgressSummary,
+    val finger: FingerProgressSummary,
 )
 
 @Serializable
@@ -146,7 +173,7 @@ object ProgressAnalytics {
         "push" to "Push",
         "legs" to "Legs",
         "posterior" to "Posterior",
-        "core_fingers" to "Core & Fingers",
+        "core" to "Core",
     )
 
     private val shortDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
@@ -156,7 +183,7 @@ object ProgressAnalytics {
         "horiz_push", "vert_push", "elbow_ext", "lat_delt" -> "push"
         "squat", "knee_ext", "calf", "hip_abd", "hip_add" -> "legs"
         "hinge", "knee_flex" -> "posterior"
-        "core" -> "core_fingers"
+        "core" -> "core"
         else -> "pull"
     }
 
@@ -231,14 +258,40 @@ object ProgressAnalytics {
         val frequency = computeWeeklyFrequency(state, nowMs, zone)
         val areas = computeAreaProgress(state, nowMs, zone)
         val vo2 = computeVo2Summary(state, nowMs, zone)
+        val finger = computeFingerProgress(state, nowMs, zone)
         return ProgressSnapshot(
             generatedAtMs = nowMs,
             frequency = frequency,
             areas = areas,
             vo2 = vo2,
+            finger = finger,
         )
     }
 
+    /**
+     * Collects all finger/tendon hangboard logs from [AthleteProfile.fingerTraining] plus any legacy
+     * `isFingerSession == true` entries previously saved in `history`, deduplicated by id / timestamp.
+     */
+    fun collectUnifiedFingerLogs(state: WeightsState): List<HangboardLog> {
+        val fromFinger = state.athlete.fingerTraining.recentLogs.filter { it.date > 0L }
+        val legacyFromHistory = state.history
+            .filter { it.isFingerSession && it.date > 0L }
+            .map { h ->
+                val isMax = h.splitName.lowercase().contains("max") || h.highlights.any { it.name.lowercase().contains("max") }
+                HangboardLog(
+                    id = h.id,
+                    date = h.date,
+                    protocolId = if (isMax) "max_2hand" else "submax_daily",
+                    protocolName = h.highlights.firstOrNull()?.name ?: h.splitName.removePrefix("🧗").trim(),
+                    completedIntervals = h.totalSets,
+                )
+            }
+        return (fromFinger + legacyFromHistory)
+            .sortedByDescending { it.date }
+            .distinctBy { it.id.ifBlank { "${it.date / 60_000L}" } }
+    }
+
+    /** Strictly counts gym workouts (`!isFingerSession`) — home tendon/finger hangs are tracked separately. */
     fun computeWeeklyFrequency(
         state: WeightsState,
         nowMs: Long = System.currentTimeMillis(),
@@ -248,21 +301,19 @@ object ProgressAnalytics {
         val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val weekMondays = (7 downTo 0).map { offset -> thisMonday.minusWeeks(offset.toLong()) }
 
-        val validHistory = state.history.filter { it.id != "hist_seed_1" && it.date > 0L }
+        val gymHistory = state.history.filter { !it.isFingerSession && it.id != "hist_seed_1" && it.date > 0L }
         val buckets = weekMondays.mapIndexed { idx, monday ->
             val startMs = monday.atStartOfDay(zone).toInstant().toEpochMilli()
             val endMs = monday.plusWeeks(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            val inWeek = validHistory.filter { it.date in startMs until endMs }
-            val lifts = inWeek.count { !it.isFingerSession }
-            val fingers = inWeek.count { it.isFingerSession }
+            val inWeek = gymHistory.filter { it.date in startMs until endMs }
+            val lifts = inWeek.size
             val cardioMin = inWeek.sumOf { it.cardioMin.coerceAtLeast(0) }
-            val sets = inWeek.filterNot { it.isFingerSession }.sumOf { it.totalSets.coerceAtLeast(0) }
+            val sets = inWeek.sumOf { it.totalSets.coerceAtLeast(0) }
             val isCurrent = idx == weekMondays.lastIndex
             WeekFrequencyBucket(
                 weekStartMs = startMs,
                 label = if (isCurrent) "Now" else monday.format(shortDateFmt),
                 liftSessions = lifts,
-                fingerSessions = fingers,
                 cardioMin = cardioMin,
                 totalSets = sets,
                 isCurrentWeek = isCurrent,
@@ -270,12 +321,12 @@ object ProgressAnalytics {
         }
 
         val last4 = buckets.takeLast(4)
-        val firstActiveIdx = last4.indexOfFirst { it.liftSessions > 0 || it.fingerSessions > 0 }
+        val firstActiveIdx = last4.indexOfFirst { it.liftSessions > 0 }
         val activeWindow = if (firstActiveIdx >= 0) last4.subList(firstActiveIdx, last4.size) else last4
         val avgLifts = if (activeWindow.isEmpty()) 0.0 else round((activeWindow.sumOf { it.liftSessions }.toDouble() / activeWindow.size) * 10.0) / 10.0
         val avgCardio = if (activeWindow.isEmpty()) 0 else (activeWindow.sumOf { it.cardioMin }.toDouble() / activeWindow.size).roundToInt()
 
-        // Active streak: consecutive weeks with >= 1 gym session (allow current week to be 0 if we're still mid-week)
+        // Active gym streak: consecutive weeks with >= 1 gym session (allow current week to be 0 if still mid-week)
         var streak = 0
         val rev = buckets.reversed()
         val startIdx = if (rev.firstOrNull()?.liftSessions == 0 && (rev.getOrNull(1)?.liftSessions ?: 0) > 0) 1 else 0
@@ -290,8 +341,85 @@ object ProgressAnalytics {
             avgLiftsPerWeek4w = avgLifts,
             avgCardioMinPerWeek4w = avgCardio,
             activeWeekStreak = streak,
-            totalLiftSessions = validHistory.count { !it.isFingerSession },
-            totalFingerSessions = validHistory.count { it.isFingerSession },
+            totalLiftSessions = gymHistory.size,
+        )
+    }
+
+    /** Dedicated tracker for home Beastmaker finger & tendon training — completely separate from gym visits. */
+    fun computeFingerProgress(
+        state: WeightsState,
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): FingerProgressSummary {
+        val ft = HangboardEngine.normalizeFingerTraining(state.athlete.fingerTraining, state.athlete.bodyweightKg)
+        val logs = collectUnifiedFingerLogs(state)
+        val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val weekMondays = (7 downTo 0).map { offset -> thisMonday.minusWeeks(offset.toLong()) }
+
+        val buckets = weekMondays.mapIndexed { idx, monday ->
+            val startMs = monday.atStartOfDay(zone).toInstant().toEpochMilli()
+            val endMs = monday.plusWeeks(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val inWeek = logs.filter { it.date in startMs until endMs }
+            val maxCount = inWeek.count { it.protocolId.startsWith("max") }
+            val submaxCount = inWeek.size - maxCount
+            FingerWeekBucket(
+                weekStartMs = startMs,
+                label = if (idx == weekMondays.lastIndex) "Now" else monday.format(shortDateFmt),
+                submaxSessions = submaxCount,
+                maxSessions = maxCount,
+                isCurrentWeek = idx == weekMondays.lastIndex,
+            )
+        }
+
+        val last4 = buckets.takeLast(4)
+        val firstActiveIdx = last4.indexOfFirst { it.totalSessions > 0 }
+        val activeWindow = if (firstActiveIdx >= 0) last4.subList(firstActiveIdx, last4.size) else last4
+        val avgPerWk = if (activeWindow.isEmpty()) 0.0 else round((activeWindow.sumOf { it.totalSessions }.toDouble() / activeWindow.size) * 10.0) / 10.0
+
+        var streak = 0
+        val rev = buckets.reversed()
+        val startIdx = if (rev.firstOrNull()?.totalSessions == 0 && (rev.getOrNull(1)?.totalSessions ?: 0) > 0) 1 else 0
+        for (i in startIdx until rev.size) {
+            if (rev[i].totalSessions > 0) streak++ else break
+        }
+
+        val forceLogs = logs
+            .filter { (it.peak2HandKg ?: it.meanWorkKg ?: 0.0) > 1.0 }
+            .sortedBy { it.date }
+        val peakPoints = forceLogs.map { log ->
+            val peak = round((log.peak2HandKg ?: log.meanWorkKg ?: 0.0) * 10.0) / 10.0
+            TrendPoint(
+                dateMs = log.date,
+                value = peak,
+                secondaryValue = log.meanWorkKg,
+                label = Instant.ofEpochMilli(log.date).atZone(zone).toLocalDate().format(shortDateFmt),
+            )
+        }
+        val latestPeak = peakPoints.lastOrNull()?.value
+        val deltaPeak = if (peakPoints.size >= 2) {
+            round((peakPoints.last().value - peakPoints.first().value) * 10.0) / 10.0
+        } else {
+            null
+        }
+        val maxTotal = logs.count { it.protocolId.startsWith("max") }
+        val submaxTotal = logs.size - maxTotal
+
+        return FingerProgressSummary(
+            weeks = buckets,
+            thisWeekSessions = buckets.lastOrNull()?.totalSessions ?: 0,
+            avgSessionsPerWeek4w = avgPerWk,
+            activeWeekStreak = streak,
+            totalSessions = max(ft.totalSessions, logs.size),
+            submaxTotal = submaxTotal,
+            maxTotal = maxTotal,
+            mvc2HandKg = ft.mvc2Hand20mmKg,
+            mvcLeftKg = ft.mvcLeft20mmKg,
+            mvcRightKg = ft.mvcRight20mmKg,
+            peakForcePoints = peakPoints,
+            latestPeakKg = latestPeak,
+            deltaPeakKg = deltaPeak,
+            recentLogs = logs,
         )
     }
 
@@ -336,43 +464,6 @@ object ProgressAnalytics {
                 latestWorkingDisplay = ScienceEngine.formatSetLoadDisplay(machine, record.lastWorkingKg, unit),
                 progressionState = record.progressionState,
                 sessionsCount = points.size,
-                daysSinceLast = daysSince,
-            )
-        }
-
-        // Include Beastmaker 2000 finger logs under Core & Fingers if present
-        val fingerLogs = state.athlete.fingerTraining.recentLogs
-            .filter { it.date > 0L && (it.peak2HandKg ?: it.meanWorkKg ?: 0.0) > 1.0 }
-            .sortedBy { it.date }
-        if (fingerLogs.isNotEmpty()) {
-            val fPoints = fingerLogs.map { log ->
-                val v = round((log.peak2HandKg ?: log.meanWorkKg ?: 0.0) * 10.0) / 10.0
-                TrendPoint(
-                    dateMs = log.date,
-                    value = v,
-                    secondaryValue = log.meanWorkKg,
-                    label = Instant.ofEpochMilli(log.date).atZone(zone).toLocalDate().format(shortDateFmt),
-                )
-            }
-            val first = fPoints.first().value
-            val latest = fPoints.last().value
-            val delta = round((latest - first) * 10.0) / 10.0
-            val pct = if (first > 0.1) round(((latest - first) / first) * 1000.0) / 10.0 else 0.0
-            val daysSince = ((nowMs - fPoints.last().dateMs) / 86_400_000L).toInt().coerceAtLeast(0)
-            allSeries += LiftProgressSeries(
-                stationId = "m_beastmaker_2h",
-                name = "Beastmaker 2000 (2H Pull)",
-                shortName = "Beastmaker 2H",
-                areaId = "core_fingers",
-                unitLabel = "Peak kg",
-                points = fPoints,
-                firstValue = first,
-                latestValue = latest,
-                deltaValue = delta,
-                deltaPct = pct,
-                latestWorkingDisplay = "${ScienceEngine.formatKgNumber(latest)} kg peak",
-                progressionState = if (delta > 0.5) "step_up" else "hold",
-                sessionsCount = fPoints.size,
                 daysSinceLast = daysSince,
             )
         }
@@ -602,6 +693,7 @@ object ProgressAnalytics {
         val ath = state.athlete
         val freq = snapshot.frequency
         val vo2 = snapshot.vo2
+        val finger = snapshot.finger
         val goals = ScienceEngine.normalizeAthleteGoals(ath)
         val climber = ScienceEngine.isClimberAthlete(ath)
 
@@ -610,18 +702,25 @@ object ProgressAnalytics {
             appendLine("- Name: ${ath.name}, Age: ${ath.age}, BW: ${ath.bodyweightKg} kg, Experience: ${ath.experience}")
             appendLine("- Goals: ${goals.joinToString(", ")} | Climber mode: $climber | Cardio goal: ${ath.cardioGoal}")
             appendLine("- Focus areas: ${ath.focusAreas.joinToString(", ").ifBlank { "none" }}")
-            appendLine("- Plan schedule: ${ath.daysPerWeek} days/wk, ${ath.targetMinutes} min/session | Mesocycle: W${ath.mesocycle.week} (session ${ath.mesocycle.sessionInWeek}, total ${ath.mesocycle.totalCompleted})")
+            appendLine("- Plan schedule: ${ath.daysPerWeek} gym days/wk, ${ath.targetMinutes} min/session | Mesocycle: W${ath.mesocycle.week} (session ${ath.mesocycle.sessionInWeek}, total ${ath.mesocycle.totalCompleted})")
             appendLine("- Favorite stations: ${ath.favoriteStationIds.joinToString(", ").ifBlank { "none" }}")
             appendLine()
 
-            appendLine("WEEKLY FREQUENCY (last 8 weeks, Mon-Sun):")
+            appendLine("GYM WEEKLY FREQUENCY (last 8 weeks, Mon-Sun; excludes home finger/tendon hangs):")
             freq.weeks.forEach { w ->
-                appendLine("- ${w.label}: ${w.liftSessions} gym (${w.totalSets} sets, ${w.cardioMin}m cardio) + ${w.fingerSessions} finger")
+                appendLine("- ${w.label}: ${w.liftSessions} gym visits (${w.totalSets} sets, ${w.cardioMin}m cardio)")
             }
             appendLine("- 4-week avg: ${freq.avgLiftsPerWeek4w} gym/wk vs target ${freq.targetDaysPerWeek}/wk | Streak: ${freq.activeWeekStreak}w | Total gym: ${freq.totalLiftSessions}")
             appendLine()
 
-            appendLine("STRENGTH TRENDS BY AREA (e1RM):")
+            if (climber || finger.totalSessions > 0) {
+                appendLine("HOME FINGER & TENDON TRAINING (Beastmaker 2000 — tracked separately, does NOT count as gym):")
+                appendLine("- 4-week avg: ${finger.avgSessionsPerWeek4w}/wk | This week: ${finger.thisWeekSessions} | Total: ${finger.totalSessions} (${finger.submaxTotal} submax, ${finger.maxTotal} max)")
+                appendLine("- 20mm MVC: 2H ${finger.mvc2HandKg} kg, L ${finger.mvcLeftKg} kg, R ${finger.mvcRightKg} kg | Latest peak: ${finger.latestPeakKg ?: "n/a"} kg (delta ${finger.deltaPeakKg ?: "n/a"} kg)")
+                appendLine()
+            }
+
+            appendLine("GYM STRENGTH TRENDS BY AREA (e1RM):")
             snapshot.areas.filter { it.areaId != "all" }.forEach { area ->
                 val avgStr = area.avgDeltaPct?.let { "${if (it >= 0) "+" else ""}$it%" } ?: "n/a"
                 appendLine("- ${area.label} (${area.liftsTracked} lifts, avg $avgStr, ${area.liftsImproving} improving, ${area.liftsStalling} stalling):")

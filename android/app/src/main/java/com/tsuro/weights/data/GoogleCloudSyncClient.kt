@@ -240,7 +240,7 @@ class GoogleCloudSyncClient(
             val dedupLogs = (loc.recentLogs + cld.recentLogs)
                 .sortedByDescending { it.date }
                 .distinctBy { it.id.ifBlank { "${it.date / 60_000L}" } }
-                .take(20)
+                .take(80)
 
             val mvc2Hand = when {
                 loc.calibrated2Hand && !cld.calibrated2Hand -> loc.mvc2Hand20mmKg

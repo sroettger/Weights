@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.domain.AiProgressReport
 import com.tsuro.weights.domain.AreaProgressSummary
+import com.tsuro.weights.domain.FingerProgressSummary
 import com.tsuro.weights.domain.LiftProgressSeries
 import com.tsuro.weights.domain.PlanChangeProposal
 import com.tsuro.weights.domain.ProgressAnalytics
@@ -228,6 +229,14 @@ fun ProgressScreen(
                     onLogManualVo2 = { showLogVo2Dialog = true },
                     onRequestHcPermissions = onRequestHealthConnect,
                 )
+
+                // 5. Dedicated Home Finger & Tendon Training Card (completely separate from gym visits)
+                if (ScienceEngine.isClimberAthlete(state.athlete) || snapshot.finger.totalSessions > 0) {
+                    FingerTendonProgressCard(
+                        finger = snapshot.finger,
+                        onOpenHangboard = { viewModel.openModal("hangboard") },
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(18.dp))
             }
@@ -546,7 +555,7 @@ private fun WeeklyFrequencyCard(frequency: WeeklyFrequencySummary) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("WEEKLY FREQUENCY", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Text("GYM VISITS PER WEEK", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
                     Text(
                         text = "${ScienceEngine.formatKgNumber(frequency.avgLiftsPerWeek4w)} gym / wk",
                         fontSize = 20.sp,
@@ -569,7 +578,7 @@ private fun WeeklyFrequencyCard(frequency: WeeklyFrequencySummary) {
                 }
             }
 
-            // 8-week bar chart
+            // 8-week gym visit bar chart
             val maxY = max(
                 frequency.targetDaysPerWeek + 1,
                 (frequency.weeks.maxOfOrNull { it.liftSessions } ?: 3) + 1,
@@ -626,14 +635,6 @@ private fun WeeklyFrequencyCard(frequency: WeeklyFrequencySummary) {
                                 size = Size(barW, barH),
                                 cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
                             )
-                            // Finger sessions small teal dot above bar
-                            if (bucket.fingerSessions > 0) {
-                                drawCircle(
-                                    color = c.teal,
-                                    radius = 3.5.dp.toPx(),
-                                    center = Offset(cx, (topPad + plotH - barH - 7.dp.toPx()).coerceAtLeast(4.dp.toPx())),
-                                )
-                            }
                         }
                     }
                 }
@@ -662,7 +663,7 @@ private fun WeeklyFrequencyCard(frequency: WeeklyFrequencySummary) {
                 }
             }
 
-            // Legend + compact KPI strip
+            // Compact gym KPI strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -670,13 +671,180 @@ private fun WeeklyFrequencyCard(frequency: WeeklyFrequencySummary) {
                 ProgressMiniKpi("Streak", "${frequency.activeWeekStreak} wk", c.accent, Modifier.weight(1f))
                 ProgressMiniKpi("Total Gym", "${frequency.totalLiftSessions}", c.text, Modifier.weight(1f))
                 ProgressMiniKpi("Cardio/wk", "${frequency.avgCardioMinPerWeek4w}m", c.teal, Modifier.weight(1f))
-                if (frequency.totalFingerSessions > 0) {
-                    ProgressMiniKpi("Fingers", "${frequency.totalFingerSessions}", c.teal, Modifier.weight(1f))
-                }
             }
             Text(
-                text = "Dashed line = ${frequency.targetDaysPerWeek}/wk goal" +
-                    if (frequency.totalFingerSessions > 0) " · Teal dot = hangboard week" else "",
+                text = "Dashed line = ${frequency.targetDaysPerWeek}/wk gym target · Excludes home finger/tendon sessions",
+                fontSize = 10.sp,
+                color = c.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FingerTendonProgressCard(
+    finger: FingerProgressSummary,
+    onOpenHangboard: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = c.surface1,
+        border = BorderStroke(1.dp, c.teal.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "🧗 FINGER & TENDON · BEASTMAKER 2000",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = c.teal,
+                    )
+                    Text(
+                        text = "${ScienceEngine.formatKgNumber(finger.avgSessionsPerWeek4w)} sessions / wk",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Black,
+                        color = c.text,
+                    )
+                    Text(
+                        text = "Tracked separately from gym visits",
+                        fontSize = 11.sp,
+                        color = c.textMuted,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenHangboard,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(9.dp),
+                ) {
+                    Text("Open Board →", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.teal)
+                }
+            }
+
+            // Separate 8-week finger/tendon frequency bar chart
+            val maxY = max(4, (finger.weeks.maxOfOrNull { it.totalSessions } ?: 3) + 1)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp),
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val topPad = 10.dp.toPx()
+                        val bottomPad = 6.dp.toPx()
+                        val plotH = (h - topPad - bottomPad).coerceAtLeast(10f)
+                        val count = finger.weeks.size.coerceAtLeast(1)
+                        val slotW = w / count
+                        val barW = (slotW * 0.54f).coerceIn(10.dp.toPx(), 26.dp.toPx())
+
+                        drawLine(
+                            color = c.borderStrong,
+                            start = Offset(0f, topPad + plotH),
+                            end = Offset(w, topPad + plotH),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+
+                        finger.weeks.forEachIndexed { idx, bucket ->
+                            val cx = slotW * (idx + 0.5f)
+                            val total = bucket.totalSessions
+                            val frac = (total.toFloat() / maxY.toFloat()).coerceIn(0f, 1f)
+                            val totalBarH = if (total > 0) max(6.dp.toPx(), plotH * frac) else 2.dp.toPx()
+                            val baseColor = if (total > 0) c.teal else c.surface3
+                            drawRoundRect(
+                                color = baseColor,
+                                topLeft = Offset(cx - barW / 2f, topPad + plotH - totalBarH),
+                                size = Size(barW, totalBarH),
+                                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                            )
+                            // Highlight max-strength sessions at top of stacked bar in warning/gold
+                            if (bucket.maxSessions > 0 && total > 0) {
+                                val maxH = (totalBarH * (bucket.maxSessions.toFloat() / total.toFloat())).coerceAtLeast(4.dp.toPx())
+                                drawRoundRect(
+                                    color = c.warning,
+                                    topLeft = Offset(cx - barW / 2f, topPad + plotH - totalBarH),
+                                    size = Size(barW, maxH),
+                                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    finger.weeks.forEach { b ->
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "${b.totalSessions}",
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = if (b.totalSessions > 0) c.teal else c.textMuted,
+                            )
+                            Text(
+                                text = b.label,
+                                fontSize = 9.sp,
+                                color = if (b.isCurrentWeek) c.teal else c.textMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Finger KPI strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProgressMiniKpi("This wk", "${finger.thisWeekSessions}", c.teal, Modifier.weight(1f))
+                ProgressMiniKpi("Streak", "${finger.activeWeekStreak} wk", c.teal, Modifier.weight(1f))
+                ProgressMiniKpi("Total", "${finger.totalSessions}", c.text, Modifier.weight(1f))
+                ProgressMiniKpi("Sub/Max", "${finger.submaxTotal}/${finger.maxTotal}", c.warning, Modifier.weight(1.1f))
+            }
+
+            // 20mm Edge MVC & Peak Force Curve
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProgressMiniKpi("2H 20mm MVC", "${ScienceEngine.formatKgNumber(finger.mvc2HandKg)} kg", c.accent, Modifier.weight(1.15f))
+                ProgressMiniKpi("Left 1-Arm", "${ScienceEngine.formatKgNumber(finger.mvcLeftKg)} kg", c.text, Modifier.weight(1f))
+                ProgressMiniKpi("Right 1-Arm", "${ScienceEngine.formatKgNumber(finger.mvcRightKg)} kg", c.text, Modifier.weight(1f))
+            }
+
+            if (finger.peakForcePoints.size >= 2) {
+                val deltaStr = finger.deltaPeakKg?.let { d ->
+                    " (${if (d >= 0) "+" else ""}${ScienceEngine.formatKgNumber(d)} kg)"
+                }.orEmpty()
+                Text(
+                    text = "PEAK PULL FORCE OVER TIME$deltaStr",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = c.textMuted,
+                )
+                TrendLineChart(
+                    points = finger.peakForcePoints,
+                    lineColor = c.teal,
+                    valueFormatter = { v -> "${ScienceEngine.formatKgNumber(v)} kg" },
+                    showZeroBaseline = false,
+                )
+            }
+
+            Text(
+                text = "Teal = submax tendon hangs · Gold = max-strength hangs",
                 fontSize = 10.sp,
                 color = c.textMuted,
             )
