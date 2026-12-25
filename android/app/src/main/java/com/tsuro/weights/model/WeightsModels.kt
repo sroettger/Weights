@@ -87,6 +87,15 @@ data class AthleteProfile(
     val mesocycle: MesocycleState = MesocycleState(),
     val fingerTraining: FingerTrainingState = FingerTrainingState(),
     val lifts: Map<String, LiftRecord> = emptyMap(),
+    val vo2History: List<MetricTrendPoint> = emptyList(),
+    val rhrHistory: List<MetricTrendPoint> = emptyList(),
+)
+
+@Serializable
+data class MetricTrendPoint(
+    val date: Long = 0L,
+    val value: Double = 0.0,
+    val source: String = "est", // "hc" | "manual" | "rhr" | "pace"
 )
 
 @Serializable
@@ -247,6 +256,8 @@ data class HealthSummary(
     val recentClimbingAt: Long? = null,
     val climbingMin72h: Int = 0,
     val cardioMin72h: Int = 0,
+    val vo2MaxHistory: List<MetricTrendPoint> = emptyList(),
+    val rhrHistory: List<MetricTrendPoint> = emptyList(),
 )
 
 @Serializable

@@ -13,6 +13,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.AggregateRequest
@@ -20,6 +21,7 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
 import com.tsuro.weights.model.HealthSummary
+import com.tsuro.weights.model.MetricTrendPoint
 import com.tsuro.weights.model.WorkoutHistoryEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,6 +65,7 @@ class HealthConnectManager(private val context: Context) {
         val PERM_READ_SLEEP: String = HealthPermission.getReadPermission(SleepSessionRecord::class)
         val PERM_READ_EXERCISE: String = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
         val PERM_READ_STEPS: String = HealthPermission.getReadPermission(StepsRecord::class)
+        val PERM_READ_VO2_MAX: String = HealthPermission.getReadPermission(Vo2MaxRecord::class)
 
         val PERM_WRITE_EXERCISE: String = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
         val PERM_WRITE_HR: String = HealthPermission.getWritePermission(HeartRateRecord::class)
@@ -75,6 +78,7 @@ class HealthConnectManager(private val context: Context) {
             PERM_READ_SLEEP,
             PERM_READ_EXERCISE,
             PERM_READ_STEPS,
+            PERM_READ_VO2_MAX,
         )
 
         val WRITE_PERMISSIONS: Set<String> = setOf(
@@ -215,6 +219,7 @@ class HealthConnectManager(private val context: Context) {
             // 1. Resting Heart Rate (28d baseline + latest within 48h, with Garmin HeartRateRecord fallback)
             var todayRhr: Int? = null
             var baselineRhr: Int? = null
+            val rhrHistory = mutableListOf<MetricTrendPoint>()
             if (granted.contains(PERM_READ_RHR)) {
                 val resp = client.readRecords(
                     ReadRecordsRequest(
@@ -239,6 +244,9 @@ class HealthConnectManager(private val context: Context) {
                     }
                     val sortedRhrs = byDay.values.map { it.second }.sorted()
                     baselineRhr = sortedRhrs[sortedRhrs.size / 2]
+                    byDay.entries.sortedBy { it.key }.forEach { (_, pair) ->
+                        rhrHistory += MetricTrendPoint(date = pair.first.toEpochMilli(), value = pair.second.toDouble(), source = "hc")
+                    }
                 }
             }
             if (todayRhr == null && baselineRhr == null && granted.contains(PERM_READ_HR)) {
@@ -274,6 +282,9 @@ class HealthConnectManager(private val context: Context) {
                     }
                     val sortedRhrs = dailyRhrs.map { it.second }.sorted()
                     baselineRhr = sortedRhrs[sortedRhrs.size / 2]
+                    dailyRhrs.forEach { (ts, bpm) ->
+                        rhrHistory += MetricTrendPoint(date = ts.toEpochMilli(), value = bpm.toDouble(), source = "hc")
+                    }
                 }
             }
 
@@ -397,6 +408,37 @@ class HealthConnectManager(private val context: Context) {
                 stepsToday = agg?.get(StepsRecord.COUNT_TOTAL)?.toInt()
             }
 
+            // 6. VO2max readings over last 90 days (if watch/platform writes Vo2MaxRecord to Health Connect)
+            var latestVo2Max: Double? = null
+            val vo2MaxHistory = mutableListOf<MetricTrendPoint>()
+            if (granted.contains(PERM_READ_VO2_MAX)) {
+                val start90d = nowInstant.minus(Duration.ofDays(90))
+                val vo2Resp = runCatching {
+                    client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = Vo2MaxRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(start90d, nowInstant),
+                        ),
+                    )
+                }.getOrNull()
+                if (vo2Resp != null) {
+                    val byDay = linkedMapOf<LocalDate, Pair<Instant, Double>>()
+                    for (rec in vo2Resp.records) {
+                        val v = rec.vo2MillilitersPerMinuteKilogram
+                        if (v !in 18.0..95.0) continue
+                        val day = rec.time.atZone(zone).toLocalDate()
+                        val prev = byDay[day]
+                        if (prev == null || rec.time.isAfter(prev.first)) {
+                            byDay[day] = rec.time to (round(v * 10.0) / 10.0)
+                        }
+                    }
+                    byDay.entries.sortedBy { it.key }.forEach { (_, pair) ->
+                        vo2MaxHistory += MetricTrendPoint(date = pair.first.toEpochMilli(), value = pair.second, source = "hc")
+                    }
+                    latestVo2Max = vo2MaxHistory.lastOrNull()?.value
+                }
+            }
+
             HealthSummary(
                 syncedAt = nowMs,
                 todayRhr = todayRhr,
@@ -407,10 +449,13 @@ class HealthConnectManager(private val context: Context) {
                 sleepHours = sleepHours,
                 sleepAvg7d = sleepAvg7d,
                 sleepEfficiency = sleepEfficiency,
+                vo2Max = latestVo2Max,
                 stepsToday = stepsToday,
                 recentClimbingAt = recentClimbingAt,
                 climbingMin72h = climbingMin72h,
                 cardioMin72h = cardioMin72h,
+                vo2MaxHistory = vo2MaxHistory.takeLast(30),
+                rhrHistory = rhrHistory.takeLast(30),
             )
         }
     }

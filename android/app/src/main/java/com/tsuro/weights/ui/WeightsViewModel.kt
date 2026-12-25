@@ -12,11 +12,14 @@ import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.data.HealthConnectUiState
 import com.tsuro.weights.data.LivePartnerSnapshot
 import com.tsuro.weights.data.WeightsRepository
+import com.tsuro.weights.domain.AiProgressReport
 import com.tsuro.weights.domain.FloorCatalog
 import com.tsuro.weights.domain.FormCoachEngine
 import com.tsuro.weights.domain.HangboardEngine
 import com.tsuro.weights.domain.HangboardInterval
+import com.tsuro.weights.domain.PlanChangeProposal
 import com.tsuro.weights.domain.PlannerEngine
+import com.tsuro.weights.domain.ProgressAnalytics
 import com.tsuro.weights.domain.SessionTweakEngine
 import com.tsuro.weights.model.SessionTweaks
 import com.tsuro.weights.domain.ScienceEngine
@@ -29,6 +32,7 @@ import com.tsuro.weights.model.CardioHrPoint
 import com.tsuro.weights.model.FloorOverride
 import com.tsuro.weights.model.FormNote
 import com.tsuro.weights.model.FriendEntry
+import com.tsuro.weights.model.MetricTrendPoint
 import com.tsuro.weights.model.OAuthTokenState
 import com.tsuro.weights.model.TimerState
 import com.tsuro.weights.model.WeightsJson
@@ -107,6 +111,18 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     private val _partnerLiveSnapshots = MutableStateFlow<List<LivePartnerSnapshot>>(emptyList())
     val partnerLiveSnapshots: StateFlow<List<LivePartnerSnapshot>> = _partnerLiveSnapshots.asStateFlow()
+
+    private val _progressReport = MutableStateFlow<AiProgressReport?>(null)
+    val progressReport: StateFlow<AiProgressReport?> = _progressReport.asStateFlow()
+
+    private val _progressReportBusy = MutableStateFlow(false)
+    val progressReportBusy: StateFlow<Boolean> = _progressReportBusy.asStateFlow()
+
+    private val _progressReportError = MutableStateFlow<String?>(null)
+    val progressReportError: StateFlow<String?> = _progressReportError.asStateFlow()
+
+    private val _appliedProposalIds = MutableStateFlow<Set<String>>(emptySet())
+    val appliedProposalIds: StateFlow<Set<String>> = _appliedProposalIds.asStateFlow()
 
     val liveHr: StateFlow<LiveHrSnapshot> = bleHr.live
     val motherboard: StateFlow<MotherboardSnapshot> = motherboardBle.live
@@ -1607,6 +1623,23 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     summary.recentClimbingAt ?: 0L,
                 ).takeIf { it > 0L }
 
+                val incomingVo2 = buildList {
+                    addAll(summary.vo2MaxHistory)
+                    val v = summary.vo2Max
+                    if (v != null && v in 18.0..95.0 && none { it.value == v }) {
+                        add(MetricTrendPoint(date = summary.syncedAt, value = v, source = "hc"))
+                    }
+                }
+                val incomingRhr = buildList {
+                    addAll(summary.rhrHistory)
+                    val r = summary.todayRhr
+                    if (r != null && r in 35..110 && isEmpty()) {
+                        add(MetricTrendPoint(date = summary.syncedAt, value = r.toDouble(), source = "hc"))
+                    }
+                }
+                val mergedVo2History = ProgressAnalytics.mergeMetricHistory(cur.athlete.vo2History, incomingVo2)
+                val mergedRhrHistory = ProgressAnalytics.mergeMetricHistory(cur.athlete.rhrHistory, incomingRhr)
+
                 val nextAth = cur.athlete.copy(
                     todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
                     baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
@@ -1616,10 +1649,13 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     sleepHours = summary.sleepHours ?: cur.athlete.sleepHours,
                     sleepAvg7d = summary.sleepAvg7d ?: cur.athlete.sleepAvg7d,
                     sleepEfficiency = summary.sleepEfficiency ?: cur.athlete.sleepEfficiency,
+                    vo2Max = summary.vo2Max ?: cur.athlete.vo2Max,
                     recentClimbingAt = mergedClimbAt,
                     climbingMin72h = summary.climbingMin72h,
                     cardioMin72h = summary.cardioMin72h,
                     lastRecoveryAt = summary.syncedAt,
+                    vo2History = mergedVo2History,
+                    rhrHistory = mergedRhrHistory,
                 )
                 var nextState = cur.copy(
                     athlete = nextAth,
@@ -1644,6 +1680,67 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun logManualVo2Max(vo2Max: Double) {
+        val clean = round(vo2Max.coerceIn(20.0, 90.0) * 10.0) / 10.0
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        val nextHistory = ProgressAnalytics.mergeMetricHistory(
+            cur.athlete.vo2History,
+            listOf(MetricTrendPoint(date = now, value = clean, source = "manual")),
+        )
+        val nextAth = cur.athlete.copy(vo2Max = clean, vo2History = nextHistory)
+        commit(cur.copy(athlete = nextAth))
+        showToast("Logged VO₂max: ${ScienceEngine.formatKgNumber(clean)} ml/kg/min")
+    }
+
+    fun runProgressAnalysis() {
+        if (_progressReportBusy.value) return
+        viewModelScope.launch {
+            _progressReportBusy.value = true
+            _progressReportError.value = null
+            _appliedProposalIds.value = emptySet()
+            try {
+                val cur = _state.value
+                val snap = ProgressAnalytics.computeSnapshot(cur)
+                val key = aiPrefs.apiKey
+                val report = if (key.isNotBlank()) {
+                    val digest = ProgressAnalytics.buildProgressAnalysisDigest(cur, snap)
+                    runCatching {
+                        geminiCoach.analyzeProgress(key, aiPrefs.model, digest)
+                    }.getOrElse { err ->
+                        _progressReportError.value = "Gemini unavailable (${err.message ?: "error"}) — showing local coach review"
+                        ProgressAnalytics.buildOfflineProgressReport(cur, snap)
+                    }
+                } else {
+                    ProgressAnalytics.buildOfflineProgressReport(cur, snap)
+                }
+                _progressReport.value = report
+            } finally {
+                _progressReportBusy.value = false
+            }
+        }
+    }
+
+    fun applyProgressProposals(proposals: List<PlanChangeProposal>) {
+        if (proposals.isEmpty()) return
+        val cur = _state.value
+        val (updated, notes) = ProgressAnalytics.applyPlanProposals(cur, proposals)
+        val stamped = stampSharedPlanEdit(
+            state = updated,
+            note = "AI plan update: ${notes.take(2).joinToString(", ")}",
+            shareWithPartner = updated.partner.enabled,
+        )
+        commit(stamped)
+        if (stamped.partner.enabled) broadcastPartnerSnapshot(stamped)
+        _appliedProposalIds.value = _appliedProposalIds.value + proposals.map { it.id }
+        val msg = if (notes.isNotEmpty()) {
+            "Applied: ${notes.joinToString(" · ")}"
+        } else {
+            "Training plan already matches these settings"
+        }
+        showToast(msg)
     }
 
     fun syncCloudNow(silent: Boolean = false) {

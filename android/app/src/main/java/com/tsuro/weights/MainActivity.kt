@@ -58,6 +58,7 @@ import com.tsuro.weights.ui.screens.BriefingStage
 import com.tsuro.weights.ui.screens.DeckTopChrome
 import com.tsuro.weights.ui.screens.HangboardCoachScreen
 import com.tsuro.weights.ui.screens.OnboardingStage
+import com.tsuro.weights.ui.screens.ProgressScreen
 import com.tsuro.weights.ui.screens.SummaryStage
 import com.tsuro.weights.ui.screens.WeightsModalRouter
 import com.tsuro.weights.ui.screens.launchBrowserOrCustomTab
@@ -173,6 +174,7 @@ class MainActivity : ComponentActivity() {
                                     onBackToOverview = { viewModel.pauseBackToOverview() },
                                     onQuickConnectWatch = { ensureBlePermissionsAndRun("watch_quick") },
                                     onOpenWearable = { viewModel.openModal("wearable") },
+                                    onOpenProgress = { viewModel.openModal("progress") },
                                     onOpenSettings = { viewModel.openModal("settings") },
                                 )
 
@@ -220,6 +222,16 @@ class MainActivity : ComponentActivity() {
                                 state = state,
                                 viewModel = viewModel,
                                 onRequestBlePermissionAndConnect = { ensureBlePermissionsAndRun("motherboard") },
+                            )
+                        }
+
+                        // Full-screen Progress, VO2max & AI Training Plan Review Screen
+                        if (activeModal == "progress") {
+                            ProgressScreen(
+                                fromSettings = modalFromSettings,
+                                state = state,
+                                viewModel = viewModel,
+                                onRequestHealthConnect = { launchHealthConnectFlow() },
                             )
                         }
 
@@ -279,8 +291,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Bottom-Sheet Modal Router (all sheets except full-screen hangboard)
-                        activeModal?.takeIf { it != "hangboard" }?.let { modal ->
+                        // Bottom-Sheet Modal Router (all sheets except full-screen hangboard & progress)
+                        activeModal?.takeIf { it != "hangboard" && it != "progress" }?.let { modal ->
                             WeightsModalRouter(
                                 modalName = modal,
                                 fromSettings = modalFromSettings,

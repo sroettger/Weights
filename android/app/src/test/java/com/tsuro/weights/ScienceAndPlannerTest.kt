@@ -1952,4 +1952,134 @@ class ScienceAndPlannerTest {
         assertEquals("Crushing empty Smith bar should progress to single 2.5 kg plate on one side (1.25)", 1.25, workSet.weightKg, 0.01)
         assertTrue("Rationale should show +1 step", nextStep.rationale.contains("+1 step"))
     }
+
+    @Test
+    fun testProgressAnalyticsVo2MaxAndAiPlanProposals() {
+        val zone = java.time.ZoneId.of("UTC")
+        // Friday Dec 25, 2026 12:00 UTC
+        val now = java.time.ZonedDateTime.of(2026, 12, 25, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val day = 86_400_000L
+
+        val state = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                name = "Stephen",
+                age = 38,
+                bodyweightKg = 70.0,
+                daysPerWeek = 3,
+                targetMinutes = 60,
+                goals = listOf("max_strength"),
+                focusAreas = listOf("pull", "core"),
+                cardioGoal = "minimal",
+                baselineRhr = 73,
+                todayRhr = 70,
+                maxHr = 181,
+                sleepAvg7d = 5.7,
+                rhrHistory = listOf(
+                    com.tsuro.weights.model.MetricTrendPoint(date = now - 14 * day, value = 74.0, source = "hc"),
+                    com.tsuro.weights.model.MetricTrendPoint(date = now - 7 * day, value = 72.0, source = "hc"),
+                    com.tsuro.weights.model.MetricTrendPoint(date = now, value = 70.0, source = "hc"),
+                ),
+                lifts = mapOf(
+                    "m_lat_pull" to LiftRecord(
+                        e1rm = 80.0,
+                        lastWorkingKg = 63.0,
+                        progressionState = "hold",
+                        calibrated = true,
+                        lastAt = now - 2 * day,
+                        history = listOf(
+                            com.tsuro.weights.model.LiftHistoryPoint(date = now - 21 * day, e1rm = 60.0, weightKg = 45.0),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = now - 10 * day, e1rm = 72.0, weightKg = 55.0),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = now - 2 * day, e1rm = 80.0, weightKg = 63.0),
+                        ),
+                    ),
+                    // Includes corrupted legacy pre-tare point (14.2 < 75.7 tareKg) which must be sanitized out!
+                    "m_leg_press" to LiftRecord(
+                        e1rm = 155.0,
+                        tareKg = 75.7,
+                        lastWorkingKg = 17.5,
+                        progressionState = "step_up",
+                        calibrated = true,
+                        lastAt = now - 3 * day,
+                        history = listOf(
+                            com.tsuro.weights.model.LiftHistoryPoint(date = now - 28 * day, e1rm = 14.2, weightKg = 10.0),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = now - 14 * day, e1rm = 149.7, weightKg = 15.0),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = now - 3 * day, e1rm = 155.0, weightKg = 17.5),
+                        ),
+                    ),
+                ),
+                fingerTraining = com.tsuro.weights.model.FingerTrainingState(
+                    recentLogs = listOf(
+                        com.tsuro.weights.model.HangboardLog(id = "h1", date = now - 10 * day, peak2HandKg = 38.0, meanWorkKg = 33.0),
+                        com.tsuro.weights.model.HangboardLog(id = "h2", date = now - 2 * day, peak2HandKg = 42.0, meanWorkKg = 35.0),
+                    ),
+                ),
+            ),
+            history = listOf(
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "w1", date = now - 1 * day, splitName = "Upper Pull & Push", durationMin = 55, totalSets = 14, cardioMin = 10),
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "w2", date = now - 3 * day, splitName = "Lower Body", durationMin = 45, totalSets = 10, cardioMin = 0),
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "w3", date = now - 8 * day, splitName = "Full Body + VO₂max", durationMin = 60, totalSets = 14, cardioMin = 15),
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "f1", date = now - 2 * day, isFingerSession = true, splitName = "Tendon 5.5m", durationMin = 6, totalSets = 11),
+            ),
+        )
+
+        val snap = com.tsuro.weights.domain.ProgressAnalytics.computeSnapshot(state, nowMs = now, zone = zone)
+
+        // 1. Weekly frequency buckets (8 weeks, Mon-Sun)
+        assertEquals(8, snap.frequency.weeks.size)
+        assertEquals(2, snap.frequency.thisWeekLifts) // Dec 22 & Dec 24 fall in current Mon Dec 21–Sun Dec 27 week
+        assertEquals(3, snap.frequency.totalLiftSessions)
+        assertEquals(1, snap.frequency.totalFingerSessions)
+        assertEquals(2, snap.frequency.activeWeekStreak)
+
+        // 2. Area strength & legacy pre-tare point sanitization
+        val pullArea = snap.areas.first { it.areaId == "pull" }
+        assertEquals(1, pullArea.lifts.size)
+        assertEquals(33.3, pullArea.lifts.first().deltaPct, 0.2) // 60 -> 80 = +33.3%
+
+        val legsArea = snap.areas.first { it.areaId == "legs" }
+        val legPressSeries = legsArea.lifts.first { it.stationId == "m_leg_press" }
+        assertEquals("Legacy pre-tare 14.2 point must be filtered out", 2, legPressSeries.points.size)
+        assertEquals(149.7, legPressSeries.firstValue, 0.1)
+        assertTrue("Sanitized Leg Press deltaPct should be realistic (~3.5%), got ${legPressSeries.deltaPct}", legPressSeries.deltaPct in 2.0..6.0)
+
+        val coreFingers = snap.areas.first { it.areaId == "core_fingers" }
+        assertTrue("Beastmaker 2H finger curve should appear under Core & Fingers", coreFingers.lifts.any { it.stationId == "m_beastmaker_2h" })
+
+        // 3. VO2max falls back cleanly to Uth-Sorensen RHR/MaxHR estimate & builds trend from rhrHistory
+        assertEquals("rhr", snap.vo2.sourceCode)
+        assertEquals(39.6, snap.vo2.headlineVo2Max ?: 0.0, 0.2) // 15.3 * 181 / 70 = 39.56
+        assertEquals(3, snap.vo2.trendPoints.size)
+        assertTrue("Lowering RHR from 74 -> 70 should show positive VO2max delta", (snap.vo2.deltaVo2 ?: 0.0) > 1.5)
+        assertEquals(1, snap.vo2.vo2Sessions30d)
+        assertEquals(25, snap.vo2.cardioMin30d)
+
+        // 4. Gemini progress report JSON parsing & proposal application
+        val fakeGeminiBody = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [{
+                    "text": "{\"headline\":\"Strong pulling progress; add cardio & balance legs\",\"grade\":\"A-\",\"summary\":\"Your pull e1RM rose 33%. Adding VO2max blocks will boost cardio fitness.\",\"wins\":[\"Lat pulldown +33%\"],\"watchouts\":[\"Cardio volume is low (25m in 30d)\"],\"proposals\":[{\"id\":\"p1\",\"title\":\"Enable VO2max Cardio\",\"reason\":\"Raises VO2max from 39.6\",\"category\":\"cardio\",\"diffLabel\":\"minimal -> cardio_health\",\"cardioGoal\":\"cardio_health\",\"daysPerWeek\":0,\"targetMinutes\":0,\"focusAreas\":[],\"goals\":[],\"addFavoriteStationIds\":[\"m_hip_thrust\"],\"removeFavoriteStationIds\":[],\"vo2TreadmillKmh\":11.5,\"zone2TreadmillKmh\":0,\"skipDeload\":false,\"triggerDeload\":false,\"todayAddStations\":[],\"todayRemoveStations\":[]}]}"
+                  }]
+                }
+              }]
+            }
+        """.trimIndent()
+        val parsed = com.tsuro.weights.data.GeminiCoachClient.parseProgressReportFromResponse(fakeGeminiBody, nowMs = now)
+        assertTrue(parsed.fromGemini)
+        assertEquals("A-", parsed.grade)
+        assertEquals(1, parsed.proposals.size)
+        assertEquals("cardio_health", parsed.proposals.first().cardioGoal)
+        assertEquals(null, parsed.proposals.first().daysPerWeek) // sentinel 0 cleaned to null
+        assertEquals(11.5, parsed.proposals.first().vo2TreadmillKmh ?: 0.0, 0.01)
+
+        // Applying the proposal updates AthleteProfile & rebuilds active briefing
+        val withSession = state.copy(activeSession = PlannerEngine.createDynamicSession(state, nowMs = now))
+        val (appliedState, notes) = com.tsuro.weights.domain.ProgressAnalytics.applyPlanProposals(withSession, parsed.proposals, nowMs = now)
+        assertEquals("cardio_health", appliedState.athlete.cardioGoal)
+        assertEquals(11.5, appliedState.athlete.vo2TreadmillKmh, 0.01)
+        assertTrue("m_hip_thrust" in appliedState.athlete.favoriteStationIds)
+        assertTrue(notes.isNotEmpty())
+    }
 }

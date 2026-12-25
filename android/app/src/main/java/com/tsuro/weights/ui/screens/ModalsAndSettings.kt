@@ -551,6 +551,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
         // Menu Navigation Rows
         SettingsNavGroup(
             items = listOf(
+                "📈 Progress, VO₂max & AI Plan Review" to { viewModel.openModal("progress", fromSettings = true) },
                 "🎯 Training Program & Profile" to { viewModel.openModal("goal", fromSettings = true) },
                 "⌚ Watch BLE HR & Health Connect" to { viewModel.openModal("wearable", fromSettings = true) },
                 "👥 Friends & Partner Co-Location" to { viewModel.openModal("partner", fromSettings = true) },

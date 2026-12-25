@@ -89,6 +89,7 @@ fun DeckTopChrome(
     onBackToOverview: () -> Unit,
     onQuickConnectWatch: () -> Unit,
     onOpenWearable: () -> Unit,
+    onOpenProgress: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val c = LocalDeckColors.current
@@ -215,22 +216,46 @@ fun DeckTopChrome(
                 }
             }
 
-            // Settings Gear Button
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = c.surface1,
-                border = BorderStroke(1.dp, c.borderStrong),
-                modifier = Modifier
-                    .size(36.dp)
-                    .clickable { onOpenSettings() },
+            // Progress & Settings Buttons
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = c.textSecondary,
-                        modifier = Modifier.size(19.dp),
-                    )
+                if (state.athlete.onboarded && !inActiveDeck) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.surface1,
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenProgress() },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "📈",
+                                fontSize = 16.sp,
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenSettings() },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
