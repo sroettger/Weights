@@ -1343,6 +1343,76 @@ private fun machineLoadBadge(m: GymMachine): String = when (m.loadType) {
 }
 
 @Composable
+private fun PartnerScopeToggleBar(
+    partnerName: String,
+    applyToPartner: Boolean,
+    onSelect: (Boolean) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val labelName = partnerName.ifBlank { "Partner" }
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = if (applyToPartner) c.tealSoft else c.surface2,
+        border = BorderStroke(1.dp, if (applyToPartner) c.teal else c.borderStrong),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (applyToPartner) c.teal else c.surface1,
+                    border = BorderStroke(1.dp, if (applyToPartner) c.teal else c.borderStrong),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(true) },
+                ) {
+                    Text(
+                        text = "👥 Both (You + $labelName)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (applyToPartner) c.bg else c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (!applyToPartner) c.accent else c.surface1,
+                    border = BorderStroke(1.dp, if (!applyToPartner) c.accent else c.borderStrong),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(false) },
+                ) {
+                    Text(
+                        text = "👤 Only for me",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (!applyToPartner) c.bg else c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            Text(
+                text = if (applyToPartner) {
+                    "Updates $labelName's phone automatically with their own weights."
+                } else {
+                    "Only changes your own workout (won't sync or prompt $labelName)."
+                },
+                fontSize = 11.sp,
+                color = if (applyToPartner) c.teal else c.textSecondary,
+            )
+        }
+    }
+}
+
+@Composable
 private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     val sess = state.activeSession ?: return
@@ -1356,6 +1426,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
     val canMoveDown = !step.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
     var swapQuery by remember(step.id) { mutableStateOf("") }
     var swapCategory by remember(step.id) { mutableStateOf(if (isCardioStep) "Cardio" else "All") }
+    var applyToPartner by remember(step.id, state.partner.enabled) { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -1397,13 +1468,21 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
             }
         }
 
+        if (state.partner.enabled) {
+            PartnerScopeToggleBar(
+                partnerName = state.partner.name,
+                applyToPartner = applyToPartner,
+                onSelect = { applyToPartner = it },
+            )
+        }
+
         // Reorder & Busy Deferral Controls
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OutlinedButton(
-                onClick = { viewModel.moveStep(idx, idx - 1) },
+                onClick = { viewModel.moveStep(idx, idx - 1, syncToPartner = applyToPartner) },
                 enabled = canMoveUp,
                 shape = RoundedCornerShape(11.dp),
                 modifier = Modifier.weight(1f),
@@ -1416,7 +1495,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
                 )
             }
             OutlinedButton(
-                onClick = { viewModel.moveStep(idx, idx + 1) },
+                onClick = { viewModel.moveStep(idx, idx + 1, syncToPartner = applyToPartner) },
                 enabled = canMoveDown,
                 shape = RoundedCornerShape(11.dp),
                 modifier = Modifier.weight(1f),
@@ -1432,12 +1511,19 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
 
         if (sess.phase != "briefing" && idx == sess.currentStepIndex) {
             Button(
-                onClick = { viewModel.rerouteBusyCurrentStation() },
+                onClick = { viewModel.rerouteBusyCurrentStation(syncToPartner = applyToPartner) },
                 colors = ButtonDefaults.buttonColors(containerColor = c.warning, contentColor = c.bg),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Machine Busy? Save for Later & Route Next →", fontWeight = FontWeight.ExtraBold)
+                Text(
+                    if (state.partner.enabled && applyToPartner) {
+                        "Machine Busy? Route Both to Next →"
+                    } else {
+                        "Machine Busy? Save for Later & Route Next →"
+                    },
+                    fontWeight = FontWeight.ExtraBold,
+                )
             }
         }
 
@@ -1450,7 +1536,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
                     border = BorderStroke(1.dp, c.borderStrong),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { viewModel.swapStepStation(idx, prop.machine.id) },
+                        .clickable { viewModel.swapStepStation(idx, prop.machine.id, syncToPartner = applyToPartner) },
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -1530,7 +1616,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
                     border = BorderStroke(1.dp, if (alreadyInPlan) c.teal.copy(alpha = 0.5f) else c.border),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { viewModel.swapStepStation(idx, m.id) },
+                        .clickable { viewModel.swapStepStation(idx, m.id, syncToPartner = applyToPartner) },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
@@ -1561,7 +1647,12 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
                                 color = c.textSecondary,
                             )
                         }
-                        Text("Swap", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = c.accent)
+                        Text(
+                            if (state.partner.enabled && applyToPartner) "Swap Both" else "Swap",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = c.accent,
+                        )
                     }
                 }
             }
@@ -1583,7 +1674,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
             Text("Joint or Tendon Pain Protection", color = c.warning)
         }
         OutlinedButton(
-            onClick = { viewModel.compressShortOnTime() },
+            onClick = { viewModel.compressShortOnTime(syncToPartner = applyToPartner) },
             shape = RoundedCornerShape(11.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1613,6 +1704,7 @@ private fun ExtendWorkoutSheet(state: WeightsState, viewModel: WeightsViewModel)
     val c = LocalDeckColors.current
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
+    var applyToPartner by remember(state.partner.enabled) { mutableStateOf(true) }
     val inPlanIds = remember(state.activeSession?.steps) {
         state.activeSession?.steps?.map { it.stationId }?.toSet().orEmpty()
     }
@@ -1631,6 +1723,14 @@ private fun ExtendWorkoutSheet(state: WeightsState, viewModel: WeightsViewModel)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (state.partner.enabled) {
+            PartnerScopeToggleBar(
+                partnerName = state.partner.name,
+                applyToPartner = applyToPartner,
+                onSelect = { applyToPartner = it },
+            )
+        }
+
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -1680,10 +1780,10 @@ private fun ExtendWorkoutSheet(state: WeightsState, viewModel: WeightsViewModel)
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_bike", 10) }, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_bike", 10, syncToPartner = applyToPartner) }, modifier = Modifier.weight(1f)) {
                     Text("+10m Z2 Bike", fontSize = 12.sp)
                 }
-                OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_treadmill", 12) }, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = { viewModel.extendWorkoutWith("c_treadmill", 12, syncToPartner = applyToPartner) }, modifier = Modifier.weight(1f)) {
                     Text("+12m VO₂ Run", fontSize = 12.sp)
                 }
             }
@@ -1710,14 +1810,14 @@ private fun ExtendWorkoutSheet(state: WeightsState, viewModel: WeightsViewModel)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedButton(
-                                onClick = { viewModel.extendWorkoutWith(m.id, 10) },
+                                onClick = { viewModel.extendWorkoutWith(m.id, 10, syncToPartner = applyToPartner) },
                                 contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
                                 shape = RoundedCornerShape(9.dp),
                             ) {
                                 Text("+10m Z2", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.teal)
                             }
                             OutlinedButton(
-                                onClick = { viewModel.extendWorkoutWith(m.id, 12) },
+                                onClick = { viewModel.extendWorkoutWith(m.id, 12, syncToPartner = applyToPartner) },
                                 contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
                                 shape = RoundedCornerShape(9.dp),
                             ) {
@@ -1744,7 +1844,7 @@ private fun ExtendWorkoutSheet(state: WeightsState, viewModel: WeightsViewModel)
                     border = BorderStroke(1.dp, if (alreadyInPlan) c.teal.copy(alpha = 0.55f) else c.borderStrong),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { viewModel.extendWorkoutWith(m.id) },
+                        .clickable { viewModel.extendWorkoutWith(m.id, syncToPartner = applyToPartner) },
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),

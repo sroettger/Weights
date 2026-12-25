@@ -297,6 +297,9 @@ data class WorkoutSession(
     val steps: List<WorkoutStep> = emptyList(),
     val bpmSamples: List<Int> = emptyList(),
     val activeGroupSecret: String? = null,
+    val planRevision: Long = 0L,
+    val planChangeOrigin: String = "",
+    val planChangeNote: String = "",
     val tweaks: SessionTweaks = SessionTweaks(),
 )
 

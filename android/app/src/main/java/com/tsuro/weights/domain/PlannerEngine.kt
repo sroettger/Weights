@@ -1,5 +1,6 @@
 package com.tsuro.weights.domain
 
+import com.tsuro.weights.data.LivePartnerSnapshot
 import com.tsuro.weights.model.AthleteProfile
 import com.tsuro.weights.model.FloorOverride
 import com.tsuro.weights.model.LiftHistoryPoint
@@ -608,7 +609,7 @@ object PlannerEngine {
 
         val loadDelta = (tw.loadStepDelta + if (tw.feelStrong) 1 else 0).coerceIn(-3, 3)
         fun buildLift(m: GymMachine): WorkoutStep {
-            val step = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, targetMin, activePains)
+            val step = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, targetMin, activePains, partnerMode = state.partner.enabled)
             if (loadDelta == 0 || m.loadType == "bodyweight") return step
             return step.copy(
                 sets = step.sets.map { s ->
@@ -1254,6 +1255,9 @@ object PlannerEngine {
                 busyIds = old.busyIds,
                 bpmSamples = old.bpmSamples,
                 activeGroupSecret = old.activeGroupSecret,
+                planRevision = old.planRevision,
+                planChangeOrigin = old.planChangeOrigin,
+                planChangeNote = old.planChangeNote,
                 feedbackNote = old.feedbackNote,
             )
         }
@@ -1297,6 +1301,9 @@ object PlannerEngine {
             busyIds = old.busyIds,
             bpmSamples = old.bpmSamples,
             activeGroupSecret = old.activeGroupSecret,
+            planRevision = old.planRevision,
+            planChangeOrigin = old.planChangeOrigin,
+            planChangeNote = old.planChangeNote,
             feedbackNote = old.feedbackNote,
         )
     }
@@ -1309,6 +1316,7 @@ object PlannerEngine {
         rustMult: Double = 1.0,
         targetMinutes: Int = 45,
         activePains: Set<String> = emptySet(),
+        partnerMode: Boolean = false,
     ): WorkoutStep {
         val primaryGoalId = ScienceEngine.derivePrimaryGoalId(ScienceEngine.normalizeAthleteGoals(athlete))
         val goalProfile = ScienceEngine.GOAL_PROFILES[primaryGoalId] ?: ScienceEngine.GOAL_PROFILES.getValue("max_strength")
@@ -1396,26 +1404,61 @@ object PlannerEngine {
             }
         }
 
-        // Warm-up ramp sets for heavy compounds (collapse to 1 warm-up whenever WU 1 & WU 2 aren't meaningfully separated)
+        // Warm-up ramp sets for heavy compounds (balance warm-up intensity against plate-changing effort;
+        // collapse to 1 clean warm-up whenever WU 1 & WU 2 aren't meaningfully separated or require fussy plate stripping)
         val totalWorkMechanical = ScienceEngine.totalMechanicalKg(machine, workingKg)
         if (machine.compound && machine.loadType != "bodyweight" && totalWorkMechanical >= 25.0) {
-            val wantTwoWarmups = !meso.deload && (repMax <= 7 || totalWorkMechanical >= 65.0)
-            val wu1Cand = ScienceEngine.snapMachineLoadKg(
-                machine,
-                ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.50),
-                mainPinOnly = true,
-            )
-            val wu2Cand = ScienceEngine.snapMachineLoadKg(
-                machine,
-                ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.75),
-                mainPinOnly = true,
-            )
+            val isPlateLoaded = machine.loadType == "plate_per_side"
+            val wantTwoWarmups = !meso.deload && when {
+                partnerMode && isPlateLoaded -> totalWorkMechanical >= 120.0
+                else -> repMax <= 7 || totalWorkMechanical >= 65.0
+            }
+            val wu1Cand = if (isPlateLoaded) {
+                ScienceEngine.choosePlateFriendlyWarmupKg(
+                    machine = machine,
+                    workingPerSideKg = workingKg,
+                    targetFraction = 0.50,
+                    partnerMode = partnerMode,
+                )
+            } else {
+                ScienceEngine.snapMachineLoadKg(
+                    machine,
+                    ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.50),
+                    mainPinOnly = true,
+                )
+            }
+            val wu2Cand = if (isPlateLoaded) {
+                ScienceEngine.choosePlateFriendlyWarmupKg(
+                    machine = machine,
+                    workingPerSideKg = workingKg,
+                    targetFraction = 0.75,
+                    partnerMode = partnerMode,
+                    minPerSideKg = wu1Cand,
+                )
+            } else {
+                ScienceEngine.snapMachineLoadKg(
+                    machine,
+                    ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.75),
+                    mainPinOnly = true,
+                )
+            }
             val wu1Mech = ScienceEngine.totalMechanicalKg(machine, wu1Cand)
             val wu2Mech = ScienceEngine.totalMechanicalKg(machine, wu2Cand)
+            val wu2ExtraPlateEffort = if (isPlateLoaded) {
+                val baseDirect = ScienceEngine.plateChangeEffort(wu1Cand, workingKg)
+                max(
+                    0.0,
+                    ScienceEngine.plateChangeEffort(wu1Cand, wu2Cand) +
+                        ScienceEngine.plateChangeEffort(wu2Cand, workingKg) - baseDirect,
+                )
+            } else {
+                0.0
+            }
             val hasRealTwoStepRamp = wantTwoWarmups &&
                 (wu2Mech - wu1Mech) >= 7.0 &&
                 (totalWorkMechanical - wu2Mech) >= 7.0 &&
-                (totalWorkMechanical - wu1Mech) >= 18.0
+                (totalWorkMechanical - wu1Mech) >= 18.0 &&
+                !(isPlateLoaded && wu2ExtraPlateEffort > 0.1 && totalWorkMechanical < 90.0)
 
             if (hasRealTwoStepRamp) {
                 appendSet(
@@ -1449,8 +1492,17 @@ object PlannerEngine {
                     switchRest = 15,
                 )
             } else {
-                val wuDisp = ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.58)
-                val wuKg = ScienceEngine.snapMachineLoadKg(machine, wuDisp, mainPinOnly = true)
+                val wuKg = if (isPlateLoaded) {
+                    ScienceEngine.choosePlateFriendlyWarmupKg(
+                        machine = machine,
+                        workingPerSideKg = workingKg,
+                        targetFraction = 0.58,
+                        partnerMode = partnerMode,
+                    )
+                } else {
+                    val wuDisp = ScienceEngine.displayedFromTotalKg(machine, totalWorkMechanical * 0.58)
+                    ScienceEngine.snapMachineLoadKg(machine, wuDisp, mainPinOnly = true)
+                }
                 appendSet(
                     LiftSet(
                         kind = "warmup",
@@ -1689,6 +1741,9 @@ object PlannerEngine {
         matchPartnerSets: Boolean = true,
         partnerCardioMode: String = "zone2",
         partnerCardioMin: Int = 12,
+        partnerPlanVersion: Long = 0L,
+        partnerPlanOrigin: String = "",
+        partnerPlanChangeNote: String = "",
         nowMs: Long = System.currentTimeMillis(),
     ): WorkoutSession {
         val validMachines = partnerStationIds.mapNotNull { FloorCatalog.getMachineById(it) }
@@ -1707,9 +1762,8 @@ object PlannerEngine {
         val rustMult = if (hoursSinceLast > 14 * 24.0) 0.96 else 1.0
 
         val old = state.activeSession
-        val keptByStation = old?.steps
+        val keptSteps = old?.steps
             ?.filter { it.done || it.sets.any { s -> s.done } }
-            ?.associateBy { it.stationId }
             .orEmpty()
 
         val firstCardioIdx = validMachines.indexOfFirst { it.loadType == "cardio" }
@@ -1717,7 +1771,10 @@ object PlannerEngine {
         val effectiveTargetMin = sharedMaxMinutes?.coerceIn(MIN_SESSION_MIN, MAX_SESSION_MIN) ?: athlete.targetMinutes
 
         val builtSteps = validMachines.mapIndexed { idx, m ->
-            val kept = keptByStation[m.id]
+            val isWarmup = m.loadType == "cardio" && idx == 0 && idx == firstCardioIdx && validMachines.size > 1
+            val kept = keptSteps.firstOrNull { st ->
+                st.stationId == m.id && if (m.loadType == "cardio") (st.type == "warmup") == isWarmup else st.type == "lift"
+            }
             if (kept != null) {
                 if (!kept.done && kept.type == "lift") {
                     val desiredSets = when {
@@ -1730,7 +1787,6 @@ object PlannerEngine {
                     kept
                 }
             } else if (m.loadType == "cardio") {
-                val isWarmup = idx == 0 && idx == firstCardioIdx && validMachines.size > 1
                 if (isWarmup) {
                     WorkoutStep(
                         id = "step_wu_${UUID.randomUUID().toString().take(8)}",
@@ -1751,7 +1807,16 @@ object PlannerEngine {
                     buildZone2Step(m, partnerCardioMin.coerceIn(6, 35))
                 }
             } else {
-                val baseLift = buildLiftStepForMachine(m, athlete, meso, readiness, rustMult, effectiveTargetMin, activePains)
+                val baseLift = buildLiftStepForMachine(
+                    machine = m,
+                    athlete = athlete,
+                    meso = meso,
+                    readiness = readiness,
+                    rustMult = rustMult,
+                    targetMinutes = effectiveTargetMin,
+                    activePains = activePains,
+                    partnerMode = true,
+                )
                 val desiredSets = when {
                     fixedSetsPerLift != null -> fixedSetsPerLift
                     matchPartnerSets && partnerSetCounts[m.id] != null -> partnerSetCounts[m.id]
@@ -1851,11 +1916,14 @@ object PlannerEngine {
         val matchedSetMap = finalSteps
             .filter { it.type == "lift" }
             .associate { st -> st.stationId to countWorkRounds(st) }
-        val firstUndoneIdx = finalSteps.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: 0
+        val inProgressIdx = finalSteps.indexOfFirst { !it.done && it.sets.any { s -> s.done } }.takeIf { it >= 0 }
+        val firstUndoneIdx = inProgressIdx ?: finalSteps.indexOfFirst { !it.done }.takeIf { it >= 0 } ?: 0
         val keepActivePhase = old != null && old.phase != "briefing" && old.phase != "summary"
         val finalEstMin = estimateSessionMinutes(finalSteps)
         val totalMatchedWorkSets = matchedSetMap.values.sum()
         val adaptationNote = when {
+            partnerPlanChangeNote.isNotBlank() ->
+                "${partnerProfile.name}: $partnerPlanChangeNote"
             sharedMaxMinutes != null ->
                 "Synced with ${partnerProfile.name} · ${sharedMaxMinutes}m cap ($totalMatchedWorkSets shared sets, your own weights)"
             matchPartnerSets && partnerSetCounts.isNotEmpty() ->
@@ -1891,6 +1959,9 @@ object PlannerEngine {
             adaptations = listOf(adaptationNote),
             steps = finalSteps,
             activeGroupSecret = pairSecret.ifBlank { null },
+            planRevision = partnerPlanVersion,
+            planChangeOrigin = partnerPlanOrigin,
+            planChangeNote = partnerPlanChangeNote,
             tweaks = SessionTweaks(
                 durationMin = sharedMaxMinutes,
                 splitId = tpl?.id,
@@ -1898,6 +1969,61 @@ object PlannerEngine {
                 setCountOverrides = if (matchPartnerSets || sharedMaxMinutes != null || fixedSetsPerLift != null) matchedSetMap else emptyMap(),
             ),
         )
+    }
+
+    /**
+     * Returns true ONLY when the partner's remaining workout plan genuinely differs from [mySession]
+     * and has not already been acknowledged via [syncedPlanVersion] / [WorkoutSession.planRevision].
+     * Never triggers when a partner finishes a station, advances ahead, finishes their workout, or is on another day's briefing.
+     */
+    fun hasPartnerPlanDiverged(
+        mySession: WorkoutSession,
+        snap: LivePartnerSnapshot,
+        syncedPlanVersion: Long,
+    ): Boolean {
+        if (snap.phase == "finished" || snap.phase == "summary") return false
+        if (mySession.phase != "briefing" && snap.phase == "briefing") return false
+        if (snap.planStationIds.isEmpty()) return false
+
+        val knownVersion = max(syncedPlanVersion, mySession.planRevision)
+        if (knownVersion > 0L && snap.planVersion <= knownVersion) return false
+
+        val myDoneIds = mySession.steps.filter { it.done }.map { it.stationId }.toSet()
+        val myUndoneIds = mySession.steps
+            .filter { !it.done }
+            .map { it.stationId }
+        val partnerRelevantIds = if (mySession.phase == "briefing") {
+            snap.planStationIds
+        } else {
+            snap.planStationIds.filterNot { it in myDoneIds }
+        }
+        val stationsDiffer = partnerRelevantIds != myUndoneIds
+
+        val mySetCounts = mySession.steps
+            .filter { it.type == "lift" && !it.done }
+            .associate { st -> st.stationId to countWorkRounds(st) }
+        val setsDiffer = snap.planSetCounts.isNotEmpty() && mySetCounts.any { (stId, mySets) ->
+            val pSets = snap.planSetCounts[stId]
+            pSets != null && pSets != mySets
+        }
+        return stationsDiffer || setsDiffer
+    }
+
+    /**
+     * Returns true when an incoming partner snapshot carries a newer explicit shared plan edit
+     * originated by the partner (not echoed from [localDeviceId]) that can be auto-applied without prompting.
+     */
+    fun canAutoApplyPartnerPlan(
+        mySession: WorkoutSession,
+        snap: LivePartnerSnapshot,
+        localDeviceId: String,
+        syncedPlanVersion: Long,
+    ): Boolean {
+        if (snap.planVersion <= 0L) return false
+        if (snap.planOrigin.isBlank() || snap.planOrigin == localDeviceId) return false
+        val knownVersion = max(syncedPlanVersion, mySession.planRevision)
+        if (snap.planVersion <= knownVersion) return false
+        return hasPartnerPlanDiverged(mySession, snap, syncedPlanVersion)
     }
 
     /** Rough minutes a station would take today (used when restoring a removed station). */
@@ -2329,7 +2455,19 @@ object PlannerEngine {
                 targetHrZone = hrZone,
             )
         } else {
-            buildLiftStepForMachine(machine, state.athlete, meso, session.readiness)
+            buildLiftStepForMachine(
+                machine = machine,
+                athlete = state.athlete,
+                meso = meso,
+                readiness = session.readiness,
+                partnerMode = state.partner.enabled,
+            )
+        }.let { built ->
+            if (state.partner.enabled) {
+                attachCoLocatedPartnerSteps(listOf(built), state.partner, state.floorOverrides).first()
+            } else {
+                built
+            }
         }
         val oldName = oldStep.stationName
         list[stepIndex] = newStep
@@ -2440,7 +2578,19 @@ object PlannerEngine {
                 targetHrZone = if (isVo2) "Z4" else "Z2",
             )
         } else {
-            buildLiftStepForMachine(machine, state.athlete, meso, session.readiness)
+            buildLiftStepForMachine(
+                machine = machine,
+                athlete = state.athlete,
+                meso = meso,
+                readiness = session.readiness,
+                partnerMode = state.partner.enabled,
+            )
+        }.let { built ->
+            if (state.partner.enabled) {
+                attachCoLocatedPartnerSteps(listOf(built), state.partner, state.floorOverrides).first()
+            } else {
+                built
+            }
         }
         val list = session.steps.toMutableList()
         // Insert lifts before final cardio finisher if session isn't already in summary

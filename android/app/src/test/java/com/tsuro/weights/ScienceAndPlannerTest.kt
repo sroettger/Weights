@@ -1648,4 +1648,242 @@ class ScienceAndPlannerTest {
         assertTrue(ScienceEngine.describeMachineSetupLoad(ghd, 0.0).contains("Bodyweight"))
         assertTrue(ScienceEngine.describeMachineSetupLoad(ghd, 12.5).contains("10 + 2.5 kg"))
     }
+
+    @Test
+    fun testPlateChangeEffortWarmupsSoloAndPartnerMode() {
+        val now = 1_797_400_000_000L
+        val smithIncline = FloorCatalog.getMachineById("m_smith_incline")!!
+        val bbBench = FloorCatalog.getMachineById("m_bb_bench")!!
+        val bbSquat = FloorCatalog.getMachineById("m_bb_squat")!!
+        val readiness = ScienceEngine.evaluateReadiness(AthleteProfile(onboarded = true, sleepHours = 7.5), now)
+        val mesoW2 = ScienceEngine.getMesocyclePhase(
+            AthleteProfile(onboarded = true, goals = listOf("max_strength"), mesocycle = com.tsuro.weights.model.MesocycleState(week = 2)),
+        )
+
+        // 1. Smith Incline @ 5, 7.5, or 10 kg/side should warm up at 0 kg/side (empty bar), NOT fussy 2.5 kg/side plates
+        for (workSide in listOf(5.0, 7.5, 10.0)) {
+            val wu = ScienceEngine.choosePlateFriendlyWarmupKg(smithIncline, workSide, targetFraction = 0.58, partnerMode = false)
+            assertEquals("Smith Incline @ $workSide kg/side should warm up with empty bar (0 kg/side)", 0.0, wu, 0.01)
+        }
+        val smithAthlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            sleepHours = 7.5,
+            mesocycle = com.tsuro.weights.model.MesocycleState(week = 2),
+            lifts = mapOf(
+                "m_smith_incline" to LiftRecord(
+                    e1rm = ScienceEngine.estimate1RM(ScienceEngine.totalMechanicalKg(smithIncline, 7.5), 10, 2),
+                    tareKg = smithIncline.tareKg,
+                    lastWeight = 7.5,
+                    lastWorkingKg = 7.5,
+                    lastRepMax = 10,
+                    calibrated = true,
+                    lastAt = now - 2 * 86_400_000L,
+                ),
+            ),
+        )
+        val smithStep = PlannerEngine.buildLiftStepForMachine(smithIncline, smithAthlete, mesoW2, readiness, partnerMode = false)
+        val smithWarmups = smithStep.sets.filter { it.kind == "warmup" }
+        assertEquals(1, smithWarmups.size)
+        assertEquals("Smith Incline @ 7.5 kg/side should warm up at 0 kg/side", 0.0, smithWarmups.first().weightKg, 0.01)
+
+        // 2. Barbell Bench @ 25 kg/side (20 + 5): solo gets a 2-step zero-strip ramp 0 -> 20 -> 25;
+        //    Partner Mode collapses it to 1 clean empty-bar warm-up (0 -> 25) to avoid extra plate swaps between partners.
+        val benchAthlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            sleepHours = 7.5,
+            mesocycle = com.tsuro.weights.model.MesocycleState(week = 2),
+            lifts = mapOf(
+                "m_bb_bench" to LiftRecord(
+                    e1rm = ScienceEngine.estimate1RM(ScienceEngine.totalMechanicalKg(bbBench, 25.0), 10, 2),
+                    tareKg = bbBench.tareKg,
+                    lastWeight = 25.0,
+                    lastWorkingKg = 25.0,
+                    lastRepMax = 10,
+                    calibrated = true,
+                    lastAt = now - 2 * 86_400_000L,
+                ),
+            ),
+        )
+        val benchSolo = PlannerEngine.buildLiftStepForMachine(bbBench, benchAthlete, mesoW2, readiness, partnerMode = false)
+        val benchSoloWus = benchSolo.sets.filter { it.kind == "warmup" }
+        assertEquals("Solo Bench @ 25 kg/side should use 2 zero-strip warm-ups", 2, benchSoloWus.size)
+        assertEquals(0.0, benchSoloWus[0].weightKg, 0.01)
+        assertEquals(20.0, benchSoloWus[1].weightKg, 0.01)
+
+        val benchPartner = PlannerEngine.buildLiftStepForMachine(bbBench, benchAthlete, mesoW2, readiness, partnerMode = true)
+        val benchPartnerWus = benchPartner.sets.filter { it.kind == "warmup" }
+        assertEquals("Partner Mode Bench @ 25 kg/side should collapse to 1 low-effort warm-up", 1, benchPartnerWus.size)
+        assertEquals(0.0, benchPartnerWus[0].weightKg, 0.01)
+
+        // 3. Heavy Barbell Squat @ 50 kg/side (120 kg total, plates 20+20+10) keeps 2 zero-strip warm-ups (20 -> 40) even in Partner Mode
+        val squatAthlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            sleepHours = 7.5,
+            mesocycle = com.tsuro.weights.model.MesocycleState(week = 2),
+            lifts = mapOf(
+                "m_bb_squat" to LiftRecord(
+                    e1rm = ScienceEngine.estimate1RM(ScienceEngine.totalMechanicalKg(bbSquat, 50.0), 10, 2),
+                    tareKg = bbSquat.tareKg,
+                    lastWeight = 50.0,
+                    lastWorkingKg = 50.0,
+                    lastRepMax = 10,
+                    calibrated = true,
+                    lastAt = now - 2 * 86_400_000L,
+                ),
+            ),
+        )
+        val squatPartner = PlannerEngine.buildLiftStepForMachine(bbSquat, squatAthlete, mesoW2, readiness, partnerMode = true)
+        val squatPartnerWus = squatPartner.sets.filter { it.kind == "warmup" }
+        assertEquals("Heavy Squat (120 kg total) keeps 2 zero-strip warm-ups in Partner Mode", 2, squatPartnerWus.size)
+        assertEquals(20.0, squatPartnerWus[0].weightKg, 0.01)
+        assertEquals(40.0, squatPartnerWus[1].weightKg, 0.01)
+    }
+
+    @Test
+    fun testPartnerSyncPlanRevisionNoFalseNagsAndAutoApply() {
+        val now = 1_797_500_000_000L
+        val client = GoogleCloudSyncClient()
+        val friend = com.tsuro.weights.model.FriendEntry(
+            id = "fr_test",
+            name = "Yoshimi",
+            email = "y@example.com",
+            pairSecret = "SECRET123456",
+        )
+        val mySteps = listOf(
+            WorkoutStep(
+                id = "s1",
+                type = "lift",
+                stationId = "m_lat_pull",
+                stationName = "Lat Pulldown",
+                done = true,
+                sets = listOf(
+                    LiftSet(kind = "work", setIndex = 1, done = true, actualReps = 8, weightKg = 60.0),
+                    LiftSet(kind = "work", setIndex = 2, done = true, actualReps = 8, weightKg = 60.0),
+                ),
+            ),
+            WorkoutStep(
+                id = "s2",
+                type = "lift",
+                stationId = "m_chest_press",
+                stationName = "Chest Press",
+                done = false,
+                sets = listOf(
+                    LiftSet(kind = "work", setIndex = 1, done = false, weightKg = 40.0),
+                    LiftSet(kind = "work", setIndex = 2, done = false, weightKg = 40.0),
+                ),
+            ),
+            WorkoutStep(
+                id = "s3",
+                type = "lift",
+                stationId = "m_low_row",
+                stationName = "Low Row",
+                done = false,
+                sets = listOf(
+                    LiftSet(kind = "work", setIndex = 1, done = false, weightKg = 45.0),
+                    LiftSet(kind = "work", setIndex = 2, done = false, weightKg = 45.0),
+                ),
+            ),
+        )
+        val mySess = com.tsuro.weights.model.WorkoutSession(
+            id = "sess_partner_test",
+            phase = "active",
+            currentStepIndex = 1,
+            steps = mySteps,
+            planRevision = 1000L,
+            planChangeOrigin = "dev_me",
+            planChangeNote = "",
+        )
+        val partnerState = WeightsState(
+            updatedAt = now + 99_999L, // updatedAt changes on every set logged, must NOT leak into planVersion
+            athlete = AthleteProfile(onboarded = true, name = "Yoshimi"),
+            partner = com.tsuro.weights.model.PartnerProfile(enabled = true, name = "Stephen", pairSecret = "SECRET123456"),
+            partnerSync = com.tsuro.weights.model.PartnerSyncMeta(deviceId = "dev_partner"),
+            activeSession = mySess.copy(
+                currentStepIndex = 2, // Partner moved ahead to Low Row!
+                planRevision = 1000L,
+                planChangeOrigin = "dev_me",
+            ),
+        )
+
+        // 1. encodePartnerSnapshotJson uses planRevision (1000L), NOT updatedAt, and parses back cleanly
+        val json = client.encodePartnerSnapshotJson(partnerState, nowMs = now)
+        val snapAhead = client.parsePartnerSnapshotJson(json, friend, localDeviceId = "dev_me")!!
+        assertEquals(1000L, snapAhead.planVersion)
+        assertEquals("m_low_row", snapAhead.stationId)
+        assertFalse(
+            "Partner simply advancing to the next station must NOT trigger Match nag",
+            PlannerEngine.hasPartnerPlanDiverged(mySess, snapAhead, syncedPlanVersion = 1000L),
+        )
+        assertFalse(
+            "Same planRevision must NOT trigger auto-apply",
+            PlannerEngine.canAutoApplyPartnerPlan(mySess, snapAhead, localDeviceId = "dev_me", syncedPlanVersion = 1000L),
+        )
+
+        // 2. Partner finishes workout -> phaseOverride = "finished" never triggers Match nag
+        val finishedJson = client.encodePartnerSnapshotJson(partnerState, nowMs = now, phaseOverride = "finished")
+        val snapFinished = client.parsePartnerSnapshotJson(finishedJson, friend, localDeviceId = "dev_me")!!
+        assertEquals("finished", snapFinished.phase)
+        assertFalse(
+            "Finished partner must never trigger Match nag",
+            PlannerEngine.hasPartnerPlanDiverged(mySess, snapFinished, syncedPlanVersion = 0L),
+        )
+
+        // 3. Partner opens tomorrow's briefing while we are still active -> never triggers Match nag
+        val snapNextDayBriefing = snapAhead.copy(
+            phase = "briefing",
+            planVersion = 2000L,
+            planOrigin = "dev_partner",
+            planStationIds = listOf("m_leg_press", "m_leg_curl"),
+        )
+        assertFalse(
+            "Partner's next-day briefing while we are mid-workout must never trigger Match nag",
+            PlannerEngine.hasPartnerPlanDiverged(mySess, snapNextDayBriefing, syncedPlanVersion = 1000L),
+        )
+
+        // 4. Partner explicitly swaps Low Row -> Pull-Up with "Change for both" ON -> auto-applies cleanly,
+        //    and echoing back with same planVersion + planOrigin never ping-pongs!
+        val snapSharedSwap = snapAhead.copy(
+            phase = "active",
+            planVersion = 2000L,
+            planOrigin = "dev_partner",
+            planChangeNote = "Swapped Low Row → Pull-Up",
+            planStationIds = listOf("m_lat_pull", "m_chest_press", "m_pullup"),
+            planSetCounts = mapOf("m_lat_pull" to 2, "m_chest_press" to 2, "m_pullup" to 2),
+        )
+        assertTrue(
+            "New explicit shared edit from partner should auto-apply",
+            PlannerEngine.canAutoApplyPartnerPlan(mySess, snapSharedSwap, localDeviceId = "dev_me", syncedPlanVersion = 1000L),
+        )
+        assertFalse(
+            "Echoed edit carrying our own deviceId as planOrigin must NEVER ping-pong",
+            PlannerEngine.canAutoApplyPartnerPlan(mySess, snapSharedSwap.copy(planOrigin = "dev_me"), localDeviceId = "dev_me", syncedPlanVersion = 1000L),
+        )
+        val autoApplied = PlannerEngine.buildSyncedPartnerSession(
+            state = WeightsState(
+                athlete = AthleteProfile(onboarded = true, name = "Stephen"),
+                activeSession = mySess,
+            ),
+            partnerName = snapSharedSwap.friendName,
+            pairSecret = snapSharedSwap.pairSecret,
+            partnerSplitId = snapSharedSwap.splitId,
+            partnerSplitName = snapSharedSwap.splitName,
+            partnerStationIds = snapSharedSwap.planStationIds,
+            partnerSetCounts = snapSharedSwap.planSetCounts,
+            partnerPlanVersion = snapSharedSwap.planVersion,
+            partnerPlanOrigin = snapSharedSwap.planOrigin,
+            partnerPlanChangeNote = snapSharedSwap.planChangeNote,
+            nowMs = now,
+        )
+        assertEquals(2000L, autoApplied.planRevision)
+        assertEquals("dev_partner", autoApplied.planChangeOrigin)
+        assertTrue("Already-done step (Lat Pulldown) must stay done", autoApplied.steps[0].done)
+        assertEquals("m_pullup", autoApplied.steps[2].stationId)
+        assertFalse(
+            "After auto-applying, divergence must be false immediately",
+            PlannerEngine.hasPartnerPlanDiverged(autoApplied, snapSharedSwap, syncedPlanVersion = 2000L),
+        )
+    }
 }

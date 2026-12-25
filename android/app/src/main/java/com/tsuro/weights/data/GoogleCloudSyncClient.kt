@@ -74,6 +74,8 @@ data class LivePartnerSnapshot(
     val cardioMode: String = "zone2",
     val cardioMin: Int = 12,
     val planVersion: Long = 0L,
+    val planOrigin: String = "",
+    val planChangeNote: String = "",
     val timestampMs: Long,
 )
 
@@ -386,14 +388,24 @@ class GoogleCloudSyncClient(
             }
         }
 
-    fun encodePartnerSnapshotJson(state: WeightsState, nowMs: Long = System.currentTimeMillis()): String {
+    fun encodePartnerSnapshotJson(
+        state: WeightsState,
+        nowMs: Long = System.currentTimeMillis(),
+        phaseOverride: String? = null,
+    ): String {
         val sess = state.activeSession
         val stepIdx = sess?.currentStepIndex ?: 0
         val curStep = sess?.steps?.getOrNull(stepIdx)
         val workSets = curStep?.sets?.filter { it.kind == "work" }.orEmpty()
-        val setsDone = workSets.count { it.done }
-        val setsTotal = workSets.size
-        val restEndMs = if (state.timer.running && state.timer.mode == "rest" && !state.timer.paused) {
+        val isUni = workSets.any { it.side.isNotBlank() }
+        val setsDone = if (isUni) {
+            workSets.groupBy { it.setIndex }.count { (_, pair) -> pair.all { it.done } }
+        } else {
+            workSets.count { it.done }
+        }
+        val setsTotal = if (curStep != null) com.tsuro.weights.domain.PlannerEngine.countWorkRounds(curStep) else 0
+        val effectivePhase = phaseOverride ?: (sess?.phase ?: "briefing")
+        val restEndMs = if (effectivePhase == "resting" && state.timer.running && state.timer.mode == "rest" && !state.timer.paused) {
             state.timer.endTime
         } else {
             null
@@ -409,7 +421,10 @@ class GoogleCloudSyncClient(
         val cardioStep = sess?.steps?.lastOrNull { it.type == "cardio" }
         val cardioMode = cardioStep?.cardioMode?.ifBlank { "zone2" } ?: "zone2"
         val cardioMin = ((cardioStep?.durationSec ?: (12 * 60)) / 60).coerceIn(5, 45)
-        val planVersion = state.updatedAt.takeIf { it > 0L } ?: (sess?.createdAt ?: nowMs)
+        // planVersion only changes on explicit plan edits (swaps, reorders, set count changes, sync) — never on logging a set!
+        val planVersion = sess?.planRevision ?: 0L
+        val planOrigin = sess?.planChangeOrigin.orEmpty()
+        val planChangeNote = sess?.planChangeNote.orEmpty()
 
         return buildString {
             append("{")
@@ -419,7 +434,7 @@ class GoogleCloudSyncClient(
             append("\"name\":${WeightsJson.encodeToString(state.athlete.name)},")
             append("\"splitId\":${WeightsJson.encodeToString(sess?.splitId ?: "")},")
             append("\"split\":${WeightsJson.encodeToString(sess?.splitName ?: "")},")
-            append("\"phase\":${WeightsJson.encodeToString(sess?.phase ?: "briefing")},")
+            append("\"phase\":${WeightsJson.encodeToString(effectivePhase)},")
             append("\"step\":$stepIdx,")
             append("\"stationId\":${WeightsJson.encodeToString(curStep?.stationId ?: "")},")
             append("\"stationName\":${WeightsJson.encodeToString(curStep?.stationName ?: "")},")
@@ -434,6 +449,8 @@ class GoogleCloudSyncClient(
             append("\"cardioMode\":${WeightsJson.encodeToString(cardioMode)},")
             append("\"cardioMin\":$cardioMin,")
             append("\"planVersion\":$planVersion,")
+            if (planOrigin.isNotBlank()) append("\"planOrigin\":${WeightsJson.encodeToString(planOrigin)},")
+            if (planChangeNote.isNotBlank()) append("\"planChangeNote\":${WeightsJson.encodeToString(planChangeNote)},")
             append("\"ts\":$nowMs")
             append("}")
         }
@@ -483,23 +500,35 @@ class GoogleCloudSyncClient(
             sharedTimeMin = inner["sharedTimeMin"]?.jsonPrimitive?.intOrNull,
             cardioMode = inner["cardioMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "zone2" },
             cardioMin = inner["cardioMin"]?.jsonPrimitive?.intOrNull ?: 12,
-            planVersion = inner["planVersion"]?.jsonPrimitive?.longOrNull ?: ts,
+            planVersion = inner["planVersion"]?.jsonPrimitive?.longOrNull ?: 0L,
+            planOrigin = inner["planOrigin"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            planChangeNote = inner["planChangeNote"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             timestampMs = ts,
         )
     }
 
-    suspend fun publishPartnerSnapshot(pairSecret: String, state: WeightsState): Boolean = withContext(Dispatchers.IO) {
+    suspend fun publishPartnerSnapshot(
+        pairSecret: String,
+        state: WeightsState,
+        phaseOverride: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         val topicId = deriveGroupTopicId(pairSecret)
         if (topicId.isBlank()) return@withContext false
-        val snapJson = encodePartnerSnapshotJson(state)
+        val snapJson = encodePartnerSnapshotJson(state, phaseOverride = phaseOverride)
         val encrypted = encryptPartnerPayload(pairSecret, snapJson)
-        val req = Request.Builder()
-            .url("https://ntfy.sh/$topicId")
-            .post(encrypted.toRequestBody("text/plain; charset=utf-8".toMediaType()))
-            .build()
-        runCatching {
-            http.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+        val body = encrypted.toRequestBody("text/plain; charset=utf-8".toMediaType())
+        for (attempt in 0..1) {
+            val req = Request.Builder()
+                .url("https://ntfy.sh/$topicId")
+                .post(body)
+                .build()
+            val ok = runCatching {
+                http.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (ok) return@withContext true
+            if (attempt == 0) kotlinx.coroutines.delay(1200L)
+        }
+        false
     }
 
     suspend fun pollFriendSnapshots(

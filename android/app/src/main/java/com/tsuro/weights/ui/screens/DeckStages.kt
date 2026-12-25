@@ -46,13 +46,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -598,12 +601,16 @@ fun BriefingStage(
         }
 
         // Live 2-Phone Partner Sync Banner (shows immediately when your partner is active or Partner Mode is ON)
+        val partnerFinished = activePartnerSnap != null &&
+            (activePartnerSnap.phase == "finished" || activePartnerSnap.phase == "summary")
         if (activePartnerSnap != null || state.partner.enabled) {
             Surface(
                 shape = RoundedCornerShape(13.dp),
-                color = if (planMatchesPartner) c.successSoft else c.tealSoft,
-                border = BorderStroke(1.dp, if (planMatchesPartner) c.success else c.teal),
-                modifier = Modifier.fillMaxWidth(),
+                color = if (planMatchesPartner || partnerFinished) c.successSoft else c.tealSoft,
+                border = BorderStroke(1.dp, if (planMatchesPartner || partnerFinished) c.success else c.teal),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.refreshPartnerSnapshots(userInitiated = true) },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -612,6 +619,8 @@ fun BriefingStage(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         val headline = when {
+                            partnerFinished && activePartnerSnap != null ->
+                                "✅ ${activePartnerSnap.friendName} finished today's workout"
                             planMatchesPartner && activePartnerSnap != null ->
                                 "🟢 Synced w/ ${activePartnerSnap.friendName} · Same ${myPlanIds.size} stations & $myTotalSets sets"
                             activePartnerSnap?.sharedTimeMin != null ->
@@ -624,6 +633,8 @@ fun BriefingStage(
                                 "👥 Partner Mode (${state.partner.name}) · Broadcasting ${myPlanIds.size} stations ($myTotalSets sets · ~${sess.estimatedMin}m)"
                         }
                         val sub = when {
+                            partnerFinished && activePartnerSnap != null ->
+                                "Completed ${activePartnerSnap.splitName.ifBlank { "workout" }} · Tap to refresh"
                             planMatchesPartner && activePartnerSnap != null -> {
                                 val stLabel = activePartnerSnap.stationName.ifBlank { "Step ${activePartnerSnap.stepIndex + 1}" }
                                 "Your own weights · ~${sess.estimatedMin}m · ${activePartnerSnap.friendName} is on $stLabel"
@@ -641,7 +652,7 @@ fun BriefingStage(
                             text = headline,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (planMatchesPartner) c.success else c.teal,
+                            color = if (planMatchesPartner || partnerFinished) c.success else c.teal,
                         )
                         Text(
                             text = sub,
@@ -649,7 +660,7 @@ fun BriefingStage(
                             color = c.textSecondary,
                         )
                     }
-                    if (activePartnerSnap != null && !planMatchesPartner && activePartnerSnap.planStationIds.isNotEmpty()) {
+                    if (activePartnerSnap != null && !partnerFinished && !planMatchesPartner && activePartnerSnap.planStationIds.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))
                         val openPacingPrompt = hasBigPacingDiff && activePartnerSnap.sharedTimeMin == null
                         Button(
@@ -1371,44 +1382,52 @@ fun ActiveDeckStage(
                     }
                 }
 
-                // Live 2-Phone Partner Strip (real station, set/rest status, and 1-tap sync if plan changed)
+                // Live 2-Phone Partner Strip (real station, live rest countdown, tap to refresh, no false sync nags)
                 if (state.partner.enabled || activePartnerSnap != null) {
                     val snap = activePartnerSnap
-                    val myPlanIds = sess.steps.map { it.stationId }
-                    val mySetCounts = sess.steps
-                        .filter { it.type == "lift" }
-                        .associate { st -> st.stationId to PlannerEngine.countWorkRounds(st) }
-                    val setsDiverged = snap != null &&
-                        snap.planSetCounts.isNotEmpty() &&
-                        snap.planSetCounts.any { (stId, pSets) ->
-                            val myStep = sess.steps.firstOrNull { it.stationId == stId }
-                            myStep != null && !myStep.done && (mySetCounts[stId] ?: 0) != pSets
+                    var liveNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(snap?.restEndMs, snap?.timestampMs) {
+                        liveNowMs = System.currentTimeMillis()
+                        val endMs = snap?.restEndMs
+                        if (endMs != null && endMs > liveNowMs) {
+                            while (liveNowMs < endMs + 1000L) {
+                                delay(1000L)
+                                liveNowMs = System.currentTimeMillis()
+                            }
                         }
-                    val planDiverged = snap != null && (
-                        (snap.planStationIds.isNotEmpty() && snap.planStationIds != myPlanIds) ||
-                            setsDiverged
-                        )
-                    val sameStation = snap != null && (snap.stationId == step.stationId || (snap.stationId.isBlank() && snap.stepIndex == sess.currentStepIndex))
-                    val partnerStepInMyPlan = snap?.stationId?.takeIf { it.isNotBlank() }?.let { pid ->
-                        sess.steps.indexOfFirst { it.stationId == pid && !it.done }.takeIf { it >= 0 }
+                    }
+                    val partnerFinished = snap != null && (snap.phase == "finished" || snap.phase == "summary")
+                    val planDiverged = snap != null &&
+                        PlannerEngine.hasPartnerPlanDiverged(sess, snap, state.partner.syncedPlanVersion)
+                    val sameStation = snap != null && !partnerFinished &&
+                        (snap.stationId == step.stationId || (snap.stationId.isBlank() && snap.stepIndex == sess.currentStepIndex))
+                    val partnerStepInMyPlan = if (!partnerFinished && snap?.phase != "briefing") {
+                        snap?.stationId?.takeIf { it.isNotBlank() }?.let { pid ->
+                            sess.steps.indexOfFirst { it.stationId == pid && !it.done }.takeIf { it >= 0 }
+                        }
+                    } else {
+                        null
                     }
                     val stripBg = when {
-                        sameStation -> c.successSoft
+                        sameStation || partnerFinished -> c.successSoft
                         snap != null -> c.tealSoft
                         else -> c.surface2
                     }
                     val stripBorder = when {
-                        sameStation -> c.success.copy(alpha = 0.55f)
+                        sameStation || partnerFinished -> c.success.copy(alpha = 0.55f)
                         snap != null -> c.teal.copy(alpha = 0.55f)
                         else -> c.border
                     }
-                    val stripFg = if (sameStation) c.success else c.teal
+                    val stripFg = if (sameStation || partnerFinished) c.success else c.teal
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = stripBg,
                         border = BorderStroke(1.dp, stripBorder),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { viewModel.refreshPartnerSnapshots(userInitiated = true) },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -1416,26 +1435,30 @@ fun ActiveDeckStage(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val pText = if (snap != null) {
-                                val restRem = snap.restEndMs?.let { ((it - System.currentTimeMillis()) / 1000L).toInt() }?.takeIf { it > 0 }
-                                val restStr = restRem?.let { " · Resting ${it / 60}:${String.format(Locale.US, "%02d", it % 60)}" } ?: ""
-                                val setStr = if (snap.setsTotal > 0) " · Set ${snap.setsDone}/${snap.setsTotal}" else ""
-                                if (sameStation) {
-                                    "🟢 ${snap.friendName} is here$setStr$restStr"
+                                if (partnerFinished) {
+                                    "✅ ${snap.friendName} finished workout"
                                 } else {
-                                    val pName = snap.stationName.ifBlank {
-                                        FloorCatalog.getMachineById(snap.stationId)?.shortName ?: "Step ${snap.stepIndex + 1}"
-                                    }
-                                    val dist = if (snap.stationId.isNotBlank()) {
-                                        FloorCatalog.walkingDistanceMeters(step.stationId, snap.stationId, state.floorOverrides)
+                                    val restRem = snap.restEndMs?.let { ((it - liveNowMs) / 1000L).toInt() }?.takeIf { it > 0 }
+                                    val restStr = restRem?.let { " · Resting ${it / 60}:${String.format(Locale.US, "%02d", it % 60)}" } ?: ""
+                                    val setStr = if (snap.setsTotal > 0) " · Set ${snap.setsDone}/${snap.setsTotal}" else ""
+                                    if (sameStation) {
+                                        "🟢 ${snap.friendName} is here$setStr$restStr"
                                     } else {
-                                        0
+                                        val pName = snap.stationName.ifBlank {
+                                            FloorCatalog.getMachineById(snap.stationId)?.shortName ?: "Step ${snap.stepIndex + 1}"
+                                        }
+                                        val dist = if (snap.stationId.isNotBlank()) {
+                                            FloorCatalog.walkingDistanceMeters(step.stationId, snap.stationId, state.floorOverrides)
+                                        } else {
+                                            0
+                                        }
+                                        val distStr = if (dist > 0) " (${dist}m)" else ""
+                                        "🟡 ${snap.friendName}: $pName$distStr$setStr$restStr"
                                     }
-                                    val distStr = if (dist > 0) " (${dist}m)" else ""
-                                    "🟡 ${snap.friendName}: $pName$distStr$setStr$restStr"
                                 }
                             } else {
                                 val rx = step.partner?.prescription ?: "Work in together (+20s shared rest)"
-                                "👥 w/ ${state.partner.name} · $rx"
+                                "👥 w/ ${state.partner.name} · $rx · tap ↻"
                             }
                             Text(
                                 text = pText,

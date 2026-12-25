@@ -514,16 +514,93 @@ object ScienceEngine {
     }
 
     private fun greedyPlateBreakdown(perSideKg: Double): String {
+        val plates = plateListForPerSide(perSideKg)
+        return if (plates.isEmpty()) "${formatKgNumber(perSideKg)} kg" else "${plates.joinToString(" + ") { formatKgNumber(it) }} kg"
+    }
+
+    /** Decomposes [perSideKg] into Manegg Motion Olympic plates (20, 15, 10, 5, 2.5 kg), heaviest inner plate first. */
+    fun plateListForPerSide(perSideKg: Double): List<Double> {
         val available = listOf(20.0, 15.0, 10.0, 5.0, 2.5)
-        var rem = round(perSideKg * 100.0) / 100.0
-        val out = mutableListOf<String>()
+        var rem = round(max(0.0, perSideKg) * 100.0) / 100.0
+        val out = mutableListOf<Double>()
         for (p in available) {
             while (rem >= p - 0.05) {
-                out += formatKgNumber(p)
+                out += p
                 rem = round((rem - p) * 100.0) / 100.0
             }
         }
-        return if (out.isEmpty()) "${formatKgNumber(perSideKg)} kg" else "${out.joinToString(" + ")} kg"
+        return out
+    }
+
+    /**
+     * Effort score to transition one side of a bar/sled from [fromPerSideKg] to [toPerSideKg].
+     * Inner plates shared as a prefix stay on the bar (cost 0); removing a plate costs 2.2, adding costs 1.0.
+     */
+    fun plateChangeEffort(fromPerSideKg: Double, toPerSideKg: Double): Double {
+        val from = plateListForPerSide(fromPerSideKg)
+        val to = plateListForPerSide(toPerSideKg)
+        var shared = 0
+        while (shared < from.size && shared < to.size && abs(from[shared] - to[shared]) < 0.05) {
+            shared++
+        }
+        val removals = from.size - shared
+        val additions = to.size - shared
+        return removals * 2.2 + additions * 1.0
+    }
+
+    /**
+     * Selects a plate-loaded warm-up load (per side) that balances warm-up intensity against plate-swapping effort:
+     * - Strongly prefers 0 kg/side (empty bar/sled) or inner-plate prefixes of [workingPerSideKg] so zero plates
+     *   have to be stripped before working sets (e.g. Smith Incline @ 7.5 kg/side warms up at 0 kg/side, not 2.5).
+     * - In [partnerMode], weights plate-change convenience twice as heavily to avoid bar-stripping between partners.
+     */
+    fun choosePlateFriendlyWarmupKg(
+        machine: GymMachine,
+        workingPerSideKg: Double,
+        targetFraction: Double,
+        partnerMode: Boolean = false,
+        minPerSideKg: Double = 0.0,
+        maxPerSideKg: Double = workingPerSideKg - 2.5,
+    ): Double {
+        val totalWorkMech = totalMechanicalKg(machine, workingPerSideKg)
+        val rawFallback = snapMachineLoadKg(
+            machine = machine,
+            rawKg = displayedFromTotalKg(machine, totalWorkMech * targetFraction),
+            mainPinOnly = true,
+        )
+        if (machine.loadType != "plate_per_side" || workingPerSideKg <= 0.01) return rawFallback
+
+        val allowZero = canUseZeroPlates(machine)
+        val ladder = getMachineLoadLadder(machine, mainPinOnly = true, allowZero = allowZero)
+            .map { it.kg }
+            .filter { it >= minPerSideKg - 1e-4 && it <= max(minPerSideKg, maxPerSideKg) + 1e-4 }
+        if (ladder.isEmpty()) return rawFallback
+
+        val baseDirectEffort = plateChangeEffort(0.0, workingPerSideKg)
+        val effortWeight = if (partnerMode) 0.18 else 0.09
+        val minFrac = when {
+            partnerMode -> 0.20
+            targetFraction <= 0.60 -> 0.25
+            else -> 0.50
+        }
+        val maxFrac = if (targetFraction <= 0.60) 0.72 else 0.88
+
+        val eligible = ladder.filter { cand ->
+            val frac = totalMechanicalKg(machine, cand) / max(1.0, totalWorkMech)
+            frac in minFrac..maxFrac || (cand <= 0.01 && allowZero && frac >= 0.20)
+        }.ifEmpty { ladder }
+
+        return eligible.minByOrNull { cand ->
+            val frac = totalMechanicalKg(machine, cand) / max(1.0, totalWorkMech)
+            val pctErr = abs(frac - targetFraction)
+            val extraEffort = max(
+                0.0,
+                plateChangeEffort(0.0, cand) + plateChangeEffort(cand, workingPerSideKg) - baseDirectEffort,
+            )
+            // Small penalty for tiny 2.5 kg warm-up plates when an empty bar is viable
+            val fussyMicroPenalty = if (cand in 0.1..2.6 && allowZero) 0.08 else 0.0
+            pctErr + effortWeight * extraEffort + fussyMicroPenalty
+        } ?: rawFallback
     }
 
     fun resolveMachineE1rm(machine: GymMachine, record: LiftRecord?): Double {

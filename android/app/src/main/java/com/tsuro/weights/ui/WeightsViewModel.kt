@@ -118,6 +118,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private var lastVo2SegmentKey: String = ""
     private var lastVo2SegTickSecond: Int = -1
     private var lastRecordedCardioSec: Int = -1
+    private var lastPartnerPublishAtMs: Long = 0L
+    private var lastPartnerPublishFailed: Boolean = false
 
     init {
         bleHr.isRestingProvider = {
@@ -181,16 +183,27 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Lightweight 6s partner sync poll while foregrounded on briefing, partner sheet, or active partner session
+        // Partner sync poll (4s during Partner Mode, 6s on briefing/modal) + 20s heartbeat & retry on failed publish
         viewModelScope.launch {
             while (isActive) {
-                delay(6_000L)
+                val intervalMs = if (_state.value.partner.enabled) 4_000L else 6_000L
+                delay(intervalMs)
                 val cur = _state.value
+                val phase = cur.activeSession?.phase
                 val shouldPoll = isAppForegrounded &&
                     cur.friends.isNotEmpty() &&
-                    (cur.partner.enabled || _activeModal.value == "partner" || cur.activeSession?.phase == "briefing")
+                    (cur.partner.enabled || _activeModal.value == "partner" || phase == "briefing")
                 if (shouldPoll) {
                     refreshPartnerSnapshots()
+                }
+                val now = System.currentTimeMillis()
+                val shouldHeartbeat = isAppForegrounded &&
+                    cur.partner.enabled &&
+                    cur.friends.isNotEmpty() &&
+                    (phase == "active" || phase == "resting") &&
+                    (lastPartnerPublishFailed || now - lastPartnerPublishAtMs >= 20_000L)
+                if (shouldHeartbeat) {
+                    broadcastPartnerSnapshot(cur)
                 }
             }
         }
@@ -251,6 +264,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             refreshHealthConnectState(autoSyncIfStale = true)
             if (_state.value.friends.isNotEmpty()) {
                 refreshPartnerSnapshots()
+                if (_state.value.partner.enabled && _state.value.activeSession?.phase in setOf("active", "resting")) {
+                    broadcastPartnerSnapshot(_state.value)
+                }
             }
         }
     }
@@ -413,7 +429,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             if (t.mode == "rest") {
                 val cleared = TimerState(running = false)
                 val nextSession = workingState.activeSession?.copy(phase = "active")
-                commit(workingState.copy(timer = cleared, activeSession = nextSession), touchUpdatedAt = false)
+                val next = workingState.copy(timer = cleared, activeSession = nextSession)
+                commit(next, touchUpdatedAt = false)
+                if (next.partner.enabled) broadcastPartnerSnapshot(next)
             } else {
                 // Warm-up or Cardio timer hit 0:00 -> keep complete state visible until user taps Next Station
                 val finishedTimer = t.copy(running = false, notifiedComplete = true)
@@ -619,12 +637,24 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             }
             val matchPartnerSets = partnerSyncMode == "partner_sets"
             val sharedMaxMin = if (matchPartnerSets) partnerSnap.sharedTimeMin else durationMin
+            val isNewSharedPace = !matchPartnerSets || fixedSets != null
+            val targetPlanVersion = if (isNewSharedPace) {
+                max(now, partnerSnap.planVersion + 1L)
+            } else {
+                partnerSnap.planVersion.takeIf { it > 0L } ?: now
+            }
+            val targetPlanOrigin = if (isNewSharedPace) working.partnerSync.deviceId else partnerSnap.planOrigin
+            val targetPlanNote = if (isNewSharedPace) {
+                fixedSets?.let { "Set $it sets/lift together" } ?: "Set ${sharedMaxMin ?: durationMin}m shared pace"
+            } else {
+                partnerSnap.planChangeNote
+            }
             working = working.copy(
                 partner = working.partner.copy(
                     enabled = true,
                     name = partnerSnap.friendName,
                     pairSecret = partnerSnap.pairSecret,
-                    syncedPlanVersion = partnerSnap.planVersion,
+                    syncedPlanVersion = targetPlanVersion,
                 ),
             )
             PlannerEngine.buildSyncedPartnerSession(
@@ -640,6 +670,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 matchPartnerSets = matchPartnerSets,
                 partnerCardioMode = partnerSnap.cardioMode,
                 partnerCardioMin = partnerSnap.cardioMin,
+                partnerPlanVersion = targetPlanVersion,
+                partnerPlanOrigin = targetPlanOrigin,
+                partnerPlanChangeNote = targetPlanNote,
                 nowMs = now,
             )
         } else {
@@ -697,10 +730,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val base = cur.copy(activeSession = before)
         val nextTweaks = transform(before.tweaks)
         val rebuilt = PlannerEngine.rebuildPreservingProgress(base, nextTweaks)
-        val next = base.copy(activeSession = rebuilt)
+        val diff = SessionTweakEngine.describeDiff(before, rebuilt)
+        val next = stampSharedPlanEdit(
+            state = base.copy(activeSession = rebuilt),
+            note = prefix ?: diff,
+            shareWithPartner = base.partner.enabled,
+        )
         commit(next)
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
-        val diff = SessionTweakEngine.describeDiff(before, rebuilt)
         showToast(if (prefix != null) "$prefix · $diff" else diff)
     }
 
@@ -824,8 +861,15 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val nextTweaks = SessionTweakEngine.applyPlan(before.tweaks, plan).copy(coachReply = reply)
                 val rebuilt = PlannerEngine.rebuildPreservingProgress(base, nextTweaks)
-                commit(base.copy(activeSession = rebuilt.copy(feedbackNote = note)))
-                showToast(SessionTweakEngine.describeDiff(before, rebuilt))
+                val diff = SessionTweakEngine.describeDiff(before, rebuilt)
+                val next = stampSharedPlanEdit(
+                    state = base.copy(activeSession = rebuilt.copy(feedbackNote = note)),
+                    note = diff,
+                    shareWithPartner = base.partner.enabled,
+                )
+                commit(next)
+                if (next.partner.enabled) broadcastPartnerSnapshot(next)
+                showToast(diff)
             } finally {
                 _coachBusy.value = false
             }
@@ -938,28 +982,44 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         removeSetFromStep(idx)
     }
 
-    fun addSetToStep(stepIndex: Int) {
+    fun addSetToStep(stepIndex: Int, syncToPartner: Boolean = true) {
         val cur = _state.value
-        val next = PlannerEngine.addSetToStep(cur, stepIndex)
-        if (next === cur || next == cur) return
+        val added = PlannerEngine.addSetToStep(cur, stepIndex)
+        if (added === cur || added == cur) return
+        val step = added.activeSession?.steps?.getOrNull(stepIndex)
+        val workRounds = step?.let { PlannerEngine.countWorkRounds(it) } ?: 0
+        val shortName = step?.let { FloorCatalog.getMachineById(it.stationId)?.shortName ?: it.stationName } ?: "station"
+        val next = stampSharedPlanEdit(
+            state = added,
+            note = "$workRounds sets on $shortName",
+            shareWithPartner = syncToPartner && added.partner.enabled,
+        )
         commit(next)
         broadcastPartnerSnapshot(next)
-        val step = next.activeSession?.steps?.getOrNull(stepIndex) ?: return
-        val workRounds = PlannerEngine.countWorkRounds(step)
-        val uniTag = if (PlannerEngine.isUnilateralStep(step)) " (L+R)" else ""
-        showToast("Added Set $workRounds$uniTag · ${step.stationName}")
+        if (step != null) {
+            val uniTag = if (PlannerEngine.isUnilateralStep(step)) " (L+R)" else ""
+            showToast("Added Set $workRounds$uniTag · ${step.stationName}")
+        }
     }
 
-    fun removeSetFromStep(stepIndex: Int) {
+    fun removeSetFromStep(stepIndex: Int, syncToPartner: Boolean = true) {
         val cur = _state.value
-        val next = PlannerEngine.removeUndoneSetFromStep(cur, stepIndex)
-        if (next === cur || next == cur) return
+        val removed = PlannerEngine.removeUndoneSetFromStep(cur, stepIndex)
+        if (removed === cur || removed == cur) return
+        val step = removed.activeSession?.steps?.getOrNull(stepIndex)
+        val workRounds = step?.let { PlannerEngine.countWorkRounds(it) } ?: 0
+        val shortName = step?.let { FloorCatalog.getMachineById(it.stationId)?.shortName ?: it.stationName } ?: "station"
+        val next = stampSharedPlanEdit(
+            state = removed,
+            note = "$workRounds sets on $shortName",
+            shareWithPartner = syncToPartner && removed.partner.enabled,
+        )
         commit(next)
         broadcastPartnerSnapshot(next)
-        val step = next.activeSession?.steps?.getOrNull(stepIndex) ?: return
-        val workRounds = PlannerEngine.countWorkRounds(step)
-        val uniTag = if (PlannerEngine.isUnilateralStep(step)) " (L+R)" else ""
-        showToast("$workRounds sets$uniTag · ${step.stationName}")
+        if (step != null) {
+            val uniTag = if (PlannerEngine.isUnilateralStep(step)) " (L+R)" else ""
+            showToast("$workRounds sets$uniTag · ${step.stationName}")
+        }
     }
 
     fun logSetReps(actualReps: Int) {
@@ -1145,21 +1205,22 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             val nextEnd = max(now + 1000L, (t.endTime ?: now) + deltaSec * 1000L)
             t.copy(endTime = nextEnd, durationSec = nextDur)
         }
-        commit(cur.copy(timer = nextTimer), touchUpdatedAt = false)
+        val next = cur.copy(timer = nextTimer)
+        commit(next, touchUpdatedAt = false)
         refreshTimerDisplay()
+        if (next.partner.enabled && t.mode == "rest") broadcastPartnerSnapshot(next)
     }
 
     fun skipRestTimer() {
         val cur = _state.value
         soundAndHaptics.cancelRestNotification()
-        commit(
-            cur.copy(
-                timer = TimerState(running = false),
-                activeSession = cur.activeSession?.copy(phase = "active"),
-            ),
-            touchUpdatedAt = false,
+        val next = cur.copy(
+            timer = TimerState(running = false),
+            activeSession = cur.activeSession?.copy(phase = "active"),
         )
+        commit(next, touchUpdatedAt = false)
         refreshTimerDisplay()
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
     }
 
     fun completeTimedOrSkippedStep() {
@@ -1176,60 +1237,107 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         broadcastPartnerSnapshot(next)
     }
 
-    fun rerouteBusyCurrentStation() {
+    fun rerouteBusyCurrentStation(syncToPartner: Boolean = true) {
         val cur = _state.value
         val sess = cur.activeSession ?: return
+        val oldStep = sess.steps.getOrNull(sess.currentStepIndex)
         val (nextSess, msg) = PlannerEngine.rerouteBusyStation(sess)
         dismissAllModals()
-        val next = cur.copy(activeSession = nextSess, timer = TimerState(running = false))
+        val nextBase = cur.copy(activeSession = nextSess, timer = TimerState(running = false))
+        val oldShort = oldStep?.let { FloorCatalog.getMachineById(it.stationId)?.shortName ?: it.stationName } ?: "station"
+        val next = stampSharedPlanEdit(
+            state = nextBase,
+            note = "Deferred busy $oldShort",
+            shareWithPartner = syncToPartner && nextBase.partner.enabled,
+        )
         commit(next)
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
-        showToast(msg)
+        val partnerTag = if (syncToPartner && next.partner.enabled) " · updated for ${next.partner.name}" else ""
+        showToast("$msg$partnerTag")
     }
 
-    fun swapStepStation(stepIndex: Int, newMachineId: String) {
-        val next = PlannerEngine.swapStepToMachine(_state.value, stepIndex, newMachineId)
+    fun swapStepStation(stepIndex: Int, newMachineId: String, syncToPartner: Boolean = true) {
+        val cur = _state.value
+        val oldStep = cur.activeSession?.steps?.getOrNull(stepIndex)
+        val swapped = PlannerEngine.swapStepToMachine(cur, stepIndex, newMachineId)
+        val newMachine = FloorCatalog.getMachineById(newMachineId)
+        val newShort = newMachine?.shortName ?: newMachineId
+        val oldShort = oldStep?.let { FloorCatalog.getMachineById(it.stationId)?.shortName ?: it.stationName } ?: "station"
+        val next = stampSharedPlanEdit(
+            state = swapped,
+            note = "Swapped $oldShort → $newShort",
+            shareWithPartner = syncToPartner && swapped.partner.enabled,
+        )
         dismissAllModals()
         commit(next)
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
-        val name = FloorCatalog.getMachineById(newMachineId)?.name ?: newMachineId
-        showToast("Swapped to $name")
+        val name = newMachine?.name ?: newMachineId
+        val partnerTag = if (syncToPartner && next.partner.enabled) " (for both)" else ""
+        showToast("Swapped to $name$partnerTag")
     }
 
-    fun moveStep(fromIndex: Int, toIndex: Int) {
+    fun moveStep(fromIndex: Int, toIndex: Int, syncToPartner: Boolean = true) {
         val cur = _state.value
-        val next = PlannerEngine.moveStep(cur, fromIndex, toIndex)
-        if (next === cur) return
+        val movedStep = cur.activeSession?.steps?.getOrNull(fromIndex)
+        val moved = PlannerEngine.moveStep(cur, fromIndex, toIndex)
+        if (moved === cur) return
         if (_inspectedStepIndex.value == fromIndex) {
             _inspectedStepIndex.value = toIndex
         } else if (_inspectedStepIndex.value == toIndex) {
             _inspectedStepIndex.value = fromIndex
         }
+        val shortName = movedStep?.let { FloorCatalog.getMachineById(it.stationId)?.shortName ?: it.stationName } ?: "station"
+        val next = stampSharedPlanEdit(
+            state = moved,
+            note = "Reordered $shortName",
+            shareWithPartner = syncToPartner && moved.partner.enabled,
+        )
         commit(next)
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
     }
 
-    fun compressShortOnTime() {
+    fun compressShortOnTime(syncToPartner: Boolean = true) {
         val cur = _state.value
         val sess = cur.activeSession ?: return
         dismissAllModals()
-        commit(cur.copy(activeSession = PlannerEngine.compressRemainingSession(sess)))
+        val compressed = cur.copy(activeSession = PlannerEngine.compressRemainingSession(sess))
+        val next = stampSharedPlanEdit(
+            state = compressed,
+            note = "Trimmed remaining sets (short on time)",
+            shareWithPartner = syncToPartner && compressed.partner.enabled,
+        )
+        commit(next)
+        if (next.partner.enabled) broadcastPartnerSnapshot(next)
         showToast("Trimmed sets & rest for quick finish")
     }
 
-    fun extendWorkoutWith(stationId: String, customMinutes: Int? = null) {
-        val next = PlannerEngine.appendExtensionStep(_state.value, stationId, customMinutes)
+    fun extendWorkoutWith(stationId: String, customMinutes: Int? = null, syncToPartner: Boolean = true) {
+        val added = PlannerEngine.appendExtensionStep(_state.value, stationId, customMinutes)
+        val m = FloorCatalog.getMachineById(stationId)
+        val shortName = m?.shortName ?: stationId
+        val next = stampSharedPlanEdit(
+            state = added,
+            note = "Added $shortName",
+            shareWithPartner = syncToPartner && added.partner.enabled,
+        )
         dismissAllModals()
         commit(next)
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
-        val m = FloorCatalog.getMachineById(stationId)
-        showToast("Added ${m?.shortName ?: stationId}")
+        val partnerTag = if (syncToPartner && next.partner.enabled) " (for both)" else ""
+        showToast("Added $shortName$partnerTag")
     }
 
     fun saveAndFinishWorkout() {
         val cur = _state.value
+        // Notify partner that we finished today's workout BEFORE replacing activeSession with tomorrow's briefing
+        if (cur.partner.enabled && cur.friends.isNotEmpty()) {
+            broadcastPartnerSnapshot(cur, phaseOverride = "finished")
+        }
         val recordedBpms = cur.activeSession?.bpmSamples.orEmpty()
-        val finalized = PlannerEngine.finalizeSessionToPlan(cur)
+        val finalizedRaw = PlannerEngine.finalizeSessionToPlan(cur)
+        val finalized = finalizedRaw.copy(
+            partner = finalizedRaw.partner.copy(syncedPlanVersion = 0L),
+        )
         commit(finalized)
         showToast("Workout saved · next session ready!")
 
@@ -1586,7 +1694,26 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun broadcastPartnerSnapshot(state: WeightsState) {
+    private fun stampSharedPlanEdit(
+        state: WeightsState,
+        note: String,
+        shareWithPartner: Boolean = true,
+    ): WeightsState {
+        if (!shareWithPartner || !state.partner.enabled) return state
+        val sess = state.activeSession ?: return state
+        val now = System.currentTimeMillis()
+        val rev = max(now, max(sess.planRevision, state.partner.syncedPlanVersion) + 1L)
+        return state.copy(
+            activeSession = sess.copy(
+                planRevision = rev,
+                planChangeOrigin = state.partnerSync.deviceId,
+                planChangeNote = note,
+            ),
+            partner = state.partner.copy(syncedPlanVersion = rev),
+        )
+    }
+
+    private fun broadcastPartnerSnapshot(state: WeightsState, phaseOverride: String? = null) {
         if (repository.isFirebaseTestLab() || state.friends.isEmpty()) return
         val targets = if (state.partner.enabled && state.partner.pairSecret.isNotBlank()) {
             listOf(state.partner.pairSecret)
@@ -1595,7 +1722,13 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
         targets.forEach { secret ->
             viewModelScope.launch {
-                repository.cloudClient.publishPartnerSnapshot(secret, state)
+                val ok = repository.cloudClient.publishPartnerSnapshot(secret, state, phaseOverride = phaseOverride)
+                if (ok) {
+                    lastPartnerPublishAtMs = System.currentTimeMillis()
+                    lastPartnerPublishFailed = false
+                } else {
+                    lastPartnerPublishFailed = true
+                }
             }
         }
     }
@@ -1644,6 +1777,20 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val cur = _state.value
         val now = System.currentTimeMillis()
         val effectiveSharedMin = sharedMaxMinutes ?: snap.sharedTimeMin
+        val isNewSharedPace = sharedMaxMinutes != null || fixedSetsPerLift != null || !matchPartnerSets
+        val targetPlanVersion = if (isNewSharedPace) {
+            max(now, snap.planVersion + 1L)
+        } else {
+            snap.planVersion.takeIf { it > 0L } ?: now
+        }
+        val targetPlanOrigin = if (isNewSharedPace) cur.partnerSync.deviceId else snap.planOrigin
+        val targetPlanNote = if (isNewSharedPace) {
+            fixedSetsPerLift?.let { "Set $it sets/lift together" }
+                ?: effectiveSharedMin?.let { "Set ${it}m shared pace" }
+                ?: "Updated shared pace"
+        } else {
+            snap.planChangeNote
+        }
         val builtSession = PlannerEngine.buildSyncedPartnerSession(
             state = cur,
             partnerName = snap.friendName,
@@ -1657,6 +1804,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             matchPartnerSets = matchPartnerSets,
             partnerCardioMode = snap.cardioMode,
             partnerCardioMin = snap.cardioMin,
+            partnerPlanVersion = targetPlanVersion,
+            partnerPlanOrigin = targetPlanOrigin,
+            partnerPlanChangeNote = targetPlanNote,
             nowMs = now,
         )
         val syncedSession = if (startImmediately && builtSession.phase == "briefing") {
@@ -1671,7 +1821,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             enabled = true,
             name = snap.friendName,
             pairSecret = snap.pairSecret,
-            syncedPlanVersion = snap.planVersion,
+            syncedPlanVersion = targetPlanVersion,
         )
         val next = cur.copy(
             partner = nextPartner,
@@ -1686,15 +1836,84 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         showToast("Synced w/ ${snap.friendName}: $totalSets sets$timeNote (your weights)")
     }
 
-    fun refreshPartnerSnapshots() {
+    private fun maybeAutoApplyPartnerPlan(snaps: List<LivePartnerSnapshot>) {
+        val cur = _state.value
+        if (!cur.partner.enabled) return
+        val sess = cur.activeSession ?: return
+        if (sess.phase == "summary") return
+        val snap = snaps.firstOrNull { cur.partner.pairSecret.isNotBlank() && it.pairSecret == cur.partner.pairSecret }
+            ?: snaps.firstOrNull()
+            ?: return
+        if (!PlannerEngine.canAutoApplyPartnerPlan(sess, snap, cur.partnerSync.deviceId, cur.partner.syncedPlanVersion)) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        val rebuilt = PlannerEngine.buildSyncedPartnerSession(
+            state = cur,
+            partnerName = snap.friendName,
+            pairSecret = snap.pairSecret,
+            partnerSplitId = snap.splitId,
+            partnerSplitName = snap.splitName,
+            partnerStationIds = snap.planStationIds,
+            partnerSetCounts = snap.planSetCounts,
+            sharedMaxMinutes = snap.sharedTimeMin,
+            matchPartnerSets = true,
+            partnerCardioMode = snap.cardioMode,
+            partnerCardioMin = snap.cardioMin,
+            partnerPlanVersion = snap.planVersion,
+            partnerPlanOrigin = snap.planOrigin,
+            partnerPlanChangeNote = snap.planChangeNote,
+            nowMs = now,
+        )
+        val next = cur.copy(
+            partner = cur.partner.copy(
+                enabled = true,
+                name = snap.friendName,
+                pairSecret = snap.pairSecret,
+                syncedPlanVersion = snap.planVersion,
+            ),
+            activeSession = rebuilt,
+        )
+        commit(next)
+        broadcastPartnerSnapshot(next)
+        val desc = snap.planChangeNote.ifBlank { "Updated shared stations" }
+        showToast("🤝 ${snap.friendName}: $desc")
+    }
+
+    fun refreshPartnerSnapshots(userInitiated: Boolean = false) {
         val cur = _state.value
         if (cur.friends.isEmpty() || repository.isFirebaseTestLab()) return
+        if (userInitiated && cur.partner.enabled) {
+            broadcastPartnerSnapshot(cur)
+        }
         viewModelScope.launch {
-            val snaps = repository.cloudClient.pollFriendSnapshots(
+            val polled = repository.cloudClient.pollFriendSnapshots(
                 friends = cur.friends,
                 localDeviceId = cur.partnerSync.deviceId,
             )
-            _partnerLiveSnapshots.value = snaps
+            val now = System.currentTimeMillis()
+            val mergedBySecret = _partnerLiveSnapshots.value
+                .filter { now - it.timestampMs < 45 * 60_000L }
+                .associateBy { it.pairSecret }
+                .toMutableMap()
+            for (snap in polled) {
+                val existing = mergedBySecret[snap.pairSecret]
+                if (existing == null || snap.timestampMs >= existing.timestampMs) {
+                    mergedBySecret[snap.pairSecret] = snap
+                }
+            }
+            val merged = mergedBySecret.values.sortedByDescending { it.timestampMs }
+            _partnerLiveSnapshots.value = merged
+            maybeAutoApplyPartnerPlan(merged)
+            if (userInitiated) {
+                val pSnap = merged.firstOrNull { cur.partner.pairSecret.isNotBlank() && it.pairSecret == cur.partner.pairSecret }
+                    ?: merged.firstOrNull()
+                if (pSnap != null) {
+                    showToast("Refreshed ${pSnap.friendName}'s status")
+                } else {
+                    showToast("Waiting for ${cur.partner.name.ifBlank { "partner" }} update…")
+                }
+            }
         }
     }
 
