@@ -56,6 +56,7 @@ fun ManeggFloorMapCanvas(
     editMode: Boolean = false,
     onSelectStation: (String) -> Unit = {},
     onDragStationMeters: (String, Double, Double) -> Unit = { _, _, _ -> },
+    onDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDeckColors.current
@@ -66,6 +67,18 @@ fun ManeggFloorMapCanvas(
     val latestDimmed by rememberUpdatedState(dimmedStationIds)
     val latestOnSelect by rememberUpdatedState(onSelectStation)
     val latestOnDrag by rememberUpdatedState(onDragStationMeters)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val orderedMachines = remember(selectedStationId, activeStationId, recommendedStationIds, dimmedStationIds) {
+        FloorCatalog.GYM_MACHINES.sortedBy { m ->
+            when {
+                m.id == selectedStationId -> 4
+                m.id == activeStationId -> 3
+                m.id in recommendedStationIds -> 2
+                m.id !in dimmedStationIds -> 1
+                else -> 0
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -123,8 +136,9 @@ fun ManeggFloorMapCanvas(
                                     }
                                 },
                                 onDrag = { change, _ ->
-                                    val id = draggingId ?: return@detectDragGestures
+                                    // Always consume drags inside the map in editMode so the bottom sheet never swipe-dismisses mid-drag
                                     change.consume()
+                                    val id = draggingId ?: return@detectDragGestures
                                     val sx = size.width / dims.width.toFloat()
                                     val sy = size.height / dims.height.toFloat()
                                     latestOnDrag(
@@ -133,8 +147,16 @@ fun ManeggFloorMapCanvas(
                                         (change.position.y / sy).toDouble(),
                                     )
                                 },
-                                onDragEnd = { draggingId = null },
-                                onDragCancel = { draggingId = null },
+                                onDragEnd = {
+                                    val hadDrag = draggingId != null
+                                    draggingId = null
+                                    if (hadDrag) latestOnDragEnd()
+                                },
+                                onDragCancel = {
+                                    val hadDrag = draggingId != null
+                                    draggingId = null
+                                    if (hadDrag) latestOnDragEnd()
+                                },
                             )
                         }
                     } else {
@@ -258,15 +280,6 @@ fun ManeggFloorMapCanvas(
             }
 
             // 6. All Calibrated Gym Stations (Z-ordered so current, selected & recommended render cleanly on top)
-            val orderedMachines = FloorCatalog.GYM_MACHINES.sortedBy { m ->
-                when {
-                    m.id == selectedStationId -> 4
-                    m.id == activeStationId -> 3
-                    m.id in recommendedStationIds -> 2
-                    m.id !in dimmedStationIds -> 1
-                    else -> 0
-                }
-            }
             for (m in orderedMachines) {
                 val pos = FloorCatalog.getEffectivePos(m.id, floorOverrides)
                 val center = pt(pos.x, pos.y)

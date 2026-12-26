@@ -72,6 +72,9 @@ interface WeightsDao {
     @Query("DELETE FROM workout_logs")
     suspend fun clearLogs()
 
+    @Query("DELETE FROM sync_outbox WHERE createdAt <= :cutoffMs")
+    suspend fun deleteOutboxUpTo(cutoffMs: Long)
+
     @Query("DELETE FROM sync_outbox")
     suspend fun clearOutbox()
 }

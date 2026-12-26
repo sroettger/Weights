@@ -424,6 +424,7 @@ object HangboardEngine {
                 val hitZone = expectedWork > 0 &&
                     workDone.size >= expectedWork &&
                     hasMeasuredSensor &&
+                    ft.targetOffsetKg >= -0.5 &&
                     workDone.all { (it.meanKg ?: 0.0) >= it.targetKg * 0.93 }
                 val nextStreak = if (hitZone) ft.streak1Arm + 1 else 0
                 if (nextStreak >= 3 && !bumpedByPr) {
@@ -454,6 +455,7 @@ object HangboardEngine {
                 val hitZone = expectedWork > 0 &&
                     workDone.size >= expectedWork &&
                     hasMeasuredSensor &&
+                    ft.targetOffsetKg >= -0.5 &&
                     workDone.all { (it.meanKg ?: 0.0) >= it.targetKg * 0.93 }
                 val nextStreak = if (hitZone) ft.streak2Hand + 1 else 0
                 if (nextStreak >= 3 && !bumpedByPr) {
@@ -468,15 +470,17 @@ object HangboardEngine {
             ft = ft.copy(lastSubmaxAt = nowMs)
         }
 
+        // Log peak force from actual work/test intervals only (exclude 35 mm jug warm-ups)
+        val peakSource = workDone.ifEmpty { done }
         val log = HangboardLog(
             id = "hb_${nowMs}_${UUID.randomUUID().toString().take(5)}",
             date = nowMs,
             protocolId = protocolId,
             protocolName = proto.name,
             completedIntervals = done.size,
-            peak2HandKg = done.filter { it.hand == "both" }.mapNotNull { it.peakKg }.maxOrNull(),
-            peakLeftKg = done.filter { it.hand == "left" }.mapNotNull { it.peakKg }.maxOrNull(),
-            peakRightKg = done.filter { it.hand == "right" }.mapNotNull { it.peakKg }.maxOrNull(),
+            peak2HandKg = peakSource.filter { it.hand == "both" }.mapNotNull { it.peakKg }.maxOrNull(),
+            peakLeftKg = peakSource.filter { it.hand == "left" }.mapNotNull { it.peakKg }.maxOrNull(),
+            peakRightKg = peakSource.filter { it.hand == "right" }.mapNotNull { it.peakKg }.maxOrNull(),
             meanWorkKg = workDone.mapNotNull { it.meanKg }.takeIf { it.isNotEmpty() }?.average(),
             steppedUp = steppedUp,
         )

@@ -92,12 +92,15 @@ class SoundAndHaptics(private val context: Context) {
         }
     }
 
+    @Volatile private var activeChimeJob: kotlinx.coroutines.Job? = null
+
     /**
      * Synthesizes crisp sine/harmonic tones directly in memory (zero bundled MP3/WAV bloat),
      * matching `js/audio.js` frequencies (D5->A5 set logged, E5 tick, G5->C6->E6 completion).
      */
     private fun playToneSequence(notes: List<Triple<Double, Int, Int>>) {
-        audioScope.launch {
+        activeChimeJob?.cancel()
+        activeChimeJob = audioScope.launch {
             var track: AudioTrack? = null
             try {
                 val totalMs = notes.maxOf { it.second + it.third } + 30
@@ -143,7 +146,10 @@ class SoundAndHaptics(private val context: Context) {
 
                 built.write(pcm, 0, pcm.size)
                 built.play()
-                delay((totalMs + 40).toLong())
+                // Allow ~260ms tail margin so Bluetooth A2DP headphones finish rendering short chimes
+                delay((totalMs + 260).toLong())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 // Best-effort non-fatal audio chime
             } finally {

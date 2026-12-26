@@ -197,6 +197,7 @@ class MotherboardBleManager(private val context: Context) {
 
     private val gattOpMutex = Mutex()
     private val stateLock = Any()
+    private val connectLock = Any()
     private val connectingFromScan = AtomicBoolean(false)
 
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -208,16 +209,17 @@ class MotherboardBleManager(private val context: Context) {
     @Volatile private var pendingWriteDeferred: CompletableDeferred<Boolean>? = null
     @Volatile private var pendingReadDeferred: CompletableDeferred<ByteArray?>? = null
     @Volatile private var calibrationReadyDeferred: CompletableDeferred<Unit>? = null
-    private var calibrationQuietJob: Job? = null
-    private var bootstrapJob: Job? = null
-    private var ledJob: Job? = null
-    private var connectTimeoutJob: Job? = null
+    @Volatile private var calibrationQuietJob: Job? = null
+    @Volatile private var bootstrapJob: Job? = null
+    @Volatile private var ledJob: Job? = null
+    @Volatile private var connectTimeoutJob: Job? = null
 
-    private var scanCallback: ScanCallback? = null
-    private var scanJob: Job? = null
+    @Volatile private var scanCallback: ScanCallback? = null
+    @Volatile private var scanJob: Job? = null
 
     @Volatile private var readingCalibration = false
     private val calibrationData: Array<MutableList<CalibrationRow>> = Array(3) { mutableListOf() }
+    private var lastCalibratedMac: String? = null
     private var tareOffsets = DoubleArray(3)
     private val autoTareSamples = mutableListOf<DoubleArray>()
     private var autoTareDone = false
@@ -262,6 +264,7 @@ class MotherboardBleManager(private val context: Context) {
 
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (scanCallback !== this) return
                 val dev = result.device ?: return
                 val advName = result.scanRecord?.deviceName ?: runCatching { dev.name }.getOrNull()
                 val hasNusUuid = result.scanRecord?.serviceUuids?.any { it.uuid == UART_SERVICE } == true
@@ -272,12 +275,12 @@ class MotherboardBleManager(private val context: Context) {
 
                 if ((matchesSavedMac || matchesName || matchesAnonymousNus) && connectingFromScan.compareAndSet(false, true)) {
                     stopScan()
-                    blePrefs.edit().putString("motherboard_mac", dev.address).apply()
                     connectGatt(dev, advName)
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
+                if (scanCallback !== this) return
                 stopScan()
                 _live.value = MotherboardSnapshot(
                     status = "disconnected",
@@ -325,6 +328,10 @@ class MotherboardBleManager(private val context: Context) {
 
         synchronized(rxByteBuffer) { rxByteBuffer.clear() }
         synchronized(stateLock) {
+            if (lastCalibratedMac != null && !lastCalibratedMac.equals(device.address, ignoreCase = true)) {
+                calibrationData.forEach { it.clear() }
+                lastCalibratedMac = null
+            }
             autoTareSamples.clear()
             autoTareDone = false
             tareOffsets = DoubleArray(3)
@@ -333,8 +340,9 @@ class MotherboardBleManager(private val context: Context) {
 
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                val isCurrent = synchronized(connectLock) { activeGatt === gatt }
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                    if (activeGatt !== gatt) {
+                    if (!isCurrent) {
                         runCatching { gatt.disconnect() }
                         runCatching { gatt.close() }
                         return
@@ -342,9 +350,15 @@ class MotherboardBleManager(private val context: Context) {
                     runCatching { gatt.discoverServices() }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     runCatching { gatt.close() }
-                    val wasActive = activeGatt === gatt
+                    val wasActive = synchronized(connectLock) {
+                        if (activeGatt === gatt) {
+                            activeGatt = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     if (wasActive) {
-                        activeGatt = null
                         uartTxChar = null
                         ledRedChar = null
                         ledGreenChar = null
@@ -387,6 +401,8 @@ class MotherboardBleManager(private val context: Context) {
                     runCatching { gatt.disconnect() }
                     return
                 }
+                // Only persist MAC after confirming real Nordic UART service (avoid saving random NUS peripherals)
+                blePrefs.edit().putString("motherboard_mac", device.address).apply()
                 uartTxChar = tx
                 val ledSvc = gatt.getService(LED_SERVICE)
                 ledRedChar = ledSvc?.getCharacteristic(LED_RED)
@@ -464,9 +480,11 @@ class MotherboardBleManager(private val context: Context) {
             }
         }
 
-        val gatt = runCatching {
-            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
-        }.getOrNull()
+        val gatt = synchronized(connectLock) {
+            runCatching {
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            }.getOrNull()?.also { activeGatt = it }
+        }
         if (gatt == null) {
             _live.value = MotherboardSnapshot(
                 status = "disconnected",
@@ -474,7 +492,6 @@ class MotherboardBleManager(private val context: Context) {
             )
             return
         }
-        activeGatt = gatt
 
         // Guard against silent Android BLE connect hangs (e.g. board went to sleep between scan & connect)
         connectTimeoutJob?.cancel()
@@ -519,6 +536,13 @@ class MotherboardBleManager(private val context: Context) {
             }
         }
         if (!notifyOk || activeGatt !== gatt) {
+            if (activeGatt === gatt) {
+                connectTimeoutJob?.cancel()
+                _live.value = MotherboardSnapshot(
+                    status = "disconnected",
+                    errorMessage = "Could not enable force notifications on $name — wake board and reconnect.",
+                )
+            }
             runCatching { gatt.disconnect() }
             return
         }
@@ -547,6 +571,7 @@ class MotherboardBleManager(private val context: Context) {
             val calDef = CompletableDeferred<Unit>()
             synchronized(stateLock) {
                 calibrationData.forEach { it.clear() }
+                lastCalibratedMac = gatt.device?.address
                 calibrationReadyDeferred = calDef
                 readingCalibration = true
             }

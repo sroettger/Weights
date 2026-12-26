@@ -181,20 +181,21 @@ fun CardioLiveCockpit(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val primaryClock = if (isThisTimerActive) {
-                                formatClockMmSs(timeline.remainingInSegmentSec)
-                            } else {
-                                formatClockMmSs(seg.durationSec)
+                            val primaryClock = when {
+                                isThisTimerDone -> "00:00"
+                                isThisTimerActive -> formatClockMmSs(timeline.remainingInSegmentSec)
+                                else -> formatClockMmSs(seg.durationSec)
                             }
                             Text(
                                 text = primaryClock,
                                 style = TabularMonoStyle,
                                 fontSize = 36.sp,
                                 fontWeight = FontWeight.Black,
-                                color = if (guidance.status == "in_zone" && seg.kind == "work") c.success else c.text,
+                                color = if (isThisTimerDone || (guidance.status == "in_zone" && seg.kind == "work")) c.success else c.text,
                                 lineHeight = 38.sp,
                             )
                             val subClock = when {
+                                isThisTimerDone -> "completed · tap Finish below"
                                 isThisTimerActive && isVo2 -> "interval left · ${formatClockMmSs(timeline.remainingTotalSec)} total"
                                 isVo2 && vo2SummaryLabel.isNotBlank() -> "per push · ${formatClockMmSs(totalDur)} total ($vo2SummaryLabel)"
                                 isVo2 -> "per push · ${formatClockMmSs(totalDur)} total"
@@ -253,7 +254,7 @@ fun CardioLiveCockpit(
                 if (timeline.segments.size > 1) {
                     Vo2IntervalTimelineBar(
                         timeline = timeline,
-                        isRunning = isThisTimerActive,
+                        isRunning = isThisTimerActive || isThisTimerDone,
                         workColor = if (c.isDark) Color(0xFFF97316) else Color(0xFFEA580C),
                         recColor = c.teal,
                         doneColor = c.success,
@@ -273,29 +274,32 @@ fun CardioLiveCockpit(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (step.stationId == "c_treadmill") "PACE & TREADMILL SPEED COACH" else "INTENSITY & PACE COACH",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = guidanceColor,
-                        letterSpacing = 0.5.sp,
-                    )
-                    if (step.stationId == "c_treadmill") {
+                Text(
+                    text = if (step.stationId == "c_treadmill") "PACE & TREADMILL SPEED COACH" else "INTENSITY & PACE COACH",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = guidanceColor,
+                    letterSpacing = 0.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (step.stationId == "c_treadmill") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Base ${ScienceEngine.formatKgNumber(guidance.baseWorkKmh)} km/h",
+                            style = TabularMonoStyle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textSecondary,
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "Base ${ScienceEngine.formatKgNumber(guidance.baseWorkKmh)} km/h",
-                                style = TabularMonoStyle,
-                                fontSize = 10.sp,
-                                color = c.textSecondary,
-                            )
                             SmallSpeedNudgePill(label = "−0.5", c = c) {
                                 viewModel.nudgeCardioSpeedKmh(-0.5, isVo2 = isVo2)
                             }
@@ -335,13 +339,13 @@ fun CardioLiveCockpit(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = if (isVo2) {
                             val prefix = vo2SummaryLabel.substringBefore(" +").ifBlank { "VO₂" }
-                            "HEART RATE GRAPH · $prefix VO₂ PROFILE"
+                            "HR GRAPH · $prefix VO₂"
                         } else {
                             "LIVE HEART RATE GRAPH"
                         },
@@ -349,6 +353,9 @@ fun CardioLiveCockpit(
                         fontWeight = FontWeight.ExtraBold,
                         color = c.textMuted,
                         letterSpacing = 0.4.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     val zoneLabel = if (isVo2) "VO₂ ≥${timeline.workTargetMinBpm}" else "In Zone"
                     val peakBpm = step.cardioHrTrace.maxOfOrNull { it.bpm }
@@ -363,6 +370,7 @@ fun CardioLiveCockpit(
                         text = statsText,
                         style = TabularMonoStyle,
                         fontSize = 10.sp,
+                        maxLines = 1,
                         color = if (guidance.vo2SecondsBanked > 0) c.success else c.textSecondary,
                     )
                 }

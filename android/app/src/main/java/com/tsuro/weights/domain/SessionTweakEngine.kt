@@ -377,7 +377,7 @@ object SessionTweakEngine {
             Regex("\\b(an|one) hour\\b").containsMatchIn(t) -> durationMin = 60
             Regex("short on time|in a hurry|quick (one|session|workout)|\\bquick\\b|rushed|little time|not much time|limited time|have to leave").containsMatchIn(t) ->
                 durationMin = minOf(30, current - 15).coerceAtLeast(PlannerEngine.MIN_SESSION_MIN)
-            Regex("more time|longer|extra time|plenty of time|lots of time").containsMatchIn(t) ->
+            Regex("more time|(?<!no )longer|extra time|plenty of time|lots of time").containsMatchIn(t) ->
                 durationMin = (current + 15).coerceAtMost(PlannerEngine.MAX_SESSION_MIN)
         }
         if (durationMin > 0) {
@@ -385,21 +385,57 @@ object SessionTweakEngine {
             notes += "$durationMin min"
         }
 
+        // ---- Joints (run before energy so phrases like "knee feels great" don't falsely trigger feelStrong) ----
+        val fineRx = "(is |are |feels? )?(fine|better|ok|okay|good now|strong|great|healed|no longer hurts?)"
+        val jointPainCue = "(pain|hurts?|ache|aching|sore|tight|tweak(?:ed)?|injur(?:ed|y)|stiff|strain|swollen|tender|issue|problem|bothering|avoid|protect|easy on|go easy|bad|soreness|fatigue|fatigued|tired|wrecked|fried|tweaky)"
+        var energyText = t
+        fun jointCheck(id: String, pattern: String) {
+            val noPainRx = Regex("\\b(?:no|zero|without)\\s+(?:$pattern)\\s+(?:pain|issues?|soreness|problems?)\\b")
+            val okRx = Regex("\\b(?:$pattern)\\s+$fineRx\\b")
+            val hurtBefore = Regex("\\b$jointPainCue\\b[^,.]{0,24}\\b(?:$pattern)\\b")
+            val hurtAfter = Regex("\\b(?:$pattern)\\b[^,.]{0,24}\\b$jointPainCue\\b")
+            when {
+                noPainRx.containsMatchIn(t) || okRx.containsMatchIn(t) -> {
+                    clear += id
+                    avoid -= id
+                    energyText = okRx.replace(noPainRx.replace(energyText, " "), " ")
+                }
+                hurtBefore.containsMatchIn(t) || hurtAfter.containsMatchIn(t) -> {
+                    avoid += id
+                }
+            }
+        }
+        jointCheck("knee", "knees?")
+        jointCheck("shoulder", "shoulders?")
+        jointCheck("fingers", "grip|fingers?|wrists?|forearms?|elbows?|pulleys?")
+        val noBackPainRx = Regex("\\b(?:no|zero|without)\\s+(?:lower\\s+)?back\\s+(?:pain|issues?|soreness)\\b")
+        val backFineRx = Regex("\\b(?:lower\\s+)?back\\s+$fineRx\\b")
+        val backHurtRx = Regex("\\b(?:lower back|back\\s+(?:pain|hurts?|is sore|sore|tight|is tight|tweak(?:ed)?|ache|aching|stiff)|sore back|tight back|bad back|pain in (?:my )?(?:lower )?back)\\b")
+        when {
+            noBackPainRx.containsMatchIn(t) || backFineRx.containsMatchIn(t) -> {
+                clear += "lower_back"
+                energyText = backFineRx.replace(noBackPainRx.replace(energyText, " "), " ")
+            }
+            backHurtRx.containsMatchIn(t) -> avoid += "lower_back"
+        }
+        if (avoid.isNotEmpty()) notes += "Protecting ${avoid.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }}"
+        if (clear.isNotEmpty()) notes += "Cleared ${clear.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }} protection"
+
         // ---- Energy ----
         val notTired = Regex("not (that |very |too )?tired|no longer tired|feel(ing)? (fine|better|ok|okay) now|recovered")
         val negStrong = Regex("not (feeling )?(great|good|strong|fresh|100)")
         when {
-            notTired.containsMatchIn(t) -> {
+            notTired.containsMatchIn(energyText) -> {
                 tired = "off"
                 notes += "Back to full session"
             }
-            negStrong.containsMatchIn(t) ||
-                Regex("tired|exhausted|fatigued|wiped|drained|wrecked|knackered|no energy|low energy|poor sleep|bad sleep|slept (badly|poorly|bad)|didn't sleep|didnt sleep|little sleep|barely slept|sleepy|run down|rundown|\\bsick\\b|very sore|so sore|everything hurts|\\bdoms\\b").containsMatchIn(t) -> {
+            negStrong.containsMatchIn(energyText) ||
+                Regex("tired|exhausted|fatigued|wiped|drained|wrecked|knackered|no energy|low energy|poor sleep|bad sleep|slept (badly|poorly|bad)|didn't sleep|didnt sleep|little sleep|barely slept|sleepy|run down|rundown|\\bsick\\b|very sore|so sore|everything hurts|\\bdoms\\b").containsMatchIn(energyText) -> {
                 tired = "on"
                 strong = "off"
                 notes += "Tired: shorter session, Zone 2 instead of VO₂max"
             }
-            Regex("\\bstrong\\b|\\bfresh\\b|great|energi[sz]ed|feel(ing)? good|pumped|motivated|rested|slept (great|well)").containsMatchIn(t) -> {
+            Regex("\\bstrong\\b|\\bfresh\\b|great|energi[sz]ed|feel(ing)? good|pumped|motivated|rested|slept (great|well)").containsMatchIn(energyText) -> {
                 strong = "on"
                 tired = "off"
                 notes += "Feeling strong: loads +1 step"
@@ -427,37 +463,6 @@ object SessionTweakEngine {
             }
         }
 
-        // ---- Joints (require pain/symptom/protection cues and respect explicit negation like "no knee pain") ----
-        val fineRx = "(is |are |feels? )?(fine|better|ok|okay|good now|strong|great|healed|no longer hurts?)"
-        val jointPainCue = "(pain|hurts?|ache|aching|sore|tight|tweak(?:ed)?|injur(?:ed|y)|stiff|strain|swollen|tender|issue|problem|bothering|avoid|protect|easy on|go easy|bad|soreness|fatigue|fatigued|tired|wrecked|fried|tweaky)"
-        fun jointCheck(id: String, pattern: String) {
-            val noPainRx = Regex("\\b(?:no|zero|without)\\s+(?:$pattern)\\s+(?:pain|issues?|soreness|problems?)\\b")
-            val okRx = Regex("\\b(?:$pattern)\\s+$fineRx\\b")
-            val hurtBefore = Regex("\\b$jointPainCue\\b[^,.]{0,24}\\b(?:$pattern)\\b")
-            val hurtAfter = Regex("\\b(?:$pattern)\\b[^,.]{0,24}\\b$jointPainCue\\b")
-            when {
-                noPainRx.containsMatchIn(t) || okRx.containsMatchIn(t) -> {
-                    clear += id
-                    avoid -= id
-                }
-                hurtBefore.containsMatchIn(t) || hurtAfter.containsMatchIn(t) -> {
-                    avoid += id
-                }
-            }
-        }
-        jointCheck("knee", "knees?")
-        jointCheck("shoulder", "shoulders?")
-        jointCheck("fingers", "grip|fingers?|wrists?|forearms?|elbows?|pulleys?")
-        val noBackPainRx = Regex("\\b(?:no|zero|without)\\s+(?:lower\\s+)?back\\s+(?:pain|issues?|soreness)\\b")
-        val backFineRx = Regex("\\b(?:lower\\s+)?back\\s+$fineRx\\b")
-        val backHurtRx = Regex("\\b(?:lower back|back\\s+(?:pain|hurts?|is sore|sore|tight|is tight|tweak(?:ed)?|ache|aching|stiff)|sore back|tight back|bad back|pain in (?:my )?(?:lower )?back)\\b")
-        when {
-            noBackPainRx.containsMatchIn(t) || backFineRx.containsMatchIn(t) -> clear += "lower_back"
-            backHurtRx.containsMatchIn(t) -> avoid += "lower_back"
-        }
-        if (avoid.isNotEmpty()) notes += "Protecting ${avoid.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }}"
-        if (clear.isNotEmpty()) notes += "Cleared ${clear.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }} protection"
-
         // ---- Split ----
         val skipDeloadRx = Regex("\\b(?:skip|no|cancel|end|stop)\\s+(?:the\\s+)?deload\\b")
         val splitKind = when {
@@ -465,7 +470,7 @@ object SessionTweakEngine {
             Regex("\\b(auto|normal) (split|plan)\\b|\\bwhatever'?s next\\b").containsMatchIn(t) -> "auto"
             Regex("full[ -]?body").containsMatchIn(t) -> "full"
             Regex("recovery|easy day|rest day|light day|deload").containsMatchIn(t) -> "recovery"
-            Regex("upper( body| day)?\\b").containsMatchIn(t) -> "upper"
+            Regex("upper(?! back)( body| day)?\\b").containsMatchIn(t) -> "upper"
             Regex("lower(?! back)( body| day)?\\b|leg day").containsMatchIn(t) -> "lower"
             else -> null
         }
@@ -544,8 +549,9 @@ object SessionTweakEngine {
         var removed = t.removedStationIds
         var swaps = t.swaps
         for (id in plan.removeStations.filter { isLiftId(it) }) {
+            val origSources = swaps.entries.filter { it.value == id }.map { it.key }
             added = added - id
-            removed = (removed + id).distinct()
+            removed = (removed + id + origSources).distinct()
             swaps = swaps.filterValues { it != id }
         }
         for (id in plan.addStations.filter { isLiftId(it) }) {

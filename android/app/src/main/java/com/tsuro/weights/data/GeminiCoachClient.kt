@@ -484,8 +484,12 @@ class GeminiCoachClient(
                 }
                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                     response.use { resp ->
-                        val body = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-                        if (cont.isActive) cont.resumeWith(Result.success(resp.code to body))
+                        try {
+                            val body = resp.body?.string().orEmpty()
+                            if (cont.isActive) cont.resumeWith(Result.success(resp.code to body))
+                        } catch (e: java.io.IOException) {
+                            if (cont.isActive) cont.resumeWith(Result.failure(e))
+                        }
                     }
                 }
             })
@@ -565,8 +569,13 @@ class GeminiCoachClient(
                 try {
                     val (code, body) = executeCancellable(http, req)
                     if (code in 200..299) {
-                        return@withContext runCatching { parsePlanFromResponse(body) }
-                            .getOrElse { throw GeminiCoachException("Could not parse $safeModel response — try again or switch model") }
+                        return@withContext try {
+                            parsePlanFromResponse(body)
+                        } catch (e: GeminiCoachException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            throw GeminiCoachException("Could not parse $safeModel response — try again or switch model")
+                        }
                     }
                     lastError = runCatching {
                         json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
@@ -598,8 +607,13 @@ class GeminiCoachClient(
                 try {
                     val (code, body) = executeCancellable(progressHttp, req)
                     if (code in 200..299) {
-                        return@withContext runCatching { parseProgressReportFromResponse(body) }
-                            .getOrElse { throw GeminiCoachException("Could not parse $safeModel response — try again or switch model") }
+                        return@withContext try {
+                            parseProgressReportFromResponse(body)
+                        } catch (e: GeminiCoachException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            throw GeminiCoachException("Could not parse $safeModel response — try again or switch model")
+                        }
                     }
                     lastError = runCatching {
                         json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content

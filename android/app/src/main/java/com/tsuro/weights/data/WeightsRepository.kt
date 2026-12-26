@@ -2,6 +2,7 @@ package com.tsuro.weights.data
 
 import android.content.Context
 import android.provider.Settings
+import androidx.room.withTransaction
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -52,6 +53,7 @@ class WeightsRepository(
 
     private val dao = db.dao()
     private val writeMutex = Mutex()
+    private val cloudSyncMutex = Mutex()
     private val authPrefs = context.getSharedPreferences("weights_oauth_tokens", Context.MODE_PRIVATE)
 
     fun isFirebaseTestLab(): Boolean {
@@ -129,8 +131,9 @@ class WeightsRepository(
         // Never overwrite an unreadable existing Room row with a blank default state.
         if (!decodedCorrupt && (row == null || ready.activeSession != base.activeSession || ready.athlete.lifts != base.athlete.lifts)) {
             persistState(ready, touchUpdatedAt = false, enqueueCloudSync = false)
+        } else {
+            ready
         }
-        ready
     }
 
     fun createDefaultWeightsState(nowMs: Long = System.currentTimeMillis()): WeightsState {
@@ -161,42 +164,48 @@ class WeightsRepository(
     ): WeightsState = writeMutex.withLock {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            val diskSeq = dao.getCoachState()?.localMutationSeq ?: 0L
-            val seq = maxOf(next.localMutationSeq, diskSeq) + 1L
-            val stamped = next.copy(
-                updatedAt = if (touchUpdatedAt) now else next.updatedAt,
-                localMutationSeq = seq,
-            )
-            // Never embed raw OAuth access tokens inside Room SQLite JSON
-            val sanitizedForDisk = stamped.copy(
-                cloudSync = stamped.cloudSync.copy(auth = null),
-                wearable = stamped.wearable.copy(googleHealthAuth = null),
-            )
-            dao.saveCoachState(
-                CoachStateEntity(
-                    id = 1,
-                    stateJson = WeightsJson.encodeToString(sanitizedForDisk),
-                    updatedAt = stamped.updatedAt,
+            val shouldEnqueue = enqueueCloudSync && !isTokenExpired(next.cloudSync.auth) && !isFirebaseTestLab()
+            val stamped = db.withTransaction {
+                val diskSeq = dao.getCoachState()?.localMutationSeq ?: 0L
+                val seq = if (next.localMutationSeq > diskSeq) next.localMutationSeq else diskSeq + 1L
+                val s = next.copy(
+                    updatedAt = if (touchUpdatedAt) now else next.updatedAt,
                     localMutationSeq = seq,
-                ),
-            )
-            val logRows = stamped.history.take(250).map { h ->
-                WorkoutLogEntity(
-                    id = h.id.ifBlank { "hist_${h.date}" },
-                    date = h.date,
-                    splitName = h.splitName,
-                    totalSets = h.totalSets,
-                    durationMin = h.durationMin,
-                    payloadJson = WeightsJson.encodeToString(h),
                 )
+                // Never embed raw OAuth access tokens inside Room SQLite JSON
+                val sanitizedForDisk = s.copy(
+                    cloudSync = s.cloudSync.copy(auth = null),
+                    wearable = s.wearable.copy(googleHealthAuth = null),
+                )
+                dao.saveCoachState(
+                    CoachStateEntity(
+                        id = 1,
+                        stateJson = WeightsJson.encodeToString(sanitizedForDisk),
+                        updatedAt = s.updatedAt,
+                        localMutationSeq = seq,
+                    ),
+                )
+                val logRows = s.history.take(250).map { h ->
+                    WorkoutLogEntity(
+                        id = h.id.ifBlank { "hist_${h.date}" },
+                        date = h.date,
+                        splitName = h.splitName,
+                        totalSets = h.totalSets,
+                        durationMin = h.durationMin,
+                        payloadJson = WeightsJson.encodeToString(h),
+                    )
+                }
+                dao.clearLogs()
+                if (logRows.isNotEmpty()) {
+                    dao.upsertWorkoutLogs(logRows)
+                }
+                if (shouldEnqueue) {
+                    dao.deleteOutboxByKey("drive_state", "latest")
+                    dao.enqueueOutbox(SyncOutboxEntity(kind = "drive_state", refId = "latest", createdAt = now))
+                }
+                s
             }
-            dao.clearLogs()
-            if (logRows.isNotEmpty()) {
-                dao.upsertWorkoutLogs(logRows)
-            }
-            if (enqueueCloudSync && !isTokenExpired(stamped.cloudSync.auth) && !isFirebaseTestLab()) {
-                dao.deleteOutboxByKey("drive_state", "latest")
-                dao.enqueueOutbox(SyncOutboxEntity(kind = "drive_state", refId = "latest", createdAt = now))
+            if (shouldEnqueue) {
                 scheduleBackgroundCloudSync()
             }
             stamped
@@ -211,70 +220,77 @@ class WeightsRepository(
         merged: WeightsState,
         nextCloudSync: com.tsuro.weights.model.CloudSyncState,
         seqAtMergeBase: Long,
+        syncStartedAt: Long,
     ): WeightsState = writeMutex.withLock {
         withContext(Dispatchers.IO) {
-            val row = dao.getCoachState()
-            val currentDisk = row?.let {
-                runCatching { WeightsJson.decodeFromString<WeightsState>(it.stateJson) }
-                    .getOrNull()
-                    ?.copy(
-                        localMutationSeq = it.localMutationSeq,
-                        cloudSync = WeightsJson.decodeFromString<WeightsState>(it.stateJson).cloudSync.copy(auth = readCloudAuthToken()),
-                    )
-            }
-            val diskAdvancedDuringUpload = currentDisk != null && currentDisk.localMutationSeq > seqAtMergeBase
-            val target = if (diskAdvancedDuringUpload) {
-                currentDisk!!.copy(cloudSync = nextCloudSync)
-            } else {
-                merged.copy(cloudSync = nextCloudSync)
-            }
-            val seq = maxOf(target.localMutationSeq, row?.localMutationSeq ?: 0L) + 1L
-            val stamped = target.copy(localMutationSeq = seq)
-            val sanitizedForDisk = stamped.copy(
-                cloudSync = stamped.cloudSync.copy(auth = null),
-                wearable = stamped.wearable.copy(googleHealthAuth = null),
-            )
-            dao.saveCoachState(
-                CoachStateEntity(
-                    id = 1,
-                    stateJson = WeightsJson.encodeToString(sanitizedForDisk),
-                    updatedAt = stamped.updatedAt,
-                    localMutationSeq = seq,
-                ),
-            )
-            val logRows = stamped.history.take(250).map { h ->
-                WorkoutLogEntity(
-                    id = h.id.ifBlank { "hist_${h.date}" },
-                    date = h.date,
-                    splitName = h.splitName,
-                    totalSets = h.totalSets,
-                    durationMin = h.durationMin,
-                    payloadJson = WeightsJson.encodeToString(h),
+            db.withTransaction {
+                val row = dao.getCoachState()
+                val currentDisk = row?.let {
+                    runCatching { WeightsJson.decodeFromString<WeightsState>(it.stateJson) }
+                        .getOrNull()
+                        ?.let { parsed ->
+                            parsed.copy(
+                                localMutationSeq = it.localMutationSeq,
+                                cloudSync = parsed.cloudSync.copy(auth = readCloudAuthToken()),
+                            )
+                        }
+                }
+                val diskAdvancedDuringUpload = currentDisk != null && currentDisk.localMutationSeq > seqAtMergeBase
+                val target = if (diskAdvancedDuringUpload) {
+                    currentDisk!!.copy(cloudSync = nextCloudSync)
+                } else {
+                    merged.copy(cloudSync = nextCloudSync)
+                }
+                val seq = maxOf(target.localMutationSeq, row?.localMutationSeq ?: 0L) + 1L
+                val stamped = target.copy(localMutationSeq = seq)
+                val sanitizedForDisk = stamped.copy(
+                    cloudSync = stamped.cloudSync.copy(auth = null),
+                    wearable = stamped.wearable.copy(googleHealthAuth = null),
                 )
+                dao.saveCoachState(
+                    CoachStateEntity(
+                        id = 1,
+                        stateJson = WeightsJson.encodeToString(sanitizedForDisk),
+                        updatedAt = stamped.updatedAt,
+                        localMutationSeq = seq,
+                    ),
+                )
+                val logRows = stamped.history.take(250).map { h ->
+                    WorkoutLogEntity(
+                        id = h.id.ifBlank { "hist_${h.date}" },
+                        date = h.date,
+                        splitName = h.splitName,
+                        totalSets = h.totalSets,
+                        durationMin = h.durationMin,
+                        payloadJson = WeightsJson.encodeToString(h),
+                    )
+                }
+                dao.clearLogs()
+                if (logRows.isNotEmpty()) {
+                    dao.upsertWorkoutLogs(logRows)
+                }
+                dao.deleteOutboxUpTo(syncStartedAt)
+                stamped
             }
-            dao.clearLogs()
-            if (logRows.isNotEmpty()) {
-                dao.upsertWorkoutLogs(logRows)
-            }
-            stamped
         }
     }
 
-    suspend fun syncWithGoogleDriveNow(currentState: WeightsState): Result<WeightsState> {
-        if (isFirebaseTestLab()) return Result.failure(IllegalStateException("Cloud sync disabled in Firebase Test Lab"))
+    suspend fun syncWithGoogleDriveNow(currentState: WeightsState): Result<WeightsState> = cloudSyncMutex.withLock {
+        if (isFirebaseTestLab()) return@withLock Result.failure(IllegalStateException("Cloud sync disabled in Firebase Test Lab"))
         val authToken = currentState.cloudSync.auth?.takeIf { it.accessToken.isNotBlank() }
             ?: readCloudAuthToken()?.takeIf { it.accessToken.isNotBlank() }
-            ?: return Result.failure(IllegalStateException("Sign in with Google first"))
+            ?: return@withLock Result.failure(IllegalStateException("Sign in with Google first"))
         if (isTokenExpired(authToken)) {
-            return Result.failure(IllegalStateException("Google sign-in expired — tap Sign In to reconnect"))
+            return@withLock Result.failure(IllegalStateException("Google sign-in expired — tap Sign In to reconnect"))
         }
         val token = authToken.accessToken
 
+        val syncStartedAt = System.currentTimeMillis()
         val seqBeforeSync = currentState.localMutationSeq
         val profile = cloudClient.fetchUserProfile(token)
         val pulled = cloudClient.pullCloudState(token, currentState.cloudSync.driveFileId)
         if (pulled.isFailure) {
-            return Result.failure(pulled.exceptionOrNull() ?: IllegalStateException("Drive pull failed"))
+            return@withLock Result.failure(pulled.exceptionOrNull() ?: IllegalStateException("Drive pull failed"))
         }
         val (fileId, cloudPayload) = pulled.getOrThrow()
 
@@ -294,7 +310,7 @@ class WeightsRepository(
         val now = System.currentTimeMillis()
         val pushRes = cloudClient.pushCloudState(token, merged, fileId)
         if (pushRes.isFailure) {
-            return Result.failure(pushRes.exceptionOrNull() ?: IllegalStateException("Drive upload failed"))
+            return@withLock Result.failure(pushRes.exceptionOrNull() ?: IllegalStateException("Drive upload failed"))
         }
         val pushedId = pushRes.getOrThrow()
         var nextCloudSync = merged.cloudSync.copy(
@@ -325,8 +341,8 @@ class WeightsRepository(
             )
         }
 
-        val persisted = persistCloudSyncResult(merged, nextCloudSync, seqAtMergeBase)
-        return Result.success(persisted)
+        val persisted = persistCloudSyncResult(merged, nextCloudSync, seqAtMergeBase, syncStartedAt)
+        Result.success(persisted)
     }
 
     suspend fun wipeAllLocalAndAccountData(): WeightsState = writeMutex.withLock {
@@ -336,19 +352,21 @@ class WeightsRepository(
             authPrefs.edit().clear().apply()
             context.getSharedPreferences("weights_ble_devices", Context.MODE_PRIVATE).edit().clear().apply()
             context.getSharedPreferences("weights_ai", Context.MODE_PRIVATE).edit().clear().apply()
-            dao.clearState()
-            dao.clearLogs()
-            dao.clearOutbox()
-            val fresh = createDefaultWeightsState()
-            dao.saveCoachState(
-                CoachStateEntity(
-                    id = 1,
-                    stateJson = WeightsJson.encodeToString(fresh),
-                    updatedAt = fresh.updatedAt,
-                    localMutationSeq = fresh.localMutationSeq,
-                ),
-            )
-            fresh
+            db.withTransaction {
+                dao.clearState()
+                dao.clearLogs()
+                dao.clearOutbox()
+                val fresh = createDefaultWeightsState()
+                dao.saveCoachState(
+                    CoachStateEntity(
+                        id = 1,
+                        stateJson = WeightsJson.encodeToString(fresh),
+                        updatedAt = fresh.updatedAt,
+                        localMutationSeq = fresh.localMutationSeq,
+                    ),
+                )
+                fresh
+            }
         }
     }
 
@@ -363,7 +381,7 @@ class WeightsRepository(
             .build()
         runCatching {
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("weights_drive_sync", ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork("weights_drive_sync", ExistingWorkPolicy.KEEP, req)
         }
     }
 }
@@ -386,7 +404,6 @@ class CloudSyncWorker(
 
         val syncRes = repo.syncWithGoogleDriveNow(state)
         return if (syncRes.isSuccess) {
-            db.dao().clearOutbox()
             Result.success()
         } else {
             val msg = syncRes.exceptionOrNull()?.message.orEmpty()

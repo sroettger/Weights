@@ -196,13 +196,14 @@ object ProgressAnalytics {
         record: LiftRecord,
         zone: ZoneId = ZoneId.systemDefault(),
     ): List<LiftHistoryPoint> {
+        if (!record.calibrated && record.history.isEmpty()) return emptyList()
         val minPlausibleE1rm = if (machine.tareKg > 0.0) machine.tareKg * 0.95 else 1.0
         val raw = mutableListOf<LiftHistoryPoint>()
         for (pt in record.history) {
             if (pt.date <= 0L || pt.e1rm < minPlausibleE1rm) continue
             raw += pt
         }
-        if (record.e1rm >= minPlausibleE1rm && record.lastAt > 0L) {
+        if (record.calibrated && record.e1rm >= minPlausibleE1rm && record.lastAt > 0L) {
             val alreadyHasLatest = raw.any { abs(it.date - record.lastAt) < 12 * 3_600_000L }
             if (!alreadyHasLatest) {
                 raw += LiftHistoryPoint(
@@ -384,15 +385,18 @@ object ProgressAnalytics {
             if (rev[i].totalSessions > 0) streak++ else break
         }
 
-        // Plot comparable protocols only (prefer 2-hand max/peak tests with real measured peak2HandKg;
-        // fall back to submax_daily measured peaks ONLY when no max/peak 2H logs exist yet so 45% submax never drops a 100% peak chart).
-        val max2HandLogs = logs
-            .filter { (it.protocolId == "peak_test" || it.protocolId == "max_2hand") && (it.peak2HandKg ?: 0.0) > 1.0 }
+        // Plot comparable protocols only: prefer 100% 20mm peak_test logs (never mix 100% peak tests with
+        // 88% / 14mm max_2hand work sets or 45% submax logs on the same trend line).
+        val peakTestLogs = logs
+            .filter { it.protocolId == "peak_test" && (it.peak2HandKg ?: 0.0) > 1.0 }
             .sortedBy { it.date }
-        val forceLogs = if (max2HandLogs.isNotEmpty()) {
-            max2HandLogs
-        } else {
-            logs.filter { it.protocolId == "submax_daily" && (it.peak2HandKg ?: 0.0) > 1.0 }.sortedBy { it.date }
+        val max2HandOnlyLogs = logs
+            .filter { it.protocolId == "max_2hand" && (it.peak2HandKg ?: 0.0) > 1.0 }
+            .sortedBy { it.date }
+        val forceLogs = when {
+            peakTestLogs.isNotEmpty() -> peakTestLogs
+            max2HandOnlyLogs.isNotEmpty() -> max2HandOnlyLogs
+            else -> logs.filter { it.protocolId == "submax_daily" && (it.peak2HandKg ?: 0.0) > 1.0 }.sortedBy { it.date }
         }
         val peakPoints = forceLogs.map { log ->
             val peak = round((log.peak2HandKg ?: 0.0) * 10.0) / 10.0
@@ -599,6 +603,15 @@ object ProgressAnalytics {
                     )
                 } to "Watch / logged VO₂max readings"
             }
+            directPts.size == 1 -> {
+                listOf(
+                    TrendPoint(
+                        dateMs = directPts.first().date,
+                        value = directPts.first().value,
+                        label = Instant.ofEpochMilli(directPts.first().date).atZone(zone).toLocalDate().format(shortDateFmt),
+                    ),
+                ) to "1 watch reading · log another or sync Health Connect to plot trend"
+            }
             mergedRhr.size >= 2 -> {
                 mergedRhr.mapNotNull { pt ->
                     val est = computeUthVo2Max(maxHr, pt.value.roundToInt()) ?: return@mapNotNull null
@@ -609,15 +622,6 @@ object ProgressAnalytics {
                         label = Instant.ofEpochMilli(pt.date).atZone(zone).toLocalDate().format(shortDateFmt),
                     )
                 } to "Estimated from daily RHR & MaxHR (15.3 × MaxHR/RHR)"
-            }
-            directPts.size == 1 -> {
-                listOf(
-                    TrendPoint(
-                        dateMs = directPts.first().date,
-                        value = directPts.first().value,
-                        label = Instant.ofEpochMilli(directPts.first().date).atZone(zone).toLocalDate().format(shortDateFmt),
-                    ),
-                ) to "1 watch reading · log another or sync Health Connect to plot trend"
             }
             headline != null -> {
                 listOf(
@@ -802,14 +806,22 @@ object ProgressAnalytics {
             wins += "Logged ${freq.totalLiftSessions} gym sessions so far — solid foundation for progression tracking."
         }
 
-        // 1. Frequency vs target mismatch
-        if (freq.totalLiftSessions >= 4 && freq.avgLiftsPerWeek4w < ath.daysPerWeek - 0.7 && ath.daysPerWeek > 2) {
-            val realisticDays = freq.avgLiftsPerWeek4w.roundToInt().coerceIn(2, ath.daysPerWeek - 1)
-            watchouts += "Averaging ${freq.avgLiftsPerWeek4w} gym days/wk vs ${ath.daysPerWeek}/wk target — mesocycle weeks may stretch too long."
+        // 1. Frequency vs target mismatch (use completed weeks for drop proposals so mid-week Mondays don't skew average down)
+        val completedLast4 = freq.weeks.filterNot { it.isCurrentWeek }.takeLast(4)
+        val completedActiveStart = completedLast4.indexOfFirst { it.liftSessions > 0 }
+        val completedWindow = if (completedActiveStart >= 0) completedLast4.subList(completedActiveStart, completedLast4.size) else emptyList()
+        val completedAvg = if (completedWindow.size >= 2) {
+            round((completedWindow.sumOf { it.liftSessions }.toDouble() / completedWindow.size) * 10.0) / 10.0
+        } else {
+            null
+        }
+        if (freq.totalLiftSessions >= 4 && completedAvg != null && completedAvg < ath.daysPerWeek - 0.7 && ath.daysPerWeek > 2) {
+            val realisticDays = completedAvg.roundToInt().coerceIn(2, ath.daysPerWeek - 1)
+            watchouts += "Averaging $completedAvg gym days/wk (completed weeks) vs ${ath.daysPerWeek}/wk target — mesocycle weeks may stretch too long."
             proposals += PlanChangeProposal(
                 id = "prop_freq_match",
                 title = "Match weekly target to $realisticDays days/wk",
-                reason = "Aligning mesocycle progression to your real cadence (${freq.avgLiftsPerWeek4w}/wk) prevents stalled week transitions.",
+                reason = "Aligning mesocycle progression to your real cadence ($completedAvg/wk) prevents stalled week transitions.",
                 category = "schedule",
                 diffLabel = "${ath.daysPerWeek}d/wk → ${realisticDays}d/wk",
                 daysPerWeek = realisticDays,
@@ -832,25 +844,29 @@ object ProgressAnalytics {
         if (pushStalling && "push" !in ath.focusAreas) {
             watchouts += "Push lifts are lagging (${pushArea?.liftsStalling ?: 0} stalling / eased recently)."
             val nextFocus = (ath.focusAreas + "push").distinct().take(3)
-            proposals += PlanChangeProposal(
-                id = "prop_focus_push",
-                title = "Add Push to Focus Areas",
-                reason = "Gives pressing movements +1 working set priority to break through the current plateau.",
-                category = "focus",
-                diffLabel = "${ath.focusAreas.joinToString(", ").ifBlank { "None" }} → ${nextFocus.joinToString(", ")}",
-                focusAreas = nextFocus,
-            )
+            if (nextFocus != ath.focusAreas) {
+                proposals += PlanChangeProposal(
+                    id = "prop_focus_push",
+                    title = "Add Push to Focus Areas",
+                    reason = "Gives pressing movements +1 working set priority to break through the current plateau.",
+                    category = "focus",
+                    diffLabel = "${ath.focusAreas.joinToString(", ").ifBlank { "None" }} → ${nextFocus.joinToString(", ")}",
+                    focusAreas = nextFocus,
+                )
+            }
         } else if (postLow && "glutes" !in ath.focusAreas && "legs" !in ath.focusAreas) {
             watchouts += "Posterior chain / glutes have lighter recent progression compared to upper body."
             val nextFocus = (ath.focusAreas + "glutes").distinct().take(3)
-            proposals += PlanChangeProposal(
-                id = "prop_focus_glutes",
-                title = "Add Glutes & Posterior focus",
-                reason = "Balances upper-body pulling volume with stronger hip-hinge & posterior-chain progression.",
-                category = "focus",
-                diffLabel = "${ath.focusAreas.joinToString(", ").ifBlank { "None" }} → ${nextFocus.joinToString(", ")}",
-                focusAreas = nextFocus,
-            )
+            if (nextFocus != ath.focusAreas) {
+                proposals += PlanChangeProposal(
+                    id = "prop_focus_glutes",
+                    title = "Add Glutes & Posterior focus",
+                    reason = "Balances upper-body pulling volume with stronger hip-hinge & posterior-chain progression.",
+                    category = "focus",
+                    diffLabel = "${ath.focusAreas.joinToString(", ").ifBlank { "None" }} → ${nextFocus.joinToString(", ")}",
+                    focusAreas = nextFocus,
+                )
+            }
         }
 
         // 3. VO2max & cardio deficit
@@ -997,7 +1013,9 @@ object ProgressAnalytics {
                     appliedNotes += "Goal: ${g.joinToString("+")}"
                 }
             }
-            val validFavAdd = p.addFavoriteStationIds.filter { FloorCatalog.getMachineById(it) != null }
+            val validFavAdd = p.addFavoriteStationIds.filter { id ->
+                FloorCatalog.getMachineById(id)?.let { it.loadType != "cardio" } == true
+            }
             val validFavRem = p.removeFavoriteStationIds.toSet()
             if (validFavAdd.isNotEmpty() || validFavRem.isNotEmpty()) {
                 val nextFavs = ((ath.favoriteStationIds - validFavRem) + validFavAdd).distinct()
@@ -1037,8 +1055,12 @@ object ProgressAnalytics {
                     appliedNotes += "Switched to Deload W$deloadWeek"
                 }
             }
-            todayAdd = (todayAdd + p.todayAddStations.filter { FloorCatalog.getMachineById(it) != null }).distinct()
-            todayRemove = (todayRemove + p.todayRemoveStations.filter { FloorCatalog.getMachineById(it) != null }).distinct()
+            todayAdd = (todayAdd + p.todayAddStations.filter { id ->
+                FloorCatalog.getMachineById(id)?.let { it.loadType != "cardio" } == true
+            }).distinct()
+            todayRemove = (todayRemove + p.todayRemoveStations.filter { id ->
+                FloorCatalog.getMachineById(id)?.let { it.loadType != "cardio" } == true
+            }).distinct()
         }
 
         var nextState = state.copy(athlete = ath)

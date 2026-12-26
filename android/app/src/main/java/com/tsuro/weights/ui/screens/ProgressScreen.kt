@@ -111,6 +111,9 @@ fun ProgressScreen(
         ?: snapshot.areas.firstOrNull()
     val activeLift = selectedLiftId?.let { id -> activeArea?.lifts?.firstOrNull { it.stationId == id } }
 
+    val onClose: () -> Unit = { viewModel.closeModal() }
+    BackHandler(onBack = onClose)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -138,9 +141,7 @@ fun ProgressScreen(
                     border = BorderStroke(1.dp, c.borderStrong),
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            if (fromSettings) viewModel.closeModal() else viewModel.dismissAllModals()
-                        },
+                        .clickable(onClick = onClose),
                 ) {
                     Text(
                         text = if (fromSettings) "‹ Settings" else "‹ Back",
@@ -235,6 +236,7 @@ fun ProgressScreen(
                 if (ScienceEngine.isClimberAthlete(state.athlete) || snapshot.finger.totalSessions > 0) {
                     FingerTendonProgressCard(
                         finger = snapshot.finger,
+                        unit = state.settings.unit,
                         onOpenHangboard = { viewModel.openModal("hangboard") },
                     )
                 }
@@ -724,9 +726,15 @@ private fun WeeklyFrequencyCard(frequency: WeeklyFrequencySummary) {
 @Composable
 private fun FingerTendonProgressCard(
     finger: FingerProgressSummary,
+    unit: String,
     onOpenHangboard: () -> Unit,
 ) {
     val c = LocalDeckColors.current
+    val unitLabel = if (unit == "lb") "lb" else "kg"
+    val formatForce: (Double) -> String = { kg ->
+        val display = if (unit == "lb") kg * 2.2046226218 else kg
+        "${ScienceEngine.formatKgNumber(display)} $unitLabel"
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = c.surface1,
@@ -860,14 +868,15 @@ private fun FingerTendonProgressCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ProgressMiniKpi("2H 20mm MVC", "${ScienceEngine.formatKgNumber(finger.mvc2HandKg)} kg", c.accent, Modifier.weight(1.15f))
-                ProgressMiniKpi("Left 1-Arm", "${ScienceEngine.formatKgNumber(finger.mvcLeftKg)} kg", c.text, Modifier.weight(1f))
-                ProgressMiniKpi("Right 1-Arm", "${ScienceEngine.formatKgNumber(finger.mvcRightKg)} kg", c.text, Modifier.weight(1f))
+                ProgressMiniKpi("2H 20mm MVC", formatForce(finger.mvc2HandKg), c.accent, Modifier.weight(1.15f))
+                ProgressMiniKpi("Left 1-Arm", formatForce(finger.mvcLeftKg), c.text, Modifier.weight(1f))
+                ProgressMiniKpi("Right 1-Arm", formatForce(finger.mvcRightKg), c.text, Modifier.weight(1f))
             }
 
             if (finger.peakForcePoints.size >= 2) {
                 val deltaStr = finger.deltaPeakKg?.let { d ->
-                    " (${if (d >= 0) "+" else ""}${ScienceEngine.formatKgNumber(d)} kg)"
+                    val displayDelta = if (unit == "lb") d * 2.2046226218 else d
+                    " (${if (displayDelta >= 0) "+" else ""}${ScienceEngine.formatKgNumber(displayDelta)} $unitLabel)"
                 }.orEmpty()
                 Text(
                     text = "PEAK PULL FORCE OVER TIME$deltaStr",
@@ -878,7 +887,7 @@ private fun FingerTendonProgressCard(
                 TrendLineChart(
                     points = finger.peakForcePoints,
                     lineColor = c.teal,
-                    valueFormatter = { v -> "${ScienceEngine.formatKgNumber(v)} kg" },
+                    valueFormatter = formatForce,
                     showZeroBaseline = false,
                 )
             }
@@ -1299,8 +1308,8 @@ private fun ProgressMiniKpi(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(label, fontSize = 10.sp, color = c.textMuted, maxLines = 1)
-            Text(value, style = TabularMonoStyle, fontSize = 12.sp, color = valueColor, maxLines = 1)
+            Text(label, fontSize = 10.sp, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, style = TabularMonoStyle, fontSize = 12.sp, color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

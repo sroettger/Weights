@@ -109,10 +109,11 @@ fun HangboardCoachScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    val onClose: () -> Unit = {
-        if (fromSettings) viewModel.closeModal() else viewModel.dismissAllModals()
+    var confirmDiscardExit by remember { mutableStateOf(false) }
+
+    val closeScreenNow: () -> Unit = {
+        viewModel.closeModal()
     }
-    BackHandler(onBack = onClose)
 
     // Hide status & navigation bars in Landscape so the Beastmaker mount gets 100% full-bleed screen height
     DisposableEffect(isLandscape) {
@@ -150,6 +151,14 @@ fun HangboardCoachScreen(
     }
     var stepIdx by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
     var phase by rememberSaveable(selectedProtoId) { mutableStateOf("idle") } // "idle" | "prep" | "hang" | "rest" | "done"
+    val onRequestClose: () -> Unit = {
+        if (intervals.any { it.done } && phase != "done") {
+            confirmDiscardExit = true
+        } else {
+            closeScreenNow()
+        }
+    }
+    BackHandler(onBack = onRequestClose)
     var remainingSec by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
     var pausedPhase by rememberSaveable(selectedProtoId) { mutableStateOf<String?>(null) }
     var pausedRemainingSec by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
@@ -384,6 +393,36 @@ fun HangboardCoachScreen(
         remainingSec = 0
     }
 
+    if (confirmDiscardExit) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscardExit = false },
+            containerColor = c.surface1,
+            title = { Text("Discard unsaved session?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    text = "You have ${intervals.count { it.done }} completed interval(s) in ${proto.shortLabel} that haven't been saved yet.",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscardExit = false
+                        closeScreenNow()
+                    },
+                ) {
+                    Text("Discard & Close", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscardExit = false }) {
+                    Text("Keep Training", color = c.textSecondary)
+                }
+            },
+        )
+    }
+
     if (pendingProtoSwitchId != null) {
         val targetProto = HangboardEngine.PROTOCOLS[pendingProtoSwitchId]
         AlertDialog(
@@ -461,7 +500,7 @@ fun HangboardCoachScreen(
                 onPause = onPause,
                 onSkipCurrentRep = onSkipCurrentRep,
                 onSaveSession = { viewModel.saveHangboardSession(proto.id, intervals) },
-                onClose = onClose,
+                onClose = onRequestClose,
             )
         } else {
             HangboardPortraitFullScreen(
@@ -503,7 +542,7 @@ fun HangboardCoachScreen(
                 onPause = onPause,
                 onSkipCurrentRep = onSkipCurrentRep,
                 onSaveSession = { viewModel.saveHangboardSession(proto.id, intervals) },
-                onClose = onClose,
+                onClose = onRequestClose,
             )
         }
     }
@@ -757,10 +796,14 @@ private fun HangboardPortraitFullScreen(
         // Portrait Top Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Surface(
                     shape = CircleShape,
                     color = c.surface2,
@@ -772,12 +815,25 @@ private fun HangboardPortraitFullScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = c.text,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
-                Column {
-                    Text("Beastmaker 2000", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = c.text)
-                    Text("Rotate landscape when clipped into mount", fontSize = 11.sp, color = c.textMuted)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Beastmaker 2000",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Rotate landscape in mount",
+                        fontSize = 11.sp,
+                        color = c.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -1514,6 +1570,7 @@ private fun TimerAndForceCockpitCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 13.dp, vertical = if (landscape) 9.dp else 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1597,22 +1654,24 @@ private fun TimerAndForceCockpitCard(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { onNudgeOffset(-1.0) },
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(38.dp),
-                        ) {
-                            Text(if (unit == "lb") "-2 lb" else "-1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { onNudgeOffset(+1.0) },
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(38.dp),
-                        ) {
-                            Text(if (unit == "lb") "+2 lb" else "+1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    if (step.kind != "test") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { onNudgeOffset(-1.0) },
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(38.dp),
+                            ) {
+                                Text(if (unit == "lb") "-2 lb" else "-1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { onNudgeOffset(+1.0) },
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(38.dp),
+                            ) {
+                                Text(if (unit == "lb") "+2 lb" else "+1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

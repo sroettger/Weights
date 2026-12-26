@@ -473,9 +473,10 @@ object PlannerEngine {
 
         fun resolveSwap(id: String): String {
             var cur = id
-            repeat(4) {
+            val visited = hashSetOf(cur)
+            repeat(6) {
                 val nxt = tw.swaps[cur] ?: return cur
-                if (nxt == cur) return cur
+                if (!visited.add(nxt)) return cur
                 cur = nxt
             }
             return cur
@@ -595,6 +596,7 @@ object PlannerEngine {
             .flatMap { it.muscles }
             .toSet()
         val favoriteSet = athlete.favoriteStationIds
+            .map { resolveSwap(it) }
             .filter { it !in blocked }
             .toSet()
         val swappedTargets = tw.swaps.values.toSet()
@@ -606,8 +608,9 @@ object PlannerEngine {
             val lowerOnly = split.id in setOf("finger_safe_lower", "lower_a", "lower_b")
             val wantsHypertrophy = ScienceEngine.hasAthleteGoal(athlete, "hypertrophy")
 
-            fun canAutoUse(id: String): GymMachine? {
-                if (id in blocked) return null
+            fun canAutoUse(rawId: String): GymMachine? {
+                val id = resolveSwap(rawId)
+                if (rawId in blocked || id in blocked) return null
                 if (templateMachines.any { it.id == id } || forcedMachines.any { it.id == id }) return null
                 val m = FloorCatalog.getMachineById(id) ?: return null
                 return if (m.loadType != "cardio" && isJointSafe(m, activePains)) m else null
@@ -719,6 +722,7 @@ object PlannerEngine {
 
         // ---- 2c. User-starred Favorite machines (up to 2 matching today's split, rotated by staleness) ----
         val matchingFavorites = athlete.favoriteStationIds
+            .map { resolveSwap(it) }
             .distinct()
             .filter { it !in blocked }
             .mapNotNull { FloorCatalog.getMachineById(it) }
@@ -783,6 +787,7 @@ object PlannerEngine {
                     .filter { m ->
                         m.loadType != "cardio" &&
                             m.id !in blocked &&
+                            m.id !in tw.swaps.keys &&
                             m.id !in split.stations &&
                             m.id != "m_lower_back" &&
                             m.id != "m_abs_mat" &&
@@ -1272,6 +1277,16 @@ object PlannerEngine {
         val list = step.sets.toMutableList()
         if (last.side.isNotBlank() || FloorCatalog.getMachineById(step.stationId)?.unilateral == true) {
             val machine = FloorCatalog.getMachineById(step.stationId)
+            val prevRoundIdx = last.setIndex
+            // Only the final work round should be 0 RIR failure; restore previous last round to 2 RIR if undone
+            if (last.rir == 0) {
+                for (i in list.indices) {
+                    val s = list[i]
+                    if (s.kind == "work" && !s.done && s.setIndex == prevRoundIdx && s.rir == 0) {
+                        list[i] = s.copy(rir = 2)
+                    }
+                }
+            }
             val nextIdx = (step.sets.filter { it.kind == "work" }.maxOfOrNull { it.setIndex } ?: 0) + 1
             val lastLeft = step.sets.lastOrNull { it.kind == "work" && it.side == "L" }
             val lastRight = step.sets.lastOrNull { it.kind == "work" && it.side == "R" } ?: last
@@ -1296,6 +1311,9 @@ object PlannerEngine {
             list.add(lastI + 1, leftNew)
             list.add(lastI + 2, rightNew)
             return step.copy(sets = list, done = false)
+        }
+        if (last.rir == 0 && !last.done) {
+            list[lastI] = last.copy(rir = 2)
         }
         list.add(lastI + 1, last.copy(setIndex = last.setIndex + 1, done = false, actualReps = null, hitFailureEarly = false))
         return step.copy(sets = list, done = false)
@@ -1351,8 +1369,9 @@ object PlannerEngine {
      * Nudges weights for the active undone set of [step]:
      * - On a working set: shifts all remaining undone working sets by [stepsDelta].
      * - On a warm-up set: shifts the warm-up cleanly (main pins on stacks), keeps the matching opposite side
-     *   in the same warm-up round synced, scales all undone working sets proportionally so working weights
-     *   stay in sync, and re-centers any subsequent warm-up round (e.g. WU 2) at 75%.
+     *   in the same warm-up round synced, scales all undone working sets proportionally (capped at ±2 ladder steps
+     *   per warm-up nudge so light warm-ups never cause wild working-set jumps), and re-centers any subsequent
+     *   warm-up round (e.g. WU 2) at 75%.
      */
     fun nudgeStepWeight(step: WorkoutStep, machine: GymMachine, stepsDelta: Int): WorkoutStep {
         if (stepsDelta == 0 || machine.loadType == "bodyweight" || machine.loadType == "cardio") return step
@@ -1382,10 +1401,18 @@ object PlannerEngine {
             val oldWorkMech = ScienceEngine.totalMechanicalKg(machine, firstUndoneWork.weightKg)
             val rawScaledDisp = ScienceEngine.displayedFromTotalKg(machine, oldWorkMech * ratio)
             var candidate = ScienceEngine.snapMachineLoadKg(machine, rawScaledDisp)
-            if (stepsDelta > 0 && candidate <= firstUndoneWork.weightKg + 1e-4 && abs(newCurWuKg - curSet.weightKg) > 1e-4) {
-                candidate = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, +1)
-            } else if (stepsDelta < 0 && candidate >= firstUndoneWork.weightKg - 1e-4 && abs(newCurWuKg - curSet.weightKg) > 1e-4) {
-                candidate = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, -1)
+            val maxUp = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, +2)
+            val maxDown = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, -2)
+            if (stepsDelta > 0) {
+                if (candidate <= firstUndoneWork.weightKg + 1e-4 && abs(newCurWuKg - curSet.weightKg) > 1e-4) {
+                    candidate = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, +1)
+                }
+                if (candidate > maxUp) candidate = maxUp
+            } else if (stepsDelta < 0) {
+                if (candidate >= firstUndoneWork.weightKg - 1e-4 && abs(newCurWuKg - curSet.weightKg) > 1e-4) {
+                    candidate = ScienceEngine.nudgeWeightKg(machine, firstUndoneWork.weightKg, -1)
+                }
+                if (candidate < maxDown) candidate = maxDown
             }
             if (candidate < newCurWuKg) {
                 ScienceEngine.snapMachineLoadKg(machine, newCurWuKg)
@@ -1479,6 +1506,7 @@ object PlannerEngine {
                 phase = if (old.phase == "summary") "briefing" else old.phase,
                 busyIds = old.busyIds,
                 bpmSamples = old.bpmSamples,
+                hrSamples = old.hrSamples,
                 activeGroupSecret = old.activeGroupSecret,
                 planRevision = old.planRevision,
                 planChangeOrigin = old.planChangeOrigin,
@@ -2367,7 +2395,6 @@ object PlannerEngine {
             .mapNotNull { cand -> scoreSwapCandidate(current, cand)?.let { cand to it } }
             .maxByOrNull { it.second }
             ?.first
-            ?: eligible.maxByOrNull { cand -> cosineMuscleSimilarity(current.muscles, cand.muscles) }
     }
 
     fun buildStationSwapProposals(
@@ -2469,6 +2496,7 @@ object PlannerEngine {
     fun recordLiftSetAndAdapt(
         session: WorkoutSession,
         actualReps: Int,
+        unit: String = "kg",
     ): Pair<WorkoutSession, LiftSet?> {
         val stepIdx = session.currentStepIndex
         val step = session.steps.getOrNull(stepIdx) ?: return session to null
@@ -2529,9 +2557,9 @@ object PlannerEngine {
                             if (appliedNewW == null) appliedNewW = nextW
                         }
                     }
-                    if (appliedNewW != null && abs(appliedNewW - loggedSet.weightKg) > 0.05) {
+                    if (appliedNewW != null && appliedNewW > loggedSet.weightKg + 0.05) {
                         val verb = if (over >= 3) "Crushed" else "Strong"
-                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW)
+                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW, unit)
                         banner = "$verb set ($repLabel) · bumped remaining sets to $loadStr"
                     }
                 } else if (effectiveReps <= loggedSet.repMin - 4 && hasLaterWorkSet) {
@@ -2548,9 +2576,11 @@ object PlannerEngine {
                             if (appliedNewW == null) appliedNewW = nextW
                         }
                     }
-                    if (appliedNewW != null) {
-                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW)
+                    if (appliedNewW != null && appliedNewW < loggedSet.weightKg - 0.05) {
+                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW, unit)
                         banner = "Too heavy ($repLabel) · dropped remaining sets to $loadStr (+25s rest)"
+                    } else {
+                        banner = "Too heavy ($repLabel) · at minimum load (+25s rest)"
                     }
                 } else if ((effectiveReps <= loggedSet.repMin - 2 || (effectiveReps < loggedSet.repMin && priorMisses >= 1)) && hasLaterWorkSet) {
                     loggedSet = loggedSet.copy(restSec = loggedSet.restSec + 20)
@@ -2565,9 +2595,11 @@ object PlannerEngine {
                             if (appliedNewW == null) appliedNewW = nextW
                         }
                     }
-                    if (appliedNewW != null) {
-                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW)
+                    if (appliedNewW != null && appliedNewW < loggedSet.weightKg - 0.05) {
+                        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, appliedNewW, unit)
                         banner = "Tough set ($repLabel) · eased remaining sets to $loadStr (+20s rest)"
+                    } else {
+                        banner = "Tough set ($repLabel) · at minimum load (+20s rest)"
                     }
                 } else if (effectiveReps == loggedSet.repMin - 1 && hasLaterWorkSet) {
                     loggedSet = loggedSet.copy(restSec = loggedSet.restSec + 15)
@@ -2693,7 +2725,7 @@ object PlannerEngine {
                 s
             }
         }
-        val refWorkSet = updatedSets.firstOrNull { it.kind == "work" && !it.done }
+        val refWorkSet = updatedSets.lastOrNull { it.kind == "work" && !it.done }
             ?: updatedSets.lastOrNull { it.kind == "work" }
         val newWorkKg = refWorkSet?.weightKg ?: machine.baselineWorkKg
 
@@ -2701,9 +2733,9 @@ object PlannerEngine {
             sets = updatedSets,
             calibrationShown = true,
             adaptationBanner = when {
-                stepsDelta > 0 -> "Calibrated +$stepsDelta steps → ${ScienceEngine.formatKgNumber(newWorkKg)} kg"
-                stepsDelta < 0 -> "Calibrated $stepsDelta steps → ${ScienceEngine.formatKgNumber(newWorkKg)} kg"
-                else -> "Locked in ${ScienceEngine.formatKgNumber(newWorkKg)} kg baseline"
+                stepsDelta > 0 -> "Calibrated +$stepsDelta steps → ${ScienceEngine.formatSetLoadDisplay(machine, newWorkKg, state.settings.unit)}"
+                stepsDelta < 0 -> "Calibrated $stepsDelta steps → ${ScienceEngine.formatSetLoadDisplay(machine, newWorkKg, state.settings.unit)}"
+                else -> "Locked in ${ScienceEngine.formatSetLoadDisplay(machine, newWorkKg, state.settings.unit)} baseline"
             },
         )
         val nextSteps = session.steps.toMutableList().also { it[idx] = updatedStep }
@@ -3188,7 +3220,11 @@ object PlannerEngine {
             } else {
                 doneWork.count { (it.actualReps ?: it.repMin) < it.repMin }
             }
-            val missedBadly = !session.isDeload && (missedRounds >= 2 || severeMiss)
+            val droppedLoadInSession = doneWork.size >= 2 && doneWork.last().weightKg < doneWork.first().weightKg - 0.05
+            val droppedSetsRecovered = droppedLoadInSession && doneWork
+                .filter { abs(it.weightKg - doneWork.last().weightKg) <= 0.05 }
+                .all { (it.actualReps ?: 0) >= it.repMin }
+            val missedBadly = !session.isDeload && !droppedSetsRecovered && (missedRounds >= 2 || severeMiss)
             val nextProg = when {
                 session.isDeload && prev?.calibrated == true -> prev.progressionState
                 allHitTop -> "step_up"
@@ -3498,7 +3534,7 @@ object PlannerEngine {
                 if (isBw) {
                     if (isLatestForLift) {
                         val allTop = !isDeloadEntry && cleanReps.all { it >= edit.repMax }
-                        val prevAllTop = origParsed != null && origParsed.reps.all { it >= edit.repMax }
+                        val prevAllTop = !isDeloadEntry && origParsed != null && origParsed.reps.all { it >= edit.repMax }
                         val bonusDelta = when {
                             allTop && !prevAllTop -> 1
                             !allTop && prevAllTop -> -1
@@ -3527,16 +3563,19 @@ object PlannerEngine {
 
                     val oldHistory = prevRec?.history.orEmpty()
                     val matchHistIdx = oldHistory.indexOfLast { abs(it.date - entry.date) <= 5 * 60_000L }
+                    val isFirstSessionForLift = matchHistIdx == 0 || (matchHistIdx < 0 && oldHistory.isEmpty())
                     val priorPoint = if (matchHistIdx > 0) oldHistory[matchHistIdx - 1] else if (matchHistIdx < 0) oldHistory.lastOrNull() else null
+                    val wasDiscounted = isDeloadEntry || (matchHistIdx >= 0 && oldHistory[matchHistIdx].discounted)
                     val baselineE1rm = priorPoint?.e1rm ?: ScienceEngine.resolveMachineE1rm(machine, prevRec)
                     val severeMiss = !isDeloadEntry && cleanReps.any { it <= edit.repMin - 3 }
                     val sessionE1rm = when {
+                        isFirstSessionForLift -> rawSessionE1rm
                         rawSessionE1rm >= baselineE1rm -> rawSessionE1rm
-                        isDeloadEntry -> baselineE1rm
+                        wasDiscounted -> baselineE1rm
                         severeMiss -> round((0.50 * baselineE1rm + 0.50 * rawSessionE1rm) * 100.0) / 100.0
                         else -> round((0.65 * baselineE1rm + 0.35 * rawSessionE1rm) * 100.0) / 100.0
                     }
-                    e1rmGain = max(0.0, round((sessionE1rm - baselineE1rm) * 10.0) / 10.0)
+                    e1rmGain = if (isFirstSessionForLift) 0.0 else max(0.0, round((sessionE1rm - baselineE1rm) * 10.0) / 10.0)
 
                     val updatedHist = if (matchHistIdx >= 0) {
                         oldHistory.toMutableList().also { list ->

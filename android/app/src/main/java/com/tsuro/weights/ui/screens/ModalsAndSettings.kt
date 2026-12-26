@@ -2352,8 +2352,10 @@ private fun StationFormAndMapSheet(state: WeightsState, viewModel: WeightsViewMo
 private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     val ath = state.athlete
+    val isLb = state.settings.unit == "lb"
+    val initialBwDisplay = if (isLb) ath.bodyweightKg * 2.2046226218 else ath.bodyweightKg
     var name by remember { mutableStateOf(ath.name) }
-    var bwText by remember { mutableStateOf(ScienceEngine.formatKgNumber(ath.bodyweightKg)) }
+    var bwText by remember { mutableStateOf(ScienceEngine.formatKgNumber(initialBwDisplay)) }
     var ageText by remember { mutableStateOf(ath.age.toString()) }
     val goals = remember { mutableStateListOf<String>().also { it.addAll(ScienceEngine.normalizeAthleteGoals(ath)) } }
     val focus = remember { mutableStateListOf<String>().also { it.addAll(ath.focusAreas) } }
@@ -2368,7 +2370,8 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
     var mesoWeek by remember { mutableIntStateOf(ath.mesocycle.week) }
     var neuralOnly by remember { mutableStateOf(ath.inSeasonNeuralOnly) }
     var rhrText by remember { mutableStateOf(ath.todayRhr.toString()) }
-    var hrvText by remember { mutableStateOf(ath.todayHrv?.toInt()?.toString().orEmpty()) }
+    var hrvText by remember { mutableStateOf(ath.todayHrv?.let { ScienceEngine.formatKgNumber(it) }.orEmpty()) }
+    var confirmRerunWizard by remember { mutableStateOf(false) }
 
     val uses8Week = goals.contains("max_strength")
 
@@ -2381,7 +2384,7 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(1.2f))
-            OutlinedTextField(value = bwText, onValueChange = { bwText = it }, label = { Text("BW kg") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(0.8f))
+            OutlinedTextField(value = bwText, onValueChange = { bwText = it }, label = { Text(if (isLb) "BW lb" else "BW kg") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(0.8f))
             OutlinedTextField(value = ageText, onValueChange = { ageText = it }, label = { Text("Age") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(0.7f))
         }
 
@@ -2565,9 +2568,15 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
 
         Button(
             onClick = {
+                val parsedBw = bwText.trim().replace(',', '.').toDoubleOrNull()
+                val bwKg = when {
+                    parsedBw == null || parsedBw <= 0.0 -> ath.bodyweightKg
+                    isLb -> (parsedBw / 2.2046226218).coerceIn(35.0, 220.0)
+                    else -> parsedBw.coerceIn(35.0, 220.0)
+                }
                 viewModel.updateProgramAndProfile(
                     name = name,
-                    bodyweightKg = bwText.trim().replace(',', '.').toDoubleOrNull() ?: ath.bodyweightKg,
+                    bodyweightKg = bwKg,
                     age = ageText.trim().toIntOrNull() ?: ath.age,
                     goals = goals.toList(),
                     focusAreas = focus.toList(),
@@ -2589,9 +2598,39 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
             Text("Save Program & Rebuild Plan", fontWeight = FontWeight.ExtraBold)
         }
 
-        TextButton(onClick = { viewModel.rerunOnboardingWizard() }, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = { confirmRerunWizard = true }, modifier = Modifier.fillMaxWidth()) {
             Text("Re-run Initial Setup Wizard", color = c.textSecondary)
         }
+    }
+
+    if (confirmRerunWizard) {
+        AlertDialog(
+            onDismissRequest = { confirmRerunWizard = false },
+            containerColor = c.surface1,
+            title = { Text("Re-run setup wizard?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "This re-opens the onboarding wizard to update your profile and rebuild today's plan. Your workout history and calibrated machine weights will be preserved.",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRerunWizard = false
+                        viewModel.rerunOnboardingWizard()
+                    },
+                ) {
+                    Text("Open Wizard", color = c.accent, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRerunWizard = false }) {
+                    Text("Cancel", color = c.textSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -2802,11 +2841,16 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
                             }
+                            val unitLbl = if (state.settings.unit == "lb") "lb" else "kg"
+                            val fmtForce: (Double) -> String = { kg ->
+                                val v = if (state.settings.unit == "lb") kg * 2.2046226218 else kg
+                                "${ScienceEngine.formatKgNumber(v)} $unitLbl"
+                            }
                             val metrics = buildList {
                                 add(fmt.format(Date(log.date)))
                                 if (log.completedIntervals > 0) add("${log.completedIntervals} pulls")
-                                log.peak2HandKg?.let { add("Peak ${ScienceEngine.formatKgNumber(it)} kg") }
-                                log.meanWorkKg?.let { add("Avg ${ScienceEngine.formatKgNumber(it)} kg") }
+                                log.peak2HandKg?.let { add("Peak ${fmtForce(it)}") }
+                                log.meanWorkKg?.let { add("Avg ${fmtForce(it)}") }
                                 if (log.steppedUp) add("▲ Stepped up")
                             }.joinToString(" · ")
                             Text(
@@ -3138,13 +3182,16 @@ private fun EditHistoryWorkoutDialog(
 private fun FullFloorMapSheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     var editPins by remember { mutableStateOf(false) }
+    var confirmResetLayout by remember { mutableStateOf(false) }
+    var draftOverrides by remember(state.floorOverrides) { mutableStateOf(state.floorOverrides) }
+    var pendingDragCommit by remember { mutableStateOf<Triple<String, Double, Double>?>(null) }
     var selectedId by remember {
         mutableStateOf(
             state.activeSession?.steps?.getOrNull(state.activeSession.currentStepIndex)?.stationId ?: "m_lat_pull",
         )
     }
     val selectedMachine = FloorCatalog.getMachineById(selectedId)
-    val pos = FloorCatalog.getEffectivePos(selectedId, state.floorOverrides)
+    val pos = FloorCatalog.getEffectivePos(selectedId, draftOverrides)
 
     Column(
         modifier = Modifier
@@ -3157,8 +3204,8 @@ private fun FullFloorMapSheet(state: WeightsState, viewModel: WeightsViewModel) 
             Text("28m × 18m U-Shaped Floor Plan", fontSize = 12.sp, color = c.textSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DeckChip(label = if (editPins) "✓ Dragging Pins" else "Edit Layout", selected = editPins, onClick = { editPins = !editPins })
-                if (state.floorOverrides.isNotEmpty()) {
-                    TextButton(onClick = { viewModel.resetFloorLayout() }) { Text("Reset", color = c.warning, fontSize = 12.sp) }
+                if (draftOverrides.isNotEmpty()) {
+                    TextButton(onClick = { confirmResetLayout = true }) { Text("Reset", color = c.warning, fontSize = 12.sp) }
                 }
             }
         }
@@ -3166,10 +3213,20 @@ private fun FullFloorMapSheet(state: WeightsState, viewModel: WeightsViewModel) 
         ManeggFloorMapCanvas(
             activeStationId = state.activeSession?.steps?.getOrNull(state.activeSession.currentStepIndex)?.stationId,
             selectedStationId = selectedId,
-            floorOverrides = state.floorOverrides,
+            floorOverrides = draftOverrides,
             editMode = editPins,
             onSelectStation = { selectedId = it },
-            onDragStationMeters = { id, x, y -> viewModel.updateStationCoordinates(id, x, y) },
+            onDragStationMeters = { id, x, y ->
+                selectedId = id
+                draftOverrides = draftOverrides + (id to com.tsuro.weights.model.FloorOverride(x = x, y = y))
+                pendingDragCommit = Triple(id, x, y)
+            },
+            onDragEnd = {
+                pendingDragCommit?.let { (id, x, y) ->
+                    viewModel.updateStationCoordinates(id, x, y)
+                }
+                pendingDragCommit = null
+            },
         )
 
         selectedMachine?.let { m ->
@@ -3184,6 +3241,37 @@ private fun FullFloorMapSheet(state: WeightsState, viewModel: WeightsViewModel) 
                 }
             }
         }
+    }
+
+    if (confirmResetLayout) {
+        AlertDialog(
+            onDismissRequest = { confirmResetLayout = false },
+            containerColor = c.surface1,
+            title = { Text("Reset floor layout?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "All custom station pin positions will be restored to the default Manegg Motion floor map.",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResetLayout = false
+                        pendingDragCommit = null
+                        viewModel.resetFloorLayout()
+                    },
+                ) {
+                    Text("Reset Layout", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetLayout = false }) {
+                    Text("Cancel", color = c.textSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -3242,7 +3330,7 @@ private fun WearableAndHealthSheet(
     val syncBusy by viewModel.syncBusy.collectAsState()
     var rhrText by remember(state.athlete.baselineRhr) { mutableStateOf(state.athlete.baselineRhr.toString()) }
     var maxHrText by remember(state.athlete.maxHr) { mutableStateOf(state.athlete.maxHr.toString()) }
-    var hrvText by remember(state.athlete.baselineHrv) { mutableStateOf(state.athlete.baselineHrv.toInt().toString()) }
+    var hrvText by remember(state.athlete.baselineHrv) { mutableStateOf(ScienceEngine.formatKgNumber(state.athlete.baselineHrv)) }
 
     Column(
         modifier = Modifier
@@ -3362,9 +3450,9 @@ private fun WearableAndHealthSheet(
         OutlinedButton(
             onClick = {
                 viewModel.updateBiometrics(
-                    restingHr = rhrText.trim().toIntOrNull() ?: 58,
-                    maxHr = maxHrText.trim().toIntOrNull() ?: 188,
-                    baselineHrv = hrvText.trim().replace(',', '.').toDoubleOrNull() ?: 58.0,
+                    restingHr = rhrText.trim().toIntOrNull() ?: state.athlete.baselineRhr,
+                    maxHr = maxHrText.trim().toIntOrNull() ?: state.athlete.maxHr,
+                    baselineHrv = hrvText.trim().replace(',', '.').toDoubleOrNull() ?: state.athlete.baselineHrv,
                 )
             },
             modifier = Modifier.fillMaxWidth(),
@@ -3787,8 +3875,9 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
                         )
                         Button(
                             onClick = {
-                                viewModel.addFriendFromInviteString(invitePaste)
-                                invitePaste = ""
+                                if (viewModel.addFriendFromInviteString(invitePaste)) {
+                                    invitePaste = ""
+                                }
                             },
                         ) { Text("Pair") }
                     }
@@ -3802,10 +3891,11 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
                     }
                     OutlinedButton(
                         onClick = {
-                            viewModel.addFriendByEmail(myEmail, friendName, friendEmail)
-                            friendName = ""
-                            friendEmail = ""
-                            showAddFriend = false
+                            if (viewModel.addFriendByEmail(myEmail, friendName, friendEmail)) {
+                                friendName = ""
+                                friendEmail = ""
+                                showAddFriend = false
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Pair by Email") }

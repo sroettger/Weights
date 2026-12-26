@@ -2896,6 +2896,264 @@ class ScienceAndPlannerTest {
         assertTrue("Deleted friend must not resurrect from remote payload", merged.friends.isEmpty())
         assertTrue("Deletion tombstone must persist", "SECRET_DEL_1" in merged.deletedFriendSecrets)
     }
+
+    @Test
+    fun auditWave5_safeAlternativeNoCrossBodyAndCycleSafeSwaps() {
+        val now = 1_798_600_000_000L
+        val legExt = FloorCatalog.getMachineById("m_leg_ext")!!
+        val allLowerIds = FloorCatalog.GYM_MACHINES
+            .filter { m -> m.muscles.keys.any { it in setOf("quads", "hamstrings", "glutes", "calves", "adductors", "legs") } }
+            .map { it.id }
+            .toSet()
+
+        // When all lower-body machines are already used or excluded, findSafeAlternative must return null
+        // rather than substituting an unrelated upper-body press (zero-similarity fallback).
+        val noCrossBody = PlannerEngine.findSafeAlternative(
+            current = legExt,
+            excludeIds = allLowerIds,
+            activePains = setOf("knee"),
+        )
+        assertEquals("Must not fall back to zero-similarity upper-body machine", null, noCrossBody)
+
+        // Cycle in preferSwapId (m_chest_press <-> m_smith_incline) must terminate safely without stack overflow / hang
+        val cyclicAthlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("hypertrophy"),
+            focusAreas = listOf("push"),
+            favoriteStationIds = listOf("m_chest_press"),
+            formNotes = mapOf(
+                "m_chest_press" to com.tsuro.weights.model.FormNote(preferSwapId = "m_smith_incline"),
+                "m_smith_incline" to com.tsuro.weights.model.FormNote(preferSwapId = "m_chest_press"),
+            ),
+        )
+        val sess = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = cyclicAthlete),
+            requestedSplitId = "upper_push_pull",
+            nowMs = now,
+        )
+        assertTrue("Session should still build cleanly despite cyclic preferSwapId", sess.steps.isNotEmpty())
+    }
+
+    @Test
+    fun auditWave5_sessionTweakParserNegationUpperBackAndJointFine() {
+        val baseState = WeightsState(
+            athlete = AthleteProfile(onboarded = true, targetMinutes = 60, goals = listOf("max_strength")),
+        )
+        val sess = PlannerEngine.createDynamicSession(baseState, requestedSplitId = "upper_push_pull", nowMs = 1_798_600_000_000L)
+        val stateWithSess = baseState.copy(activeSession = sess)
+
+        // 1. "upper back hurts" should flag lower_back pain, NOT switch split to upper_push_pull
+        val upperBack = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally("upper back hurts", stateWithSess)
+        assertTrue("Should flag lower_back joint pain", "lower_back" in upperBack.avoidJoints)
+        assertEquals("Should NOT misread 'upper back' as split=upper", "unchanged", upperBack.split)
+
+        // 2. "no longer tired" must NOT increase duration or mark tired
+        val noLonger = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally("no longer tired", stateWithSess)
+        assertEquals("Must not read 'no longer' as longer workout", 0, noLonger.durationMin)
+        assertTrue("Must not mark tired on 'no longer tired'", noLonger.tired != "on")
+
+        // 3. "knee feels great" must NOT flag knee pain AND must NOT hijack feelStrong to "on"
+        val kneeGreat = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally("knee feels great", stateWithSess)
+        assertTrue("Should not flag knee pain when knee feels great", "knee" !in kneeGreat.avoidJoints)
+        assertEquals("Should not turn 'knee feels great' into feelStrong=on", "unchanged", kneeGreat.feelStrong)
+    }
+
+    @Test
+    fun auditWave5_hangboardExcludesWarmupPeaksAndBlocksNegativeOffsetStepUp() {
+        val now = 1_798_600_000_000L
+        val ath = AthleteProfile(
+            onboarded = true,
+            bodyweightKg = 70.0,
+            fingerTraining = FingerTrainingState(
+                mvc2Hand20mmKg = 80.0,
+                calibrated2Hand = true,
+                targetOffsetKg = -2.0, // user dialed target down below baseline
+                streak2Hand = 2,
+            ),
+        )
+        val intervals = listOf(
+            // 35mm jug warmup with high accidental spike (should NOT appear as logged peak2HandKg)
+            com.tsuro.weights.domain.HangboardInterval(
+                index = 0, blockLabel = "Warmup Jug", kind = "warmup", hand = "both",
+                gripLabel = "35mm Jug", edgeMm = 35, hangSec = 10, restSec = 60,
+                targetKg = 30.0, minKg = 25.0, maxKg = 35.0, cue = "Easy",
+                done = true, peakKg = 95.0, meanKg = 30.0,
+            ),
+            // Real 20mm work hang
+            com.tsuro.weights.domain.HangboardInterval(
+                index = 1, blockLabel = "Max 20mm", kind = "work", hand = "both",
+                gripLabel = "Half Crimp", edgeMm = 20, hangSec = 10, restSec = 120,
+                targetKg = 68.0, minKg = 64.0, maxKg = 74.0, cue = "Pull",
+                done = true, peakKg = 72.0, meanKg = 68.0,
+            ),
+        )
+        val after = HangboardEngine.finalizeHangboardWorkout(
+            WeightsState(athlete = ath),
+            protocolId = "max_2hand",
+            completedSteps = intervals,
+            nowMs = now,
+        )
+        val log = after.athlete.fingerTraining.recentLogs.first()
+        assertEquals("Warm-up 35mm spike must be excluded from peak2HandKg", 72.0, log.peak2HandKg ?: 0.0, 0.01)
+        assertEquals("Negative targetOffsetKg must block streak step-up", false, log.steppedUp)
+        assertEquals("MVC should stay at 80.0 kg when offset was negative", 80.0, after.athlete.fingerTraining.mvc2Hand20mmKg, 0.01)
+    }
+
+    @Test
+    fun auditWave5_zone2CardiacLagGuardAndCeilingAndHistoryTypoEdit() {
+        val now = 1_798_600_000_000L
+        val ath = AthleteProfile(onboarded = true, age = 38, baselineRhr = 60, maxHr = 185)
+        val z2Step = WorkoutStep(
+            stationId = "c_treadmill",
+            stationName = "Treadmill",
+            type = "cardio",
+            cardioMode = "zone2",
+            durationSec = 900,
+            cardioHrTrace = listOf(
+                com.tsuro.weights.model.CardioHrPoint(sec = 10, bpm = 138),
+                com.tsuro.weights.model.CardioHrPoint(sec = 15, bpm = 165), // above Z2 ceiling -> must NOT bank!
+            ),
+        )
+        val timeline = ScienceEngine.buildCardioTimeline("zone2", totalDurationSec = 900, elapsedSec = 20, restingHr = 60, maxHr = 185)
+        // Early in Zone 2 (20s elapsed), low HR (105 bpm) should trigger cardiac-lag ramp hold, NOT "speed_up"
+        val earlyGuide = ScienceEngine.evaluateCardioPaceGuidance(
+            step = z2Step,
+            athlete = ath,
+            timeline = timeline,
+            liveBpm = 105,
+            timerRunning = true,
+        )
+        assertTrue(
+            "Expected cardiac-lag ramp hold in first 60s of Zone 2, got status='${earlyGuide.status}' headline='${earlyGuide.headline}'",
+            earlyGuide.status == "hold_ramp" || earlyGuide.status == "ramp" || earlyGuide.headline.contains("ramp", ignoreCase = true) || earlyGuide.headline.contains("hold", ignoreCase = true),
+        )
+        assertEquals(
+            "Zone 2 banked time must cap at workTargetMaxBpm (only sec=10 at 138 bpm counts, not sec=15 at 165 bpm)",
+            1,
+            earlyGuide.vo2SecondsBanked,
+        )
+
+        // First-session typo edit in editHistoryWorkout should directly replace e1RM without 65/35 smoothing
+        val chest = FloorCatalog.getMachineById("m_chest_press")!!
+        val typoHistId = "sess_typo_1"
+        val stateWithTypo = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                lifts = mapOf(
+                    chest.id to LiftRecord(
+                        e1rm = 130.0, // typo from entering 100 kg instead of 40 kg
+                        lastWeight = 100.0,
+                        lastWorkingKg = 100.0,
+                        lastRepMax = 10,
+                        calibrated = true,
+                        lastReps = listOf(10, 10),
+                        lastAt = now,
+                        history = listOf(com.tsuro.weights.model.LiftHistoryPoint(date = now, e1rm = 130.0, weightKg = 100.0)),
+                    ),
+                ),
+            ),
+            history = listOf(
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = typoHistId,
+                    date = now,
+                    splitName = "Upper",
+                    mesoWeek = 1,
+                    mesoName = "Base W1",
+                    durationMin = 40,
+                    totalSets = 2,
+                    highlights = listOf(
+                        com.tsuro.weights.model.WorkoutHighlight(
+                            stationId = chest.id,
+                            name = chest.name,
+                            summary = "2×[10,10] @ 100 kg",
+                            weightKg = 100.0,
+                            reps = listOf(10, 10),
+                            repMax = 10,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val edited = PlannerEngine.editHistoryWorkout(
+            state = stateWithTypo,
+            historyId = typoHistId,
+            editedLifts = listOf(
+                PlannerEngine.EditableHistoryLift(
+                    stationId = chest.id,
+                    name = chest.name,
+                    weightKg = 40.0,
+                    reps = listOf(10, 10),
+                    repMin = 8,
+                    repMax = 10,
+                    rir = 2,
+                    isBodyweight = false,
+                ),
+            ),
+        )
+        val expectedE1rm = ScienceEngine.estimate1RM(40.0, 10, 2)
+        assertEquals(
+            "First-session typo edit should set e1RM directly without 65/35 smoothing toward typo",
+            expectedE1rm,
+            edited.athlete.lifts[chest.id]!!.e1rm,
+            0.25,
+        )
+    }
+
+    @Test
+    fun auditWave5_cloudSyncStripsGroupSecretRejectsFutureAndMergesReadinessHistory() {
+        val now = System.currentTimeMillis()
+        val client = GoogleCloudSyncClient()
+        val state = WeightsState(
+            updatedAt = now,
+            athlete = AthleteProfile(
+                onboarded = true,
+                name = "Alex",
+                todayRhr = 58,
+                todayHrv = 64.5,
+                sleepHours = 7.8,
+                lastRecoveryAt = now - 1_000L,
+                rhrHistory = listOf(com.tsuro.weights.model.MetricTrendPoint(date = now - 86_400_000L, value = 60.0)),
+                vo2History = listOf(com.tsuro.weights.model.MetricTrendPoint(date = now - 86_400_000L, value = 46.0)),
+            ),
+            partner = com.tsuro.weights.model.PartnerProfile(enabled = true, name = "Sam", pairSecret = "SECRET_PAIR_XYZ"),
+            activeSession = com.tsuro.weights.model.WorkoutSession(
+                id = "sess_1",
+                phase = "active",
+                splitId = "upper_push_pull",
+                splitName = "Upper",
+                activeGroupSecret = "TOP_SECRET_PAIR_KEY",
+            ),
+        )
+        // 1. Live snapshot must strip activeGroupSecret
+        val snap = client.buildDriveLiveSnapshot(state, nowMs = now)
+        assertEquals("Live snapshot must not leak activeGroupSecret", null, snap.activeSession?.activeGroupSecret)
+
+        // 2. Partner snapshot with future timestamp (+10 min) must be rejected
+        val fr = com.tsuro.weights.model.FriendEntry(id = "f1", name = "Sam", pairSecret = "SECRET_PAIR_XYZ")
+        val futureJson = """{"v":1,"from":"other_dev","split":"Upper","step":0,"ts":${now + 10 * 60_000L},"phase":"active","stationId":"m_lat_pull"}"""
+        assertEquals("Future partner snapshot must be rejected", null, client.parsePartnerSnapshotJson(futureJson, fr, "local_dev"))
+
+        // 3. Merging remote with older lastRecoveryAt must preserve fresher local HC readiness & union rhrHistory/vo2History
+        val remote = CloudPayload(
+            updatedAt = now + 5_000L,
+            athlete = AthleteProfile(
+                onboarded = true,
+                name = "Alex",
+                todayRhr = 72,
+                todayHrv = 20.0,
+                sleepHours = 5.0,
+                lastRecoveryAt = now - 3_600_000L,
+                rhrHistory = listOf(com.tsuro.weights.model.MetricTrendPoint(date = now - 2 * 86_400_000L, value = 62.0)),
+                vo2History = listOf(com.tsuro.weights.model.MetricTrendPoint(date = now - 2 * 86_400_000L, value = 45.0)),
+            ),
+        )
+        val merged = client.mergeCloudAndLocalState(state, remote)
+        assertEquals("Fresher local HC todayRhr must win", 58, merged.athlete.todayRhr)
+        assertEquals("Fresher local HC todayHrv must win", 64.5, merged.athlete.todayHrv ?: 0.0, 0.01)
+        assertEquals("rhrHistory should union both devices", 2, merged.athlete.rhrHistory.size)
+        assertEquals("vo2History should union both devices", 2, merged.athlete.vo2History.size)
+    }
 }
+
 
 

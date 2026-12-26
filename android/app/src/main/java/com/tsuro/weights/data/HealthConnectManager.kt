@@ -224,6 +224,14 @@ class HealthConnectManager(private val context: Context) {
         }
     }
 
+    private suspend inline fun <R> safeRunCatching(block: () -> R): Result<R> = try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+
     private suspend fun <T : Record> readAllRecords(
         client: HealthConnectClient,
         recordType: KClass<T>,
@@ -238,6 +246,7 @@ class HealthConnectManager(private val context: Context) {
                 ReadRecordsRequest(
                     recordType = recordType,
                     timeRangeFilter = timeRangeFilter,
+                    ascendingOrder = false,
                     pageToken = pageToken,
                 ),
             )
@@ -251,7 +260,7 @@ class HealthConnectManager(private val context: Context) {
     suspend fun readReadinessAndActivitySummary(
         nowMs: Long = System.currentTimeMillis(),
     ): Result<HealthSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeRunCatching {
             val client = clientOrNull()
                 ?: throw IllegalStateException("Health Connect is unavailable on this device")
             val granted = client.permissionController.getGrantedPermissions()
@@ -271,7 +280,7 @@ class HealthConnectManager(private val context: Context) {
             var baselineRhr: Int? = null
             val rhrByDay = linkedMapOf<LocalDate, Pair<Instant, Int>>()
             if (granted.contains(PERM_READ_RHR)) {
-                runCatching {
+                safeRunCatching {
                     val records = readAllRecords(
                         client = client,
                         recordType = RestingHeartRateRecord::class,
@@ -299,7 +308,7 @@ class HealthConnectManager(private val context: Context) {
             // Fall back to continuous HeartRateRecord whenever today's RHR is missing (e.g. switched to Garmin
             // while historical Fitbit RHR records still exist, or watch only writes continuous HR).
             if (todayRhr == null && granted.contains(PERM_READ_HR)) {
-                runCatching {
+                safeRunCatching {
                     val hrRecords = readAllRecords(
                         client = client,
                         recordType = HeartRateRecord::class,
@@ -346,7 +355,7 @@ class HealthConnectManager(private val context: Context) {
             var baselineHrv: Double? = null
             var baselineHrvSd: Double? = null
             if (granted.contains(PERM_READ_HRV)) {
-                runCatching {
+                safeRunCatching {
                     val records = readAllRecords(
                         client = client,
                         recordType = HeartRateVariabilityRmssdRecord::class,
@@ -383,7 +392,7 @@ class HealthConnectManager(private val context: Context) {
             var sleepAvg7d: Double? = null
             var sleepEfficiency: Double? = null
             if (granted.contains(PERM_READ_SLEEP)) {
-                runCatching {
+                safeRunCatching {
                     val records = readAllRecords(
                         client = client,
                         recordType = SleepSessionRecord::class,
@@ -438,7 +447,7 @@ class HealthConnectManager(private val context: Context) {
             var climbingMin72h = 0
             var cardioMin72h = 0
             if (granted.contains(PERM_READ_EXERCISE)) {
-                runCatching {
+                safeRunCatching {
                     val records = readAllRecords(
                         client = client,
                         recordType = ExerciseSessionRecord::class,
@@ -484,7 +493,7 @@ class HealthConnectManager(private val context: Context) {
             val vo2MaxHistory = mutableListOf<MetricTrendPoint>()
             if (granted.contains(PERM_READ_VO2_MAX)) {
                 val start90d = nowInstant.minus(Duration.ofDays(90))
-                runCatching {
+                safeRunCatching {
                     val records = readAllRecords(
                         client = client,
                         recordType = Vo2MaxRecord::class,

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -137,6 +139,7 @@ class MainActivity : ComponentActivity() {
             val activeModal by viewModel.activeModal.collectAsState()
             val modalFromSettings by viewModel.modalFromSettings.collectAsState()
             val toast by viewModel.toast.collectAsState()
+            val pendingFriendInvite by viewModel.pendingFriendInvite.collectAsState()
             val timerRemainingSec by viewModel.timerRemainingSec.collectAsState()
             val context = LocalContext.current
 
@@ -198,12 +201,15 @@ class MainActivity : ComponentActivity() {
 
                                 when {
                                     !state.athlete.onboarded -> {
+                                        val canCancelWizard = state.athlete.lifts.values.any { it.calibrated } ||
+                                            state.history.count { it.id != "hist_seed_1" } > 0
                                         OnboardingStage(
                                             state = state,
                                             onStartGoogleRestore = {
                                                 val url = viewModel.buildCloudOAuthUrl()
                                                 launchBrowserOrCustomTab(context, url)
                                             },
+                                            onCancel = if (canCancelWizard) ({ viewModel.cancelOnboarding() }) else null,
                                             onComplete = { name, bw, age, goals, focus, climber, cardio, days, mins, exp ->
                                                 viewModel.completeOnboarding(name, bw, age, goals, focus, climber, cardio, days, mins, exp)
                                             },
@@ -318,16 +324,45 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Bottom-Sheet Modal Router (all sheets except full-screen hangboard & progress)
+                        // Bottom-Sheet Modal Router (keyed per modal so stacked sheets get a fresh SheetState)
                         activeModal?.takeIf { it != "hangboard" && it != "progress" }?.let { modal ->
-                            WeightsModalRouter(
-                                modalName = modal,
-                                fromSettings = modalFromSettings,
-                                state = state,
-                                viewModel = viewModel,
-                                onRequestBleWatchConnect = { ensureBlePermissionsAndRun("watch") },
-                                onRequestHealthConnect = { launchHealthConnectFlow() },
-                                onOpenHealthConnectSettings = { openHealthConnectSettings() },
+                            key(modal) {
+                                WeightsModalRouter(
+                                    modalName = modal,
+                                    fromSettings = modalFromSettings,
+                                    state = state,
+                                    viewModel = viewModel,
+                                    onRequestBleWatchConnect = { ensureBlePermissionsAndRun("watch") },
+                                    onRequestHealthConnect = { launchHealthConnectFlow() },
+                                    onOpenHealthConnectSettings = { openHealthConnectSettings() },
+                                )
+                            }
+                        }
+
+                        // Confirmation dialog for incoming deep-link friend invites (never silently auto-add)
+                        pendingFriendInvite?.let { invite ->
+                            AlertDialog(
+                                onDismissRequest = { viewModel.dismissPendingFriendInvite() },
+                                containerColor = c.surface1,
+                                title = { Text("Add Gym Friend?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+                                text = {
+                                    val emailLine = invite.email.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+                                    Text(
+                                        text = "Add ${invite.name} as a gym partner?$emailLine\n\nLive workout telemetry is only shared when you turn Partner Mode ON.",
+                                        color = c.textSecondary,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { viewModel.confirmPendingFriendInvite() }) {
+                                        Text("Add Friend", color = c.accent, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { viewModel.dismissPendingFriendInvite() }) {
+                                        Text("Ignore", color = c.textSecondary)
+                                    }
+                                },
                             )
                         }
                     }

@@ -87,6 +87,8 @@ class GoogleCloudSyncClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build(),
 ) {
     companion object {
@@ -439,7 +441,7 @@ class GoogleCloudSyncClient(
                     state.athlete.bodyweightKg,
                 ),
             ),
-            activeSession = state.activeSession,
+            activeSession = state.activeSession?.copy(activeGroupSecret = null),
             history = realHist,
             wearableSummary = state.wearable.googleHealthSummary,
         )
@@ -660,7 +662,9 @@ class GoogleCloudSyncClient(
         val step = inner["step"]?.jsonPrimitive?.intOrNull
             ?: inner["stepIndex"]?.jsonPrimitive?.intOrNull
             ?: 0
-        val ts = inner["ts"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+        val rawTs = inner["ts"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+        if (rawTs > System.currentTimeMillis() + 5 * 60_000L) return null
+        val ts = rawTs
         val senderName = inner["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: friend.name
         val planIds = runCatching {
             inner["plan"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.filter { it.isNotBlank() }
@@ -773,7 +777,7 @@ class GoogleCloudSyncClient(
             deletedHistoryIds = state.deletedHistoryIds.takeLast(250),
             deletedFriendSecrets = state.deletedFriendSecrets.takeLast(60),
             history = realHist,
-            wearablePrefs = state.wearable.copy(googleHealthAuth = null),
+            wearablePrefs = state.wearable.copy(googleHealthAuth = null, googleHealthClientSecret = ""),
         )
     }
 
@@ -921,20 +925,72 @@ class GoogleCloudSyncClient(
             }
         }
 
+        val bestHcSummary = listOfNotNull(
+            baseLocal.wearable.googleHealthSummary,
+            cloudPayload.wearablePrefs.googleHealthSummary,
+        ).maxByOrNull { it.syncedAt }
+
         val mergedWearable = if (cloudNewer) {
             cloudPayload.wearablePrefs.copy(
                 googleHealthAuth = null,
-                googleHealthSummary = listOfNotNull(baseLocal.wearable.googleHealthSummary, cloudPayload.wearablePrefs.googleHealthSummary)
-                    .maxByOrNull { it.syncedAt },
+                googleHealthSummary = bestHcSummary,
                 uploadedSessionIds = baseLocal.wearable.uploadedSessionIds + cloudPayload.wearablePrefs.uploadedSessionIds,
             )
         } else {
             baseLocal.wearable.copy(
                 googleHealthAuth = null,
-                googleHealthSummary = listOfNotNull(baseLocal.wearable.googleHealthSummary, cloudPayload.wearablePrefs.googleHealthSummary)
-                    .maxByOrNull { it.syncedAt },
+                googleHealthSummary = bestHcSummary,
                 uploadedSessionIds = cloudPayload.wearablePrefs.uploadedSessionIds + baseLocal.wearable.uploadedSessionIds,
             )
+        }
+
+        val mergedVo2History = com.tsuro.weights.domain.ProgressAnalytics.mergeMetricHistory(
+            existing = secondaryAth.vo2History,
+            incoming = primaryAth.vo2History,
+            maxEntries = 36,
+        )
+        val mergedRhrHistory = com.tsuro.weights.domain.ProgressAnalytics.mergeMetricHistory(
+            existing = secondaryAth.rhrHistory,
+            incoming = primaryAth.rhrHistory,
+            maxEntries = 36,
+        )
+
+        val fresherRecoverySource = if ((secondaryAth.lastRecoveryAt ?: 0L) > (primaryAth.lastRecoveryAt ?: 0L)) {
+            primaryAth.copy(
+                todayRhr = secondaryAth.todayRhr,
+                baselineRhr = secondaryAth.baselineRhr,
+                todayHrv = secondaryAth.todayHrv ?: primaryAth.todayHrv,
+                baselineHrv = secondaryAth.baselineHrv,
+                baselineHrvSd = secondaryAth.baselineHrvSd,
+                sleepHours = secondaryAth.sleepHours,
+                sleepAvg7d = secondaryAth.sleepAvg7d,
+                sleepEfficiency = secondaryAth.sleepEfficiency,
+                vo2Max = secondaryAth.vo2Max ?: primaryAth.vo2Max,
+                climbingMin72h = secondaryAth.climbingMin72h,
+                cardioMin72h = secondaryAth.cardioMin72h,
+                lastRecoveryAt = secondaryAth.lastRecoveryAt,
+            )
+        } else {
+            primaryAth
+        }
+
+        val recoveryAth = if (bestHcSummary != null && bestHcSummary.syncedAt > (fresherRecoverySource.lastRecoveryAt ?: 0L)) {
+            fresherRecoverySource.copy(
+                todayRhr = bestHcSummary.todayRhr ?: fresherRecoverySource.todayRhr,
+                baselineRhr = bestHcSummary.baselineRhr ?: fresherRecoverySource.baselineRhr,
+                todayHrv = bestHcSummary.todayHrv ?: fresherRecoverySource.todayHrv,
+                baselineHrv = bestHcSummary.baselineHrv ?: fresherRecoverySource.baselineHrv,
+                baselineHrvSd = bestHcSummary.baselineHrvSd ?: fresherRecoverySource.baselineHrvSd,
+                sleepHours = bestHcSummary.sleepHours ?: fresherRecoverySource.sleepHours,
+                sleepAvg7d = bestHcSummary.sleepAvg7d ?: fresherRecoverySource.sleepAvg7d,
+                sleepEfficiency = bestHcSummary.sleepEfficiency ?: fresherRecoverySource.sleepEfficiency,
+                vo2Max = bestHcSummary.vo2Max ?: fresherRecoverySource.vo2Max,
+                climbingMin72h = bestHcSummary.climbingMin72h,
+                cardioMin72h = bestHcSummary.cardioMin72h,
+                lastRecoveryAt = bestHcSummary.syncedAt,
+            )
+        } else {
+            fresherRecoverySource
         }
 
         val cloudMesoAhead = cldAth.mesocycle.totalCompleted > locAth.mesocycle.totalCompleted
@@ -944,13 +1000,15 @@ class GoogleCloudSyncClient(
             updatedAt = max(max(baseLocal.updatedAt, cloudPayload.updatedAt), System.currentTimeMillis()),
             settings = if (cloudNewer) cloudPayload.settings else baseLocal.settings,
             wearable = mergedWearable,
-            athlete = primaryAth.copy(
+            athlete = recoveryAth.copy(
                 onboarded = locAth.onboarded || cldAth.onboarded,
                 mesocycle = mesoWinner,
                 lastWorkoutAt = max(locAth.lastWorkoutAt ?: 0L, cldAth.lastWorkoutAt ?: 0L).takeIf { it > 0L },
                 recentClimbingAt = max(locAth.recentClimbingAt ?: 0L, cldAth.recentClimbingAt ?: 0L).takeIf { it > 0L },
                 fingerTraining = mergedFingerTraining,
                 lifts = mergedLifts,
+                vo2History = mergedVo2History,
+                rhrHistory = mergedRhrHistory,
                 jointFlags = mergedJointFlags,
                 formNotes = secondaryAth.formNotes + primaryAth.formNotes,
             ),

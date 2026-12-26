@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.round
@@ -86,12 +87,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
 
+    private val _pendingFriendInvite = MutableStateFlow<FriendEntry?>(null)
+    val pendingFriendInvite: StateFlow<FriendEntry?> = _pendingFriendInvite.asStateFlow()
+
     private val _healthSyncBusy = MutableStateFlow(false)
     private val _cloudSyncBusy = MutableStateFlow(false)
     val syncBusy: StateFlow<Boolean> = combine(_healthSyncBusy, _cloudSyncBusy) { h, c -> h || c }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    private val persistChannel = Channel<Pair<WeightsState, Boolean>>(Channel.UNLIMITED)
+    private val wipeGeneration = AtomicLong(0L)
+    private val persistChannel = Channel<Triple<WeightsState, Boolean, Long>>(Channel.UNLIMITED)
 
     private val aiPrefs = AiCoachPrefs(application.applicationContext)
     private val geminiCoach = GeminiCoachClient()
@@ -142,6 +147,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     var isAppForegrounded: Boolean = true
     private var toastJob: Job? = null
     private var aiModelsJob: Job? = null
+    private var cloudSyncJob: Job? = null
+    private var healthSyncJob: Job? = null
+    private var coachJob: Job? = null
+    private var partnerPollJob: Job? = null
     private var partnerPollInFlight: Boolean = false
     private var lastTickedSecond: Int = -1
     private var lastVo2SegmentKey: String = ""
@@ -155,9 +164,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             _state.value.timer.running && _state.value.timer.mode == "rest"
         }
 
-        // Single serialized persistence worker so rapid taps / 1Hz telemetry never clobber newer state
+        // Single serialized persistence worker so rapid taps / 1Hz telemetry never clobber newer state or post-wipe state
         viewModelScope.launch {
-            for ((snapshot, touchUpdatedAt) in persistChannel) {
+            for ((snapshot, touchUpdatedAt, gen) in persistChannel) {
+                if (gen != wipeGeneration.get()) continue
                 runCatching {
                     repository.persistState(snapshot, touchUpdatedAt = touchUpdatedAt)
                 }
@@ -352,13 +362,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     private fun commit(next: WeightsState, touchUpdatedAt: Boolean = true) {
         val now = System.currentTimeMillis()
+        val gen = wipeGeneration.get()
         val seq = maxOf(_state.value.localMutationSeq, next.localMutationSeq) + 1L
         val stamped = next.copy(
             updatedAt = if (touchUpdatedAt) now else next.updatedAt,
             localMutationSeq = seq,
         )
         _state.value = stamped
-        persistChannel.trySend(stamped to touchUpdatedAt)
+        persistChannel.trySend(Triple(stamped, touchUpdatedAt, gen))
     }
 
     private fun refreshTimerDisplay() {
@@ -381,7 +392,9 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         if (!t.running || t.paused) return
         val now = System.currentTimeMillis()
         val end = t.endTime ?: return
-        val remMs = max(0L, end - now)
+        val signedRemMs = end - now
+        val signedRemSec = ceil(signedRemMs / 1000.0).toInt()
+        val remMs = max(0L, signedRemMs)
         val remSec = ceil(remMs / 1000.0).toInt()
         _timerRemainingSec.value = remSec
 
@@ -467,8 +480,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Asymmetric HR Rest Brake at <= 1s remaining in rest mode (skip during short L→R side-switch rest)
-        if (t.mode == "rest" && remSec <= 1 && t.label != "Switch sides") {
+        // Asymmetric HR Rest Brake near timer completion (skip if returning from background long after expiry or during L→R switch)
+        if (t.mode == "rest" && signedRemSec in -3..1 && t.label != "Switch sides") {
             val elapsedSec = (((now - (t.startedAt ?: now)) / 1000.0).roundToInt()).coerceAtLeast(0)
             val (shouldExtend, reason) = ScienceEngine.evaluateHrRestBrake(
                 liveBpm = bleHr.live.value.bpm,
@@ -537,8 +550,11 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val cleanGoals = goals.filter { ScienceEngine.GOAL_PROFILES.containsKey(it) }.ifEmpty { listOf("max_strength") }
         val primaryGoal = ScienceEngine.derivePrimaryGoalId(cleanGoals)
         val maxHr = ScienceEngine.estimateMaxHrFromAge(age)
-        val lifts = ScienceEngine.buildPersonalizedInitialLifts(bodyweightKg, experience)
         val cur = _state.value
+        val freshLifts = ScienceEngine.buildPersonalizedInitialLifts(bodyweightKg, experience)
+        // Preserve already-calibrated real lift history if re-running setup wizard on an existing profile
+        val preservedCalibrated = cur.athlete.lifts.filterValues { it.calibrated }
+        val mergedLifts = freshLifts + preservedCalibrated
         val updatedAthlete = cur.athlete.copy(
             onboarded = true,
             name = name.trim().ifBlank { "Athlete" },
@@ -554,7 +570,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             targetMinutes = targetMinutes.coerceIn(25, 90),
             maxHr = maxHr,
             fingerTraining = HangboardEngine.normalizeFingerTraining(cur.athlete.fingerTraining, bodyweightKg),
-            lifts = lifts,
+            lifts = mergedLifts,
         )
         val interim = cur.copy(
             athlete = updatedAthlete,
@@ -563,6 +579,11 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val session = PlannerEngine.createDynamicSession(interim)
         commit(interim.copy(activeSession = session))
         showToast("Program calibrated for ${updatedAthlete.name}")
+    }
+
+    fun cancelOnboarding() {
+        val cur = _state.value
+        commit(cur.copy(athlete = cur.athlete.copy(onboarded = true)), touchUpdatedAt = false)
     }
 
     fun updateProgramAndProfile(
@@ -735,7 +756,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     syncedPlanVersion = targetPlanVersion,
                 ),
             )
-            PlannerEngine.buildSyncedPartnerSession(
+            val basePartnerSess = PlannerEngine.buildSyncedPartnerSession(
                 state = working,
                 partnerName = partnerSnap.friendName,
                 pairSecret = partnerSnap.pairSecret,
@@ -746,13 +767,71 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 sharedMaxMinutes = sharedMaxMin,
                 fixedSetsPerLift = fixedSets,
                 matchPartnerSets = matchPartnerSets,
-                partnerCardioMode = partnerSnap.cardioMode,
+                partnerCardioMode = if (cardioChoice in setOf("zone2", "vo2_4x3")) cardioChoice else partnerSnap.cardioMode,
                 partnerCardioMin = partnerSnap.cardioMin,
                 partnerPlanVersion = targetPlanVersion,
                 partnerPlanOrigin = targetPlanOrigin,
                 partnerPlanChangeNote = targetPlanNote,
                 nowMs = now,
             )
+            // Apply athlete-specific check-in tweaks (joint protection, energy load adjustment, skip cardio) on top of partner sync
+            val cleanJoints = avoidJoints.distinct()
+            var adjustedState = working.copy(
+                activeSession = basePartnerSess.copy(
+                    tweaks = basePartnerSess.tweaks.copy(
+                        tired = energyMode == "tired",
+                        feelStrong = energyMode == "strong",
+                        skipCardio = cardioChoice == "skip",
+                        cardioMode = cardioChoice.takeIf { it in setOf("zone2", "vo2_4x3") },
+                        avoidJoints = cleanJoints,
+                    ),
+                ),
+            )
+            if (cleanJoints.isNotEmpty()) {
+                val activePains = (PlannerEngine.activePainJoints(adjustedState.athlete, now) + cleanJoints).toSet()
+                val curSteps = adjustedState.activeSession?.steps.orEmpty()
+                curSteps.forEachIndexed { idx, step ->
+                    if (!step.done && step.type == "lift") {
+                        val m = FloorCatalog.getMachineById(step.stationId)
+                        if (m != null && !PlannerEngine.isJointSafe(m, activePains)) {
+                            val used = adjustedState.activeSession?.steps?.map { it.stationId }?.toSet().orEmpty()
+                            val alt = PlannerEngine.findSafeAlternative(m, used, activePains)
+                            if (alt != null) {
+                                adjustedState = PlannerEngine.swapStepToMachine(adjustedState, idx, alt.id)
+                            }
+                        }
+                    }
+                }
+            }
+            var adjustedSess = adjustedState.activeSession ?: basePartnerSess
+            if (cardioChoice == "skip") {
+                val noCardio = adjustedSess.steps.filterNot { it.type == "cardio" && !it.done }
+                if (noCardio.size != adjustedSess.steps.size && noCardio.isNotEmpty()) {
+                    adjustedSess = adjustedSess.copy(
+                        steps = noCardio,
+                        currentStepIndex = adjustedSess.currentStepIndex.coerceIn(0, noCardio.lastIndex),
+                        estimatedMin = (PlannerEngine.estimateSessionSeconds(noCardio) / 60.0).roundToInt(),
+                    )
+                }
+            }
+            if (energyMode == "tired" || energyMode == "strong") {
+                val deltaStep = if (energyMode == "tired") -1 else 1
+                val nudgedSteps = adjustedSess.steps.map { step ->
+                    if (step.done || step.type != "lift") step
+                    else {
+                        val m = FloorCatalog.getMachineById(step.stationId)
+                        if (m == null || m.loadType == "bodyweight") step
+                        else step.copy(
+                            sets = step.sets.map { s ->
+                                if (s.done || s.kind != "work") s
+                                else s.copy(weightKg = ScienceEngine.nudgeWeightKg(m, s.weightKg, deltaStep))
+                            },
+                        )
+                    }
+                }
+                adjustedSess = adjustedSess.copy(steps = nudgedSteps)
+            }
+            adjustedSess
         } else {
             val before = working.activeSession ?: PlannerEngine.createDynamicSession(working, nowMs = now)
             val oldTw = before.tweaks
@@ -907,7 +986,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun askCoach(text: String) {
         val note = text.trim()
         if (note.isEmpty() || _coachBusy.value) return
-        viewModelScope.launch {
+        coachJob = viewModelScope.launch {
             _coachBusy.value = true
             try {
                 val snapshot = _state.value
@@ -919,6 +998,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     runCatching {
                         geminiCoach.interpret(key, aiPrefs.model, note, SessionTweakEngine.buildCoachContext(snapBase))
                     }.getOrElse { err ->
+                        if (err is CancellationException) throw err
                         fallbackReason = err.message ?: "Gemini unavailable"
                         SessionTweakEngine.parseFeedbackLocally(note, snapBase)
                     }
@@ -1110,7 +1190,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val cur = _state.value
         val sess = cur.activeSession ?: return
         soundAndHaptics.playSetLogged(cur.settings.sound)
-        val (updatedSession, loggedSet) = PlannerEngine.recordLiftSetAndAdapt(sess, actualReps)
+        val (updatedSession, loggedSet) = PlannerEngine.recordLiftSetAndAdapt(sess, actualReps, unit = cur.settings.unit)
         val now = System.currentTimeMillis()
 
         val nextTimer = if (loggedSet != null && updatedSession.phase == "resting") {
@@ -1756,7 +1836,12 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             when (uri.host) {
                 "friend" -> {
                     val frParam = uri.getQueryParameter("fr") ?: uri.fragment ?: return@launch
-                    addFriendFromInviteString(frParam)
+                    val parsed = GoogleCloudSyncClient.decodeFriendInvite(frParam)
+                    if (parsed != null) {
+                        _pendingFriendInvite.value = parsed
+                    } else {
+                        showToast("Could not parse friend invite link")
+                    }
                 }
                 "hangboard" -> {
                     openModal("hangboard")
@@ -1791,6 +1876,21 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun confirmPendingFriendInvite() {
+        val parsed = _pendingFriendInvite.value ?: return
+        _pendingFriendInvite.value = null
+        val cur = _state.value
+        val updated = (cur.friends.filterNot { it.pairSecret == parsed.pairSecret } + parsed)
+        val updatedDeleted = cur.deletedFriendSecrets.filterNot { it == parsed.pairSecret }
+        commit(cur.copy(friends = updated, deletedFriendSecrets = updatedDeleted))
+        refreshPartnerSnapshots()
+        showToast("Paired with ${parsed.name}!")
+    }
+
+    fun dismissPendingFriendInvite() {
+        _pendingFriendInvite.value = null
+    }
+
     fun refreshHealthConnectState(autoSyncIfStale: Boolean = false) {
         if (repository.isFirebaseTestLab()) return
         viewModelScope.launch {
@@ -1823,11 +1923,12 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     fun syncHealthConnectNow(silent: Boolean = false) {
         if (_healthSyncBusy.value || repository.isFirebaseTestLab()) return
-        viewModelScope.launch {
+        healthSyncJob = viewModelScope.launch {
             _healthSyncBusy.value = true
             try {
                 val ui = healthConnect.getUiState()
                 _healthConnectUi.value = ui
+                val hasExerciseRead = ui.grantedPermissions.contains(HealthConnectManager.PERM_READ_EXERCISE)
                 val res = healthConnect.readReadinessAndActivitySummary()
                 res.onSuccess { summary ->
                     val cur = _state.value
@@ -1864,8 +1965,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                         sleepEfficiency = summary.sleepEfficiency ?: cur.athlete.sleepEfficiency,
                         vo2Max = summary.vo2Max ?: cur.athlete.vo2Max,
                         recentClimbingAt = mergedClimbAt,
-                        climbingMin72h = summary.climbingMin72h,
-                        cardioMin72h = summary.cardioMin72h,
+                        climbingMin72h = if (hasExerciseRead) summary.climbingMin72h else cur.athlete.climbingMin72h,
+                        cardioMin72h = if (hasExerciseRead) summary.cardioMin72h else cur.athlete.cardioMin72h,
                         lastRecoveryAt = summary.syncedAt,
                         vo2History = mergedVo2History,
                         rhrHistory = mergedRhrHistory,
@@ -1963,7 +2064,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     fun syncCloudNow(silent: Boolean = false) {
         if (_cloudSyncBusy.value) return
-        viewModelScope.launch {
+        cloudSyncJob = viewModelScope.launch {
             _cloudSyncBusy.value = true
             try {
                 val snapBefore = _state.value
@@ -2055,20 +2156,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     private fun broadcastPartnerSnapshot(state: WeightsState, phaseOverride: String? = null) {
         if (repository.isFirebaseTestLab() || state.friends.isEmpty()) return
-        val targets = if (state.partner.enabled && state.partner.pairSecret.isNotBlank()) {
-            listOf(state.partner.pairSecret)
-        } else {
-            state.friends.map { it.pairSecret }.filter { it.isNotBlank() }.distinct()
-        }
-        targets.forEach { secret ->
-            viewModelScope.launch {
-                val ok = repository.cloudClient.publishPartnerSnapshot(secret, state, phaseOverride = phaseOverride)
-                if (ok) {
-                    lastPartnerPublishAtMs = System.currentTimeMillis()
-                    lastPartnerPublishFailed = false
-                } else {
-                    lastPartnerPublishFailed = true
-                }
+        // Only broadcast live workout telemetry when Partner Mode is explicitly enabled for a specific friend
+        if (!state.partner.enabled || state.partner.pairSecret.isBlank()) return
+        val secret = state.partner.pairSecret
+        viewModelScope.launch {
+            val ok = repository.cloudClient.publishPartnerSnapshot(secret, state, phaseOverride = phaseOverride)
+            if (ok) {
+                lastPartnerPublishAtMs = System.currentTimeMillis()
+                lastPartnerPublishFailed = false
+            } else {
+                lastPartnerPublishFailed = true
             }
         }
     }
@@ -2226,11 +2323,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun refreshPartnerSnapshots(userInitiated: Boolean = false) {
         val cur = _state.value
         if (cur.friends.isEmpty() || repository.isFirebaseTestLab()) return
-        if (partnerPollInFlight && !userInitiated) return
+        if (partnerPollInFlight) {
+            if (!userInitiated) return
+            partnerPollJob?.cancel()
+        }
         if (userInitiated && cur.partner.enabled) {
             broadcastPartnerSnapshot(cur)
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             partnerPollInFlight = true
             try {
                 val polled = repository.cloudClient.pollFriendSnapshots(
@@ -2238,11 +2338,13 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     localDeviceId = cur.partnerSync.deviceId,
                 )
                 val now = System.currentTimeMillis()
+                val activeFriendSecrets = _state.value.friends.map { it.pairSecret }.toSet()
                 val mergedBySecret = _partnerLiveSnapshots.value
-                    .filter { now - it.timestampMs < 45 * 60_000L }
+                    .filter { it.pairSecret in activeFriendSecrets && now - it.timestampMs < 45 * 60_000L }
                     .associateBy { it.pairSecret }
                     .toMutableMap()
                 for (snap in polled) {
+                    if (snap.pairSecret !in activeFriendSecrets) continue
                     val existing = mergedBySecret[snap.pairSecret]
                     if (existing == null || snap.timestampMs >= existing.timestampMs) {
                         mergedBySecret[snap.pairSecret] = snap
@@ -2261,16 +2363,19 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } finally {
-                partnerPollInFlight = false
+                if (partnerPollJob == coroutineContext[Job]) {
+                    partnerPollInFlight = false
+                }
             }
         }
+        partnerPollJob = job
     }
 
-    fun addFriendFromInviteString(rawInvite: String) {
+    fun addFriendFromInviteString(rawInvite: String): Boolean {
         val parsed = GoogleCloudSyncClient.decodeFriendInvite(rawInvite)
         if (parsed == null) {
             showToast("Could not parse friend invite link/code")
-            return
+            return false
         }
         val cur = _state.value
         val updated = (cur.friends.filterNot { it.pairSecret == parsed.pairSecret } + parsed)
@@ -2278,13 +2383,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(cur.copy(friends = updated, deletedFriendSecrets = updatedDeleted))
         refreshPartnerSnapshots()
         showToast("Paired with ${parsed.name}!")
+        return true
     }
 
-    fun addFriendByEmail(myEmail: String, friendName: String, friendEmail: String) {
+    fun addFriendByEmail(myEmail: String, friendName: String, friendEmail: String): Boolean {
         val secret = GoogleCloudSyncClient.deriveEmailPairSecret(myEmail, friendEmail)
         if (secret.isBlank()) {
             showToast("Enter two distinct valid email addresses")
-            return
+            return false
         }
         val normFriend = GoogleCloudSyncClient.normalizeFriendEmail(friendEmail)
         val normMine = GoogleCloudSyncClient.normalizeFriendEmail(myEmail)
@@ -2305,6 +2411,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         )
         refreshPartnerSnapshots()
         showToast("Paired with ${entry.name} (use Invite Link for private E2EE)")
+        return true
     }
 
     fun removeFriend(pairSecret: String) {
@@ -2374,10 +2481,17 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteAllAccountAndLocalData() {
         viewModelScope.launch {
+            wipeGeneration.incrementAndGet()
+            cloudSyncJob?.cancel()
+            healthSyncJob?.cancel()
+            coachJob?.cancel()
+            aiModelsJob?.cancel()
+            partnerPollJob?.cancel()
+            partnerPollInFlight = false
+            _pendingFriendInvite.value = null
             bleHr.disconnect()
             motherboardBle.disconnect()
             soundAndHaptics.cancelRestNotification()
-            aiModelsJob?.cancel()
             val fresh = repository.wipeAllLocalAndAccountData()
             _state.value = fresh
             _aiKeySet.value = false

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsuro.weights.data.LivePartnerSnapshot
 import com.tsuro.weights.domain.FloorCatalog
+import com.tsuro.weights.domain.GymMachine
 import com.tsuro.weights.domain.HangboardEngine
 import com.tsuro.weights.domain.PlannerEngine
 import com.tsuro.weights.domain.ScienceEngine
@@ -267,6 +268,7 @@ fun DeckTopChrome(
 fun OnboardingStage(
     state: WeightsState,
     onStartGoogleRestore: () -> Unit,
+    onCancel: (() -> Unit)? = null,
     onComplete: (
         name: String,
         bw: Double,
@@ -281,16 +283,27 @@ fun OnboardingStage(
     ) -> Unit,
 ) {
     val c = LocalDeckColors.current
+    val isLb = state.settings.unit == "lb"
+    val initialBwDisplay = if (isLb) state.athlete.bodyweightKg * 2.2046226218 else state.athlete.bodyweightKg
     var name by remember { mutableStateOf(state.athlete.name.takeIf { it != "You" }.orEmpty()) }
-    var bwText by remember { mutableStateOf(ScienceEngine.formatKgNumber(state.athlete.bodyweightKg)) }
+    var bwText by remember { mutableStateOf(ScienceEngine.formatKgNumber(initialBwDisplay)) }
     var ageText by remember { mutableStateOf(state.athlete.age.toString()) }
-    val selectedGoals = remember { mutableStateListOf("max_strength") }
-    val selectedFocus = remember { mutableStateListOf("pull", "core") }
-    var climberMode by remember { mutableStateOf(true) }
-    var cardioGoal by remember { mutableStateOf("cardio_health") }
-    var daysPerWeek by remember { mutableIntStateOf(3) }
-    var targetMinutes by remember { mutableIntStateOf(45) }
-    var experience by remember { mutableStateOf("moderate") }
+    val selectedGoals = remember {
+        mutableStateListOf<String>().also { list ->
+            val current = ScienceEngine.normalizeAthleteGoals(state.athlete)
+            list.addAll(current.ifEmpty { listOf("max_strength") })
+        }
+    }
+    val selectedFocus = remember {
+        mutableStateListOf<String>().also { list ->
+            list.addAll(state.athlete.focusAreas.ifEmpty { listOf("pull", "core") })
+        }
+    }
+    var climberMode by remember { mutableStateOf(state.athlete.climberMode ?: true) }
+    var cardioGoal by remember { mutableStateOf(state.athlete.cardioGoal.ifBlank { "cardio_health" }) }
+    var daysPerWeek by remember { mutableIntStateOf(state.athlete.daysPerWeek.coerceIn(2, 5)) }
+    var targetMinutes by remember { mutableIntStateOf(state.athlete.targetMinutes.coerceIn(30, 90)) }
+    var experience by remember { mutableStateOf(state.athlete.experience.ifBlank { "moderate" }) }
 
     val previewAthlete = state.athlete.copy(goals = selectedGoals.toList(), climberMode = climberMode)
     val goalDesc = ScienceEngine.describeAthleteGoals(previewAthlete)
@@ -321,8 +334,15 @@ fun OnboardingStage(
                         Text("Calibrate Your AI Coach", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = c.text)
                         Text("Manegg Motion · Matrix Stack & Periodization", fontSize = 12.sp, color = c.textSecondary)
                     }
-                    TextButton(onClick = onStartGoogleRestore) {
-                        Text("☁️ Restore Cloud", color = c.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onCancel != null) {
+                            TextButton(onClick = onCancel) {
+                                Text("Cancel", color = c.textSecondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                        TextButton(onClick = onStartGoogleRestore) {
+                            Text("☁️ Restore", color = c.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
 
@@ -337,7 +357,7 @@ fun OnboardingStage(
                     OutlinedTextField(
                         value = bwText,
                         onValueChange = { bwText = it },
-                        label = { Text("BW (kg)") },
+                        label = { Text(if (isLb) "BW (lb)" else "BW (kg)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(0.85f),
@@ -458,10 +478,16 @@ fun OnboardingStage(
 
                 Button(
                     onClick = {
+                        val parsedBw = bwText.trim().replace(',', '.').toDoubleOrNull()
+                        val bwKg = when {
+                            parsedBw == null || parsedBw <= 0.0 -> state.athlete.bodyweightKg.coerceIn(35.0, 220.0)
+                            isLb -> (parsedBw / 2.2046226218).coerceIn(35.0, 220.0)
+                            else -> parsedBw.coerceIn(35.0, 220.0)
+                        }
                         onComplete(
                             name.trim(),
-                            bwText.trim().replace(',', '.').toDoubleOrNull() ?: 70.0,
-                            ageText.trim().toIntOrNull() ?: 34,
+                            bwKg,
+                            ageText.trim().toIntOrNull() ?: state.athlete.age,
                             selectedGoals.toList(),
                             selectedFocus.toList(),
                             climberMode,
@@ -725,7 +751,7 @@ fun BriefingStage(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(sess.steps) { idx, step ->
+                itemsIndexed(sess.steps, key = { _, step -> step.id }) { idx, step ->
                     val canMoveUp = !step.done && idx > 0 && !sess.steps[idx - 1].done
                     val canMoveDown = !step.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
                     BriefingStepRow(
@@ -1731,8 +1757,8 @@ fun ActiveDeckStage(
                 activeSet != null && activeSet.kind == "warmup" -> {
                     WarmupSetDockContent(
                         set = activeSet,
+                        machine = machine,
                         unit = state.settings.unit,
-                        loadSuffix = ScienceEngine.loadUnitSuffix(machine),
                         onLogWarmup = { viewModel.logSetReps(activeSet.targetReps) },
                         onSkipWarmup = { viewModel.skipCurrentWarmupSet() },
                     )
@@ -2207,14 +2233,29 @@ private fun RestingDockContent(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        OutlinedButton(onClick = { onCalibrate(+2) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
-                            Text("Too Light (+2)", fontSize = 11.sp, color = c.accent)
+                        OutlinedButton(
+                            onClick = { onCalibrate(+2) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        ) {
+                            Text("Too Light (+2)", fontSize = 11.sp, color = c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton(onClick = { onCalibrate(0) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
-                            Text("Spot On ✓", fontSize = 11.sp, color = c.text)
+                        OutlinedButton(
+                            onClick = { onCalibrate(0) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        ) {
+                            Text("Spot On ✓", fontSize = 11.sp, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton(onClick = { onCalibrate(-2) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
-                            Text("Too Heavy (-2)", fontSize = 11.sp, color = c.warning)
+                        OutlinedButton(
+                            onClick = { onCalibrate(-2) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        ) {
+                            Text("Too Heavy (-2)", fontSize = 11.sp, color = c.warning, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -2226,8 +2267,8 @@ private fun RestingDockContent(
 @Composable
 private fun WarmupSetDockContent(
     set: LiftSet,
+    machine: GymMachine?,
     unit: String,
-    loadSuffix: String,
     onLogWarmup: () -> Unit,
     onSkipWarmup: () -> Unit,
 ) {
@@ -2274,9 +2315,11 @@ private fun WarmupSetDockContent(
                     .height(48.dp),
             ) {
                 Text(
-                    text = "Log ${set.targetReps} WU${if (set.side.isNotBlank()) " (${set.side})" else ""} @ ${ScienceEngine.formatLoadWithUnit(set.weightKg, unit)}$loadSuffix",
+                    text = "Log ${set.targetReps} WU${if (set.side.isNotBlank()) " (${set.side})" else ""} @ ${ScienceEngine.formatSetLoadDisplay(machine, set.weightKg, unit)}",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

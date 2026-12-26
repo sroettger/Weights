@@ -128,8 +128,8 @@ object ScienceEngine {
         FocusAreaSpec("glutes", "Glutes", listOf("glutes", "hamstrings")),
         FocusAreaSpec("core", "Core", listOf("core", "lower_back")),
         FocusAreaSpec("pull", "Back & Pull", listOf("lats", "upper_back", "biceps", "forearms")),
-        FocusAreaSpec("legs", "Quads & Calves", listOf("quads", "calves")),
-        FocusAreaSpec("push", "Chest & Shoulders", listOf("chest", "shoulders", "rear_delt")),
+        FocusAreaSpec("legs", "Quads & Calves", listOf("quads", "calves", "adductors")),
+        FocusAreaSpec("push", "Chest & Shoulders", listOf("chest", "shoulders", "rear_delt", "triceps")),
     )
 
     val PAIN_LOCATIONS = listOf(
@@ -561,12 +561,13 @@ object ScienceEngine {
         }
         val entry = findNearestLadderEntry(machine, displayedKg) ?: return formatLoadWithUnit(displayedKg, unit)
         val isUltraHeadPlate = machine.stackMode.startsWith("ultra_") && abs(entry.pin - 4.5) < 0.05
+        val lbSuffix = if (unit == "lb") " (${formatLoadWithUnit(entry.kg, unit)})" else ""
         return when {
             isUltraHeadPlate && entry.addonKg <= 0.01 ->
-                "Top plate only (no pin · 4.5 kg)"
+                "Top plate only (no pin · 4.5 kg)$lbSuffix"
             isUltraHeadPlate ->
                 "Top plate (4.5 kg) · top dial ${formatKgNumber(entry.addonKg)} kg (${formatLoadWithUnit(entry.kg, unit)})"
-            entry.addonKg <= 0.01 -> "Pin at ${formatKgNumber(entry.pin)} kg"
+            entry.addonKg <= 0.01 -> "Pin at ${formatKgNumber(entry.pin)} kg$lbSuffix"
             machine.stackMode == "magnum_heavy" || machine.stackMode == "magnum_triceps" ->
                 "Pin at ${formatKgNumber(entry.pin)} + ${entry.addons}×2.3 kg rubber (${formatLoadWithUnit(entry.kg, unit)})"
             machine.stackMode == "crossover_2to1" || machine.stackMode == "versa_ft_2to1" ->
@@ -1214,7 +1215,7 @@ object ScienceEngine {
         val vo2Banked = computeTimeInTargetSeconds(
             trace = step.cardioHrTrace,
             minBpm = timeline.workTargetMinBpm,
-            maxBpm = null,
+            maxBpm = if (isVo2) null else timeline.workTargetMaxBpm,
         )
 
         // 1. Pre-Interval 15s Belt Ramp Alert (during end of Recovery before next 3m VO2 interval)
@@ -1288,17 +1289,22 @@ object ScienceEngine {
             )
         }
 
-        // 4. Live Heart-Rate-Guided Speed Feedback (with 20s HR slope & 55s cardiac-lag protection!)
+        // 4. Live Heart-Rate-Guided Speed Feedback (with 20s HR slope & 55–60s cardiac-lag protection for VO2, Zone 2 & warm-up!)
         val recentRef = step.cardioHrTrace.lastOrNull { it.sec <= timeline.elapsedTotalSec - 18 }
         val hrDelta20s = if (recentRef != null) liveBpm - recentRef.bpm else 0
         val redlineBpm = seg.targetMaxBpm + if (isVo2) 4 else 5
+        val rampGuardSec = if (isVo2) 55 else 60
 
-        if (isVo2 && timerRunning && timeline.elapsedInSegmentSec < 55) {
+        if (timerRunning && timeline.elapsedInSegmentSec < rampGuardSec) {
             return when {
                 liveBpm > redlineBpm -> CardioPaceGuidance(
                     status = "slow_down",
                     headline = if (isTreadmill) "↓ SLOW DOWN −0.5 to −1.0 km/h" else "↓ EASE PACE SLIGHTLY",
-                    subtext = "Already $liveBpm bpm (<1m in) — trim speed so you don't blow up before 3:00!",
+                    subtext = if (isVo2) {
+                        "Already $liveBpm bpm (<1m in) — trim speed so you don't blow up before 3:00!"
+                    } else {
+                        "Already $liveBpm bpm (<1m in) — ease pace to stay aerobic in ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm"
+                    },
                     prescribedSpeedLabel = workPrescription,
                     baseWorkKmh = workKmh,
                     recoveryKmh = recKmh,
@@ -1308,8 +1314,13 @@ object ScienceEngine {
                 )
                 liveBpm >= seg.targetMinBpm -> CardioPaceGuidance(
                     status = "in_zone",
-                    headline = if (isTreadmill) "✓ IN VO₂ ZONE · HOLD ${formatKgNumber(workKmh)} km/h" else "✓ IN VO₂ ZONE · HOLD PACE",
-                    subtext = "Locked at $liveBpm bpm (${seg.targetMinBpm}–${seg.targetMaxBpm} bpm) — hold smooth stride!",
+                    headline = if (isTreadmill) {
+                        if (isVo2) "✓ IN VO₂ ZONE · HOLD ${formatKgNumber(workKmh)} km/h"
+                        else "✓ IN TARGET ZONE · HOLD ${formatKgNumber(workKmh)} km/h"
+                    } else {
+                        if (isVo2) "✓ IN VO₂ ZONE · HOLD PACE" else "✓ IN TARGET ZONE · HOLD PACE"
+                    },
+                    subtext = "Locked at $liveBpm bpm (${seg.targetMinBpm}–${seg.targetMaxBpm} bpm) — hold smooth rhythm!",
                     prescribedSpeedLabel = workPrescription,
                     baseWorkKmh = workKmh,
                     recoveryKmh = recKmh,
@@ -1322,7 +1333,7 @@ object ScienceEngine {
                     CardioPaceGuidance(
                         status = "ramping",
                         headline = if (isTreadmill) "⏳ HOLD ${formatKgNumber(workKmh)} km/h · HR CATCHING UP" else "⏳ HOLD PACE · HR RAMPING",
-                        subtext = "Normal ~55s cardiac lag ($liveBpm → ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm$slopeTag) — don't over-sprint!",
+                        subtext = "Normal ~${rampGuardSec}s cardiac lag ($liveBpm → ${seg.targetMinBpm}–${seg.targetMaxBpm} bpm$slopeTag) — let HR climb steadily!",
                         prescribedSpeedLabel = workPrescription,
                         baseWorkKmh = workKmh,
                         recoveryKmh = recKmh,
