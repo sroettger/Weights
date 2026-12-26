@@ -260,15 +260,79 @@ object PlannerEngine {
         return result
     }
 
+    /**
+     * Estimates weighted working sets per muscle trained within the last [windowHours] hours
+     * (default 40h = consecutive training days). Used to prevent back-to-back muscle overlap
+     * when rotating splits or selecting exercises on consecutive days.
+     */
+    fun computeRecentlyFatiguedMuscles(
+        athlete: AthleteProfile,
+        nowMs: Long = System.currentTimeMillis(),
+        windowHours: Double = 40.0,
+    ): Map<String, Double> {
+        val cutoff = nowMs - (windowHours * 3_600_000.0).toLong()
+        val totals = mutableMapOf<String, Double>()
+        for ((machineId, rec) in athlete.lifts) {
+            val m = FloorCatalog.getMachineById(machineId) ?: continue
+            if (m.loadType == "cardio") continue
+            val recentHits = rec.history.count { it.date in cutoff..nowMs }
+            val trainedRecently = recentHits > 0 || (rec.calibrated && (rec.lastAt ?: 0L) in cutoff..nowMs)
+            if (!trainedRecently) continue
+            val sets = rec.lastReps.size.takeIf { it > 0 }?.coerceIn(1, 5) ?: 3
+            val mult = max(1, recentHits)
+            for ((muscle, weight) in m.muscles) {
+                totals[muscle] = (totals[muscle] ?: 0.0) + sets * mult * weight
+            }
+        }
+        // Fallback when lastWorkoutAt is within windowHours but lift timestamps weren't recorded yet.
+        val lastAt = athlete.lastWorkoutAt
+        if (totals.isEmpty() && lastAt != null && lastAt in cutoff..nowMs) {
+            val prevTpl = SPLIT_TEMPLATES[athlete.lastSplitId]
+            if (prevTpl != null) {
+                for (stId in prevTpl.stations) {
+                    val m = FloorCatalog.getMachineById(stId) ?: continue
+                    if (m.loadType == "cardio") continue
+                    for ((muscle, weight) in m.muscles) {
+                        totals[muscle] = (totals[muscle] ?: 0.0) + 3.0 * weight
+                    }
+                }
+            }
+        }
+        return totals
+    }
+
+    private data class SplitSelectionResult(
+        val template: SplitTemplate,
+        val reason: String,
+        val redirectedFromVo2: Boolean = false,
+    )
+
+    private fun splitPrimaryOverlapScore(
+        splitId: String,
+        fatiguedMuscles: Map<String, Double>,
+    ): Double {
+        val tpl = SPLIT_TEMPLATES[splitId] ?: return 0.0
+        if (tpl.stations.isEmpty() || fatiguedMuscles.isEmpty()) return 0.0
+        val total = tpl.stations.sumOf { stId ->
+            val m = FloorCatalog.getMachineById(stId) ?: return@sumOf 0.0
+            m.muscles.entries.sumOf { (muscle, w) ->
+                val fat = fatiguedMuscles[muscle] ?: 0.0
+                if (w >= 0.70 && fat >= 1.5) w * fat else 0.0
+            }
+        }
+        return total / tpl.stations.size.toDouble()
+    }
+
     private fun pickNextSplit(
         athlete: AthleteProfile,
         readinessStatus: String,
         requestedSplitId: String?,
         nowMs: Long,
-    ): Pair<SplitTemplate, String> {
+        fatiguedMuscles: Map<String, Double> = emptyMap(),
+    ): SplitSelectionResult {
         if (!requestedSplitId.isNullOrBlank() && SPLIT_TEMPLATES.containsKey(requestedSplitId)) {
             val t = SPLIT_TEMPLATES.getValue(requestedSplitId)
-            return t to "Selected split override"
+            return SplitSelectionResult(t, "Selected split override")
         }
 
         val hoursSinceLast = athlete.lastWorkoutAt?.let { (nowMs - it) / 3_600_000.0 } ?: 72.0
@@ -278,7 +342,7 @@ object PlannerEngine {
             } else {
                 "Low readiness · Active Zone 2 & Core recovery"
             }
-            return SPLIT_TEMPLATES.getValue("cardio_core") to reason
+            return SplitSelectionResult(SPLIT_TEMPLATES.getValue("cardio_core"), reason)
         }
 
         val climber = ScienceEngine.isClimberAthlete(athlete)
@@ -290,12 +354,35 @@ object PlannerEngine {
         }
 
         // Climbing load only gates HangboardEngine; explicit joint flags swap individual stressful
-        // stations inside createDynamicSession so the full A -> C (VO2max) -> B rotation stays intact.
+        // stations inside createDynamicSession so the full A -> C (VO2max) -> B rotation stays intact
+        // when there is a rest day in between.
         val lastIdx = rotation.indexOf(athlete.lastSplitId)
-        val nextId = if (lastIdx >= 0) rotation[(lastIdx + 1) % rotation.size] else rotation.first()
-        val tpl = SPLIT_TEMPLATES.getValue(nextId)
+        val defaultNextId = if (lastIdx >= 0) rotation[(lastIdx + 1) % rotation.size] else rotation.first()
+        val prevCode = SPLIT_TEMPLATES[athlete.lastSplitId]?.code ?: "prev"
         val daysStr = if (hoursSinceLast < 240) "${(hoursSinceLast / 24.0).roundToInt()}d since last lift · " else ""
-        return tpl to "${daysStr}Rotated from ${SPLIT_TEMPLATES[athlete.lastSplitId]?.code ?: "prev"} → ${tpl.code}"
+
+        // On consecutive training days (< 40h since last lift), avoid rotating into a split whose
+        // primary movers overlap heavily with yesterday's workout (e.g. Upper A -> Full-Body C).
+        if (hoursSinceLast < 40.0 && fatiguedMuscles.isNotEmpty() && rotation.size > 2) {
+            val defaultScore = splitPrimaryOverlapScore(defaultNextId, fatiguedMuscles)
+            val candidates = rotation.filter { it != athlete.lastSplitId }
+            val bestId = candidates.minByOrNull { splitPrimaryOverlapScore(it, fatiguedMuscles) }
+            if (bestId != null && bestId != defaultNextId) {
+                val bestScore = splitPrimaryOverlapScore(bestId, fatiguedMuscles)
+                if (defaultScore >= 0.75 && bestScore + 0.5 < defaultScore) {
+                    val tpl = SPLIT_TEMPLATES.getValue(bestId)
+                    val deferredVo2 = SPLIT_TEMPLATES[defaultNextId]?.cardioMode == "vo2_4x3"
+                    return SplitSelectionResult(
+                        template = tpl,
+                        reason = "${daysStr}Switched $prevCode → ${tpl.code} (avoiding back-to-back muscle overlap)",
+                        redirectedFromVo2 = deferredVo2,
+                    )
+                }
+            }
+        }
+
+        val tpl = SPLIT_TEMPLATES.getValue(defaultNextId)
+        return SplitSelectionResult(tpl, "${daysStr}Rotated from $prevCode → ${tpl.code}")
     }
 
     /** Session length bounds for user-chosen durations (minutes). */
@@ -342,7 +429,15 @@ object PlannerEngine {
         val athlete = state.athlete
         val readiness = ScienceEngine.evaluateReadiness(athlete, nowMs)
         val meso = ScienceEngine.getMesocyclePhase(athlete)
-        val (split, splitReason) = pickNextSplit(athlete, readiness.status, tw.splitId, nowMs)
+        val hoursSinceLast = athlete.lastWorkoutAt?.let { (nowMs - it) / 3_600_000.0 } ?: 72.0
+        val fatiguedMuscles = if (hoursSinceLast < 40.0) {
+            computeRecentlyFatiguedMuscles(athlete, nowMs, windowHours = 40.0)
+        } else {
+            emptyMap()
+        }
+        val splitSelection = pickNextSplit(athlete, readiness.status, tw.splitId, nowMs, fatiguedMuscles)
+        val split = splitSelection.template
+        val splitReason = splitSelection.reason
         val isRecovery = split.id == "cardio_core"
         val chosenMin = (tw.durationMin ?: athlete.targetMinutes).coerceIn(MIN_SESSION_MIN, MAX_SESSION_MIN)
         val targetMin = when {
@@ -359,12 +454,19 @@ object PlannerEngine {
             meso.block >= 2 || (meso.totalWeeks == 5 && (athlete.mesocycle.totalCompleted / 15) % 2 == 1)
             )
 
-        val hoursSinceLast = athlete.lastWorkoutAt?.let { (nowMs - it) / 3_600_000.0 } ?: 72.0
         val rustMult = if (hoursSinceLast > 14 * 24.0) 0.96 else 1.0
 
         val adaptations = mutableListOf<String>()
         val removed = tw.removedStationIds.toSet()
         val blocked = removed + excludeStationIds
+
+        fun isRecentlyOverloaded(m: GymMachine): Boolean {
+            if (hoursSinceLast >= 40.0 || fatiguedMuscles.isEmpty() || isRecovery) return false
+            if (daysSinceMachineTrained(athlete, m.id, nowMs) < 40.0 / 24.0) return true
+            if (m.muscles.any { (muscle, w) -> w >= 0.80 && (fatiguedMuscles[muscle] ?: 0.0) >= 2.0 }) return true
+            if (m.id == "m_shoulder_press" && (fatiguedMuscles["shoulders"] ?: 0.0) >= 1.8) return true
+            return false
+        }
 
         fun resolveSwap(id: String): String {
             var cur = id
@@ -403,6 +505,58 @@ object PlannerEngine {
                 }
             }
             if (templateMachines.none { it.id == cand.id }) templateMachines += cand
+        }
+
+        // ---- 1b. Consecutive-day muscle recovery guard (< 40h since last workout) ----
+        if (hoursSinceLast < 40.0 && fatiguedMuscles.isNotEmpty() && !isRecovery) {
+            val explicitSwapTargets = tw.swaps.values.toSet()
+            val focusMuscleSet = ScienceEngine.FOCUS_AREAS
+                .filter { athlete.focusAreas.contains(it.id) }
+                .flatMap { it.muscles }
+                .toSet()
+            var i = 0
+            while (i < templateMachines.size) {
+                val cur = templateMachines[i]
+                if (cur.id !in explicitSwapTargets && isRecentlyOverloaded(cur)) {
+                    val usedIds = templateMachines.map { it.id }.toSet() + blocked
+                    val usedMovements = templateMachines.filterIndexed { idx, _ -> idx != i }.map { it.movement }.toSet()
+                    val alreadyHasLeanLeg = templateMachines.filterIndexed { idx, _ -> idx != i }.any { it.tier == "t2_lean_legs" }
+                    val freshAlt = FloorCatalog.GYM_MACHINES
+                        .filter { alt ->
+                            alt.loadType != "cardio" &&
+                                alt.id !in usedIds &&
+                                alt.id != "m_abs_mat" &&
+                                alt.movement !in usedMovements &&
+                                machineFitsSplit(alt, split.id) &&
+                                isJointSafe(alt, activePains) &&
+                                !isRecentlyOverloaded(alt) &&
+                                !(climber && alreadyHasLeanLeg && alt.tier == "t2_lean_legs")
+                        }
+                        .maxByOrNull { alt ->
+                            val focusHit = if (alt.muscles.keys.any { it in focusMuscleSet }) 6.0 else 0.0
+                            val favHit = if (alt.id in athlete.favoriteStationIds) 4.0 else 0.0
+                            val deficit = alt.muscles.entries.maxOfOrNull { (k, w) ->
+                                val target = if (k in focusMuscleSet) 10.0 else 6.0
+                                w * max(0.0, target - (recentMuscleSets[k] ?: 0.0)) / target
+                            } ?: 0.0
+                            val stale = min(2.0, daysSinceMachineTrained(athlete, alt.id, nowMs) / 7.0)
+                            val compBonus = if (alt.compound) 1.0 else 0.0
+                            focusHit + favHit + deficit * 3.0 + stale + compBonus
+                        }
+                    if (freshAlt != null) {
+                        templateMachines[i] = freshAlt
+                        adaptations += "Swapped ${cur.shortName} → ${freshAlt.shortName} (trained <40h ago)"
+                        i++
+                    } else if (templateMachines.size > 4) {
+                        templateMachines.removeAt(i)
+                        adaptations += "Skipped ${cur.shortName} (trained <40h ago)"
+                    } else {
+                        i++
+                    }
+                } else {
+                    i++
+                }
+            }
         }
 
         // ---- 2. User-added stations (never trimmed by the time solver) ----
@@ -591,7 +745,8 @@ object PlannerEngine {
                             m.movement !in baseMovements &&
                             !(climber && hasLeanLegCompound && m.tier == "t2_lean_legs") &&
                             machineFitsSplit(m, split.id) &&
-                            isJointSafe(m, activePains)
+                            isJointSafe(m, activePains) &&
+                            !isRecentlyOverloaded(m)
                     }
                     .sortedByDescending { m ->
                         val overlap = m.muscles.entries.sumOf { (k, w) -> w * (templateMuscles[k] ?: 0.0) }
@@ -641,7 +796,26 @@ object PlannerEngine {
         }
 
         // ---- Cardio finisher ----
-        val autoVo2 = split.cardioMode == "vo2_4x3" && !meso.deload &&
+        val sevenDaysAgo = nowMs - 7L * 86_400_000L
+        val vo2PeakThreshold = (athlete.maxHr * 0.88).roundToInt()
+        val hadRecentVo27d = state.history.any { h ->
+            if (h.isFingerSession || h.date !in sevenDaysAgo..nowMs) return@any false
+            val peak = h.peakBpm
+            if (peak != null) {
+                h.cardioMin >= 12 && peak >= vo2PeakThreshold
+            } else {
+                h.cardioMin >= 14 && (
+                    h.splitName.contains("VO₂", ignoreCase = true) ||
+                        h.splitName.contains("VO2", ignoreCase = true)
+                    )
+            }
+        }
+        val carryOverVo2 = splitSelection.redirectedFromVo2 &&
+            athlete.cardioGoal == "cardio_health" &&
+            !meso.deload &&
+            readiness.status in setOf("prime", "ready") &&
+            !hadRecentVo27d
+        val autoVo2 = (split.cardioMode == "vo2_4x3" || carryOverVo2) && !meso.deload &&
             readiness.status != "fatigued" && readiness.status != "recover"
         val wantedVo2 = when (tw.cardioMode) {
             "vo2_4x3" -> true
@@ -650,9 +824,13 @@ object PlannerEngine {
         }
         val isVo2 = wantedVo2 && !tw.tired
         val wantsCardio = !tw.skipCardio && !skipCardioStep &&
-            (isRecovery || split.cardioMode == "vo2_4x3" || athlete.cardioGoal != "minimal" || tw.cardioMode != null)
-        var cardioMachine = FloorCatalog.getMachineById(split.defaultCardioId) ?: FloorCatalog.getMachineById("c_bike")!!
+            (isRecovery || split.cardioMode == "vo2_4x3" || carryOverVo2 || athlete.cardioGoal != "minimal" || tw.cardioMode != null)
+        val defaultCardioId = if (carryOverVo2 && isVo2 && tw.cardioMode == null) "c_treadmill" else split.defaultCardioId
+        var cardioMachine = FloorCatalog.getMachineById(defaultCardioId) ?: FloorCatalog.getMachineById("c_bike")!!
         if (!isJointSafe(cardioMachine, activePains)) cardioMachine = FloorCatalog.getMachineById("c_bike")!!
+        if (carryOverVo2 && isVo2 && wantsCardio) {
+            adaptations += "VO₂max carried over (none in 7d)"
+        }
         var cardioStep: WorkoutStep? = if (!wantsCardio) {
             null
         } else if (isVo2) {
@@ -683,7 +861,8 @@ object PlannerEngine {
             val staleScore = min(5.0, daysSinceMachineTrained(athlete, m.id, nowMs) / 3.0)
             val primaryMuscle = m.muscles.maxByOrNull { it.value }?.key
             val recentSets = primaryMuscle?.let { recentMuscleSets[it] ?: 0.0 } ?: 0.0
-            return compScore + favScore + focusInjectedScore + focusScore + staleScore - 0.35 * recentSets - 0.1 * idx
+            val fatiguePenalty = if (isRecentlyOverloaded(m)) 8.0 else 0.0
+            return compScore + favScore + focusInjectedScore + focusScore + staleScore - 0.35 * recentSets - fatiguePenalty - 0.1 * idx
         }
         fun pickStationToDrop(): Int? = lifts.indices
             .filter { lifts[it].stationId !in forcedIds }
@@ -919,7 +1098,7 @@ object PlannerEngine {
             }
         }
         return if (hasVo2) {
-            "$baseSplitName & VO₂max"
+            if (baseSplitName.contains("&")) "$baseSplitName · VO₂max" else "$baseSplitName & VO₂max"
         } else {
             baseSplitName
         }

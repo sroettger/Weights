@@ -2235,4 +2235,82 @@ class ScienceAndPlannerTest {
         assertEquals("", mergedOther.cloudSync.mirrorFolderId)
         assertEquals("", mergedOther.cloudSync.mirrorFileId)
     }
+
+    @Test
+    fun consecutiveDayOverlapGuardTest() {
+        val now = 1_798_276_464_000L // Sat Dec 26 10:14 Zurich
+        val yesterday = now - 23L * 3_600_000L // Fri Dec 25 ~11:14 (23h ago)
+        val twoDaysAgo = now - 48L * 3_600_000L
+
+        val upperLiftsYesterday = mapOf(
+            "m_ultra_row" to LiftRecord(e1rm = 83.3, lastWorkingKg = 65.3, lastReps = listOf(9, 7, 7), calibrated = true, lastAt = yesterday),
+            "m_ultra_lat" to LiftRecord(e1rm = 97.5, lastWorkingKg = 77.0, lastReps = listOf(7, 7, 6), calibrated = true, lastAt = yesterday),
+            "m_smith_incline" to LiftRecord(e1rm = 44.8, tareKg = 11.3, lastWorkingKg = 12.5, lastReps = listOf(9, 5, 5), calibrated = true, lastAt = yesterday),
+            "m_leg_press" to LiftRecord(e1rm = 180.9, tareKg = 75.7, lastWorkingKg = 30.0, lastReps = listOf(9, 8), calibrated = true, lastAt = now - 5L * 86_400_000L),
+            "m_hip_thrust" to LiftRecord(e1rm = 89.2, lastWorkingKg = 65.3, lastReps = listOf(9, 9), calibrated = true, lastAt = now - 5L * 86_400_000L),
+            "m_leg_curl" to LiftRecord(e1rm = 59.9, lastWorkingKg = 43.3, lastReps = listOf(8, 8), calibrated = true, lastAt = now - 6L * 86_400_000L),
+            "m_shoulder_press" to LiftRecord(e1rm = 43.0, lastWorkingKg = 33.1, lastReps = listOf(7, 7, 7), calibrated = true, lastAt = now - 5L * 86_400_000L),
+        )
+
+        val baseAthlete = AthleteProfile(
+            onboarded = true,
+            name = "Stephen",
+            daysPerWeek = 3,
+            targetMinutes = 60,
+            goal = "max_strength",
+            goals = listOf("max_strength"),
+            cardioGoal = "cardio_health",
+            focusAreas = listOf("pull", "core"),
+            todayRhr = 71,
+            baselineRhr = 73,
+            todayHrv = 21.6,
+            baselineHrv = 20.1,
+            baselineHrvSd = 2.3,
+            sleepHours = 7.4,
+            sleepAvg7d = 6.5,
+            lastWorkoutAt = yesterday,
+            lastSplitId = "upper_push_pull",
+            mesocycle = MesocycleState(week = 6, sessionInWeek = 2, totalCompleted = 14),
+            lifts = upperLiftsYesterday,
+        )
+
+        // 1. Consecutive day (23h after Split A): must switch A -> B instead of A -> C (no back-to-back lats/incline chest!)
+        val consecSess = PlannerEngine.createDynamicSession(
+            WeightsState(
+                athlete = baseAthlete,
+                history = listOf(
+                    com.tsuro.weights.model.WorkoutHistoryEntry(
+                        id = "h_yest",
+                        date = yesterday,
+                        splitName = "Upper Pull, Push & Core",
+                        durationMin = 56,
+                        totalSets = 9,
+                        cardioMin = 12,
+                        peakBpm = 151,
+                    ),
+                ),
+            ),
+            nowMs = now,
+        )
+        assertEquals("Consecutive day after Upper A must switch to Lower B", "finger_safe_lower", consecSess.splitId)
+        assertTrue(consecSess.splitReason.contains("back-to-back", ignoreCase = true))
+        val liftIds = consecSess.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertFalse("Should not schedule Lat Pulldown <40h after Upper A", "m_pullup" in liftIds || "m_lat_pull" in liftIds || "m_ultra_lat" in liftIds)
+        assertFalse("Should not schedule Incline/Chest Press <40h after Upper A", "m_smith_incline" in liftIds || "m_db_incline_press" in liftIds || "m_chest_press" in liftIds)
+        assertFalse("Shoulder press should be swapped out after 3 heavy incline sets yesterday", "m_shoulder_press" in liftIds)
+        assertTrue("Fresh lower-body compounds should be scheduled", "m_leg_press" in liftIds && "m_hip_thrust" in liftIds)
+        // Because C was deferred and no VO2max was done in the last 7d, VO2max carries over cleanly
+        assertTrue("VO2max should carry over when C is deferred and none logged in 7d", consecSess.steps.any { it.type == "cardio" && it.cardioMode == "vo2_4x3" })
+        assertEquals("Lower, Posterior & Shoulders · VO₂max", consecSess.splitName)
+
+        // 2. With a rest day in between (48h after Split A): normal A -> C rotation stays intact!
+        val restedLifts = upperLiftsYesterday.mapValues { (id, rec) ->
+            if (rec.lastAt == yesterday) rec.copy(lastAt = twoDaysAgo) else rec
+        }
+        val restedSess = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = baseAthlete.copy(lastWorkoutAt = twoDaysAgo, lifts = restedLifts)),
+            nowMs = now,
+        )
+        assertEquals("48h after Upper A should keep normal A -> C rotation", "power_vo2", restedSess.splitId)
+    }
 }
