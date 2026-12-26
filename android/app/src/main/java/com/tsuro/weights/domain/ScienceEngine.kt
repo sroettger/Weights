@@ -164,6 +164,9 @@ object ScienceEngine {
         12.5, 15.0, 17.5, 20.0, 22.5, 25.0, 27.5, 30.0, 32.5, 35.0,
     )
 
+    /** Single Olympic plates available at Manegg Motion for chest-held exercises (45° Back Ext, GHD). */
+    val SINGLE_HELD_PLATES_KG: List<Double> = listOf(2.5, 5.0, 10.0, 15.0, 20.0)
+
     /**
      * Photo-verified Matrix Ultra G7 10-lb plate KG stickers (verified from Manegg Motion G7-S23 Shoulder Press):
      * 10 lb = 4.5 kg (top head plate), then integer-rounded plates:
@@ -354,12 +357,8 @@ object ScienceEngine {
         if (machine.loadType == "plate_held") {
             val out = mutableListOf<LadderEntry>()
             if (allowZero) out += LadderEntry(0.0, 0.0, 0, 0.0)
-            val step = if (machine.stepKg > 0.0) machine.stepKg else 2.5
-            var w = step
-            while (w <= 40.0 + 1e-6) {
-                val clean = round(w * 100.0) / 100.0
-                out += LadderEntry(clean, clean, 0, 0.0)
-                w += step
+            for (plate in SINGLE_HELD_PLATES_KG) {
+                out += LadderEntry(plate, plate, 0, 0.0)
             }
             return out
         }
@@ -532,8 +531,13 @@ object ScienceEngine {
             if (displayedKg <= 0.01) {
                 return "Bodyweight (no plate · tap + to hold a plate)"
             }
-            val plates = greedyPlateBreakdown(displayedKg)
-            return "Hold in hands / chest: $plates"
+            val isSinglePlate = SINGLE_HELD_PLATES_KG.any { abs(it - displayedKg) < 0.05 }
+            return if (isSinglePlate) {
+                "Hold single ${formatLoadWithUnit(displayedKg, unit)} plate at chest"
+            } else {
+                val plates = greedyPlateBreakdown(displayedKg)
+                "Hold at chest: $plates"
+            }
         }
         if (machine.loadType == "plate_per_side") {
             val total = totalMechanicalKg(machine, displayedKg)
