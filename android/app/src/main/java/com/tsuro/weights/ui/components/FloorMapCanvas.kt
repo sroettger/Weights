@@ -47,6 +47,10 @@ fun ManeggFloorMapCanvas(
     partnerStationId: String? = null,
     busyStationIds: Set<String> = emptySet(),
     selectedStationId: String? = activeStationId,
+    recommendedStationIds: Set<String> = emptySet(),
+    inPlanStationIds: Set<String> = emptySet(),
+    dimmedStationIds: Set<String> = emptySet(),
+    previewWalkToStationId: String? = null,
     floorOverrides: Map<String, FloorOverride> = emptyMap(),
     editMode: Boolean = false,
     onSelectStation: (String) -> Unit = {},
@@ -69,19 +73,21 @@ fun ManeggFloorMapCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(floorOverrides, editMode) {
+                .pointerInput(floorOverrides, editMode, dimmedStationIds) {
                     detectTapGestures { tap ->
                         val scaleX = size.width / dims.width.toFloat()
                         val scaleY = size.height / dims.height.toFloat()
                         val mx = tap.x / scaleX
                         val my = tap.y / scaleY
-                        val hit = FloorCatalog.GYM_MACHINES.minByOrNull { m ->
+                        val candidates = FloorCatalog.GYM_MACHINES.filter { it.id !in dimmedStationIds }
+                        val pool = candidates.ifEmpty { FloorCatalog.GYM_MACHINES }
+                        val hit = pool.minByOrNull { m ->
                             val pos = FloorCatalog.getEffectivePos(m.id, floorOverrides)
                             hypot(pos.x - mx, pos.y - my)
                         }
                         if (hit != null) {
                             val pos = FloorCatalog.getEffectivePos(hit.id, floorOverrides)
-                            if (hypot(pos.x - mx, pos.y - my) <= 1.8) {
+                            if (hypot(pos.x - mx, pos.y - my) <= 2.2) {
                                 onSelectStation(hit.id)
                             }
                         }
@@ -214,10 +220,13 @@ fun ManeggFloorMapCanvas(
                 )
             }
 
-            // 5. U-Corridor Walk Route between previousStationId -> activeStationId
-            if (!previousStationId.isNullOrBlank() && !activeStationId.isNullOrBlank() && previousStationId != activeStationId) {
-                val pFrom = FloorCatalog.getEffectivePos(previousStationId, floorOverrides)
-                val pTo = FloorCatalog.getEffectivePos(activeStationId, floorOverrides)
+            // 5. U-Corridor Walk Route between previousStationId -> activeStationId (or activeStationId -> previewWalkToStationId)
+            val routeFrom = if (!previewWalkToStationId.isNullOrBlank()) activeStationId else previousStationId
+            val routeTo = if (!previewWalkToStationId.isNullOrBlank()) previewWalkToStationId else activeStationId
+            val routeColor = if (!previewWalkToStationId.isNullOrBlank()) c.warning else c.accent
+            if (!routeFrom.isNullOrBlank() && !routeTo.isNullOrBlank() && routeFrom != routeTo) {
+                val pFrom = FloorCatalog.getEffectivePos(routeFrom, floorOverrides)
+                val pTo = FloorCatalog.getEffectivePos(routeTo, floorOverrides)
                 val waypoints: List<PointMeters> = FloorCatalog.buildCorridorWaypoints(pFrom, pTo)
                 if (waypoints.size >= 2) {
                     val walkPath = Path().apply {
@@ -230,7 +239,7 @@ fun ManeggFloorMapCanvas(
                     }
                     drawPath(
                         path = walkPath,
-                        color = c.accent,
+                        color = routeColor,
                         style = Stroke(
                             width = 2.5.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -240,34 +249,61 @@ fun ManeggFloorMapCanvas(
                 }
             }
 
-            // 6. All 19 Calibrated Gym Stations
-            for (m in FloorCatalog.GYM_MACHINES) {
+            // 6. All Calibrated Gym Stations (Z-ordered so current, selected & recommended render cleanly on top)
+            val orderedMachines = FloorCatalog.GYM_MACHINES.sortedBy { m ->
+                when {
+                    m.id == selectedStationId -> 4
+                    m.id == activeStationId -> 3
+                    m.id in recommendedStationIds -> 2
+                    m.id !in dimmedStationIds -> 1
+                    else -> 0
+                }
+            }
+            for (m in orderedMachines) {
                 val pos = FloorCatalog.getEffectivePos(m.id, floorOverrides)
                 val center = pt(pos.x, pos.y)
                 val isCurrent = m.id == activeStationId
                 val isSelected = m.id == selectedStationId
                 val isPartner = m.id == partnerStationId
                 val isBusy = busyStationIds.contains(m.id)
+                val isRecommended = m.id in recommendedStationIds
+                val isInPlan = m.id in inPlanStationIds
+                val isDimmed = m.id in dimmedStationIds && !isCurrent && !isSelected
 
                 val pinColor = when {
+                    isSelected && !isCurrent -> c.warning
                     isCurrent -> c.accent
+                    isRecommended -> c.success
                     isPartner -> c.teal
                     isBusy -> c.warning
-                    isSelected -> c.warning
-                    m.loadType == "cardio" -> c.teal.copy(alpha = 0.65f)
-                    else -> if (c.isDark) Color(0xFF475569) else Color(0xFF64748B)
+                    isDimmed -> (if (c.isDark) Color(0xFF334155) else Color(0xFFCBD5E1)).copy(alpha = 0.4f)
+                    m.loadType == "cardio" -> c.teal.copy(alpha = 0.7f)
+                    else -> if (c.isDark) Color(0xFF64748B) else Color(0xFF64748B)
                 }
 
-                if (isCurrent || isSelected) {
+                if (isCurrent || isSelected || isRecommended) {
                     drawCircle(
-                        color = pinColor.copy(alpha = 0.24f),
-                        radius = 11.dp.toPx(),
+                        color = pinColor.copy(alpha = if (isCurrent || isSelected) 0.28f else 0.18f),
+                        radius = if (isCurrent || isSelected) 11.dp.toPx() else 8.5.dp.toPx(),
                         center = center,
+                    )
+                }
+                if (isInPlan && !isCurrent && !isSelected && !isDimmed) {
+                    drawCircle(
+                        color = c.teal,
+                        radius = 6.2.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 1.4.dp.toPx()),
                     )
                 }
                 drawCircle(
                     color = pinColor,
-                    radius = if (isCurrent || isSelected) 6.dp.toPx() else 4.2.dp.toPx(),
+                    radius = when {
+                        isCurrent || isSelected -> 6.dp.toPx()
+                        isRecommended -> 5.dp.toPx()
+                        isDimmed -> 3.dp.toPx()
+                        else -> 4.2.dp.toPx()
+                    },
                     center = center,
                 )
                 if (isCurrent || isSelected || isPartner) {

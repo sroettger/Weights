@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1458,9 +1459,13 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
     val currentMachine = FloorCatalog.getMachineById(step.stationId)
     val isCardioStep = step.type == "cardio" || step.type == "warmup" || currentMachine?.loadType == "cardio"
     val proposals = remember(state, idx) { PlannerEngine.buildStationSwapProposals(state, idx) }
+    val proposalById = remember(proposals) { proposals.associateBy { it.machine.id } }
+    val recommendedIds = remember(proposals) { proposals.map { it.machine.id }.toSet() }
     val inPlanIds = remember(sess.steps) { sess.steps.map { it.stationId }.toSet() }
     val canMoveUp = !step.done && idx > 0 && !sess.steps[idx - 1].done
     val canMoveDown = !step.done && idx < sess.steps.lastIndex && !sess.steps[idx + 1].done
+    var swapViewMode by remember(step.id) { mutableStateOf("list") } // "list" | "map"
+    var mapPickedId by remember(step.id) { mutableStateOf(proposals.firstOrNull()?.machine?.id) }
     var swapQuery by remember(step.id) { mutableStateOf("") }
     var swapCategory by remember(step.id) { mutableStateOf(if (isCardioStep) "Cardio" else "All") }
     var applyToPartner by remember(step.id, state.partner.enabled) { mutableStateOf(true) }
@@ -1564,132 +1569,370 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
             }
         }
 
-        if (proposals.isNotEmpty()) {
-            Text("TOP RECOMMENDED SWAPS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-            proposals.forEach { prop ->
+        // Swap Picker Mode Toggle: List vs Interactive Gym Floor Map
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("list" to "📋 Swap List", "map" to "🗺️ Pick on Map").forEach { (mode, label) ->
+                val selected = swapViewMode == mode
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (selected) c.accentSoft else c.surface2,
+                    border = BorderStroke(1.dp, if (selected) c.accent else c.borderStrong),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable { swapViewMode = mode },
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (selected) c.accent else c.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
+                    )
+                }
+            }
+        }
+
+        if (swapViewMode == "map") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                STATION_CATEGORIES.forEach { cat ->
+                    DeckChip(
+                        label = cat,
+                        selected = swapCategory == cat,
+                        onClick = { swapCategory = cat },
+                    )
+                }
+            }
+
+            val dimmedIds = remember(step.stationId, swapCategory) {
+                if (swapCategory == "All") {
+                    emptySet()
+                } else {
+                    FloorCatalog.GYM_MACHINES
+                        .filter { it.id != step.stationId && !machineMatchesCategory(it, swapCategory) }
+                        .map { it.id }
+                        .toSet()
+                }
+            }
+
+            ManeggFloorMapCanvas(
+                activeStationId = step.stationId,
+                busyStationIds = sess.busyIds.toSet(),
+                selectedStationId = mapPickedId ?: step.stationId,
+                recommendedStationIds = recommendedIds,
+                inPlanStationIds = inPlanIds - step.stationId,
+                dimmedStationIds = dimmedIds,
+                previewWalkToStationId = mapPickedId?.takeIf { it != step.stationId },
+                floorOverrides = state.floorOverrides,
+                onSelectStation = { tappedId -> mapPickedId = tappedId },
+            )
+
+            // Compact map legend
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("● Current", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                Text("● Recommended", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.success)
+                Text("● Selected", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.warning)
+                Text("○ In plan", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.teal)
+            }
+
+            val pickedMachine = mapPickedId?.takeIf { it != step.stationId }?.let { FloorCatalog.getMachineById(it) }
+            if (pickedMachine == null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = c.surface1,
                     border = BorderStroke(1.dp, c.borderStrong),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.swapStepStation(idx, prop.machine.id, syncToPartner = applyToPartner) },
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(prop.machine.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
-                            Text(
-                                "Walk ${prop.walkMeters}m · ${prop.machine.matrixCode} · ${prop.machine.muscleTag}",
-                                fontSize = 11.sp,
-                                color = c.textSecondary,
-                            )
+                        Text(
+                            text = if (mapPickedId == step.stationId) {
+                                "That's your current station (${step.stationName}). Tap any other machine pin on the map to swap."
+                            } else {
+                                "Tap any machine pin on the Manegg Motion map to preview distance and swap."
+                            },
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                        )
+                        if (proposals.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                proposals.take(4).forEach { prop ->
+                                    DeckChip(
+                                        label = "★ ${prop.machine.shortName} (${prop.walkMeters}m)",
+                                        selected = false,
+                                        onClick = { mapPickedId = prop.machine.id },
+                                    )
+                                }
+                            }
                         }
-                        Text(prop.prescriptionPreview, style = TabularMonoStyle, fontSize = 12.sp, color = c.accent)
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = c.border)
-        Text(
-            text = "OR SWAP WITH ANY MACHINE (${FloorCatalog.GYM_MACHINES.size - 1})",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = c.teal,
-        )
-        OutlinedTextField(
-            value = swapQuery,
-            onValueChange = { swapQuery = it },
-            placeholder = { Text("Search any machine, Matrix code, or muscle…", fontSize = 13.sp) },
-            singleLine = true,
-            trailingIcon = if (swapQuery.isNotEmpty()) {
-                {
-                    TextButton(onClick = { swapQuery = "" }) {
-                        Text("✕", color = c.textSecondary, fontWeight = FontWeight.Bold)
                     }
                 }
             } else {
-                null
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            STATION_CATEGORIES.forEach { cat ->
-                DeckChip(
-                    label = cat,
-                    selected = swapCategory == cat,
-                    onClick = { swapCategory = cat },
-                )
-            }
-        }
-
-        val allCandidates = remember(step.stationId, swapCategory, swapQuery, state.floorOverrides) {
-            FloorCatalog.GYM_MACHINES
-                .filter { m ->
-                    m.id != step.stationId &&
-                        machineMatchesCategory(m, swapCategory) &&
-                        machineMatchesQuery(m, swapQuery)
+                val walk = FloorCatalog.walkingDistanceMeters(step.stationId, pickedMachine.id, state.floorOverrides)
+                val alreadyInPlan = pickedMachine.id in inPlanIds
+                val propMatch = proposalById[pickedMachine.id]
+                val pickedPos = FloorCatalog.getEffectivePos(pickedMachine.id, state.floorOverrides)
+                val nearbyAtSpot = remember(pickedMachine.id, swapCategory, state.floorOverrides, step.stationId) {
+                    FloorCatalog.GYM_MACHINES
+                        .filter { m ->
+                            m.id != step.stationId &&
+                                (swapCategory == "All" || machineMatchesCategory(m, swapCategory))
+                        }
+                        .map { m ->
+                            val p = FloorCatalog.getEffectivePos(m.id, state.floorOverrides)
+                            m to kotlin.math.hypot(p.x - pickedPos.x, p.y - pickedPos.y)
+                        }
+                        .filter { (_, dist) -> dist <= 1.8 }
+                        .sortedBy { it.second }
+                        .map { it.first }
                 }
-                .sortedBy { m -> FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides) }
-        }
-        if (allCandidates.isEmpty()) {
-            Text("No matching machines for \"$swapQuery\"", fontSize = 12.sp, color = c.textSecondary)
-        } else {
-            allCandidates.forEach { m ->
-                val walk = FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides)
-                val alreadyInPlan = m.id in inPlanIds
+
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = c.surface2,
-                    border = BorderStroke(1.dp, if (alreadyInPlan) c.teal.copy(alpha = 0.5f) else c.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.swapStepStation(idx, m.id, syncToPartner = applyToPartner) },
+                    shape = RoundedCornerShape(13.dp),
+                    color = c.surface1,
+                    border = BorderStroke(1.5.dp, c.warning.copy(alpha = 0.75f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(m.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
-                                if (alreadyInPlan) {
-                                    Surface(shape = RoundedCornerShape(5.dp), color = c.tealSoft) {
-                                        Text(
-                                            text = "In plan",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = c.teal,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(pickedMachine.name, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = c.text)
+                                    if (alreadyInPlan) {
+                                        Surface(shape = RoundedCornerShape(5.dp), color = c.tealSoft) {
+                                            Text(
+                                                text = "In plan",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = c.teal,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Walk ${walk}m · Zone ${pickedMachine.zoneCode} · ${pickedMachine.matrixCode} · ${pickedMachine.muscleTag} · ${machineLoadBadge(pickedMachine)}",
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary,
+                                )
+                            }
+                            if (propMatch != null) {
+                                Surface(shape = RoundedCornerShape(7.dp), color = c.successSoft) {
+                                    Text(
+                                        text = "★ ${propMatch.prescriptionPreview}",
+                                        style = TabularMonoStyle,
+                                        fontSize = 11.sp,
+                                        color = c.success,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (nearbyAtSpot.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "MACHINES AT THIS SPOT",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = c.textMuted,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    nearbyAtSpot.forEach { near ->
+                                        DeckChip(
+                                            label = near.shortName,
+                                            selected = near.id == pickedMachine.id,
+                                            onClick = { mapPickedId = near.id },
                                         )
                                     }
                                 }
                             }
+                        }
+
+                        Button(
+                            onClick = { viewModel.swapStepStation(idx, pickedMachine.id, syncToPartner = applyToPartner) },
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                        ) {
                             Text(
-                                "${m.matrixCode} · Zone ${m.zoneCode} · ${walk}m · ${m.muscleTag} · ${machineLoadBadge(m)}",
-                                fontSize = 11.sp,
-                                color = c.textSecondary,
+                                text = if (state.partner.enabled && applyToPartner) {
+                                    "⇄ Swap Both to ${pickedMachine.shortName}"
+                                } else {
+                                    "⇄ Swap to ${pickedMachine.shortName}"
+                                },
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
                             )
                         }
-                        Text(
-                            if (state.partner.enabled && applyToPartner) "Swap Both" else "Swap",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = c.accent,
-                        )
+                    }
+                }
+            }
+        } else {
+            if (proposals.isNotEmpty()) {
+                Text("TOP RECOMMENDED SWAPS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                proposals.forEach { prop ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.surface1,
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.swapStepStation(idx, prop.machine.id, syncToPartner = applyToPartner) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(prop.machine.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text)
+                                Text(
+                                    "Walk ${prop.walkMeters}m · ${prop.machine.matrixCode} · ${prop.machine.muscleTag}",
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary,
+                                )
+                            }
+                            Text(prop.prescriptionPreview, style = TabularMonoStyle, fontSize = 12.sp, color = c.accent)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = c.border)
+            Text(
+                text = "OR SWAP WITH ANY MACHINE (${FloorCatalog.GYM_MACHINES.size - 1})",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = c.teal,
+            )
+            OutlinedTextField(
+                value = swapQuery,
+                onValueChange = { swapQuery = it },
+                placeholder = { Text("Search any machine, Matrix code, or muscle…", fontSize = 13.sp) },
+                singleLine = true,
+                trailingIcon = if (swapQuery.isNotEmpty()) {
+                    {
+                        TextButton(onClick = { swapQuery = "" }) {
+                            Text("✕", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                STATION_CATEGORIES.forEach { cat ->
+                    DeckChip(
+                        label = cat,
+                        selected = swapCategory == cat,
+                        onClick = { swapCategory = cat },
+                    )
+                }
+            }
+
+            val allCandidates = remember(step.stationId, swapCategory, swapQuery, state.floorOverrides) {
+                FloorCatalog.GYM_MACHINES
+                    .filter { m ->
+                        m.id != step.stationId &&
+                            machineMatchesCategory(m, swapCategory) &&
+                            machineMatchesQuery(m, swapQuery)
+                    }
+                    .sortedBy { m -> FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides) }
+            }
+            if (allCandidates.isEmpty()) {
+                Text("No matching machines for \"$swapQuery\"", fontSize = 12.sp, color = c.textSecondary)
+            } else {
+                allCandidates.forEach { m ->
+                    val walk = FloorCatalog.walkingDistanceMeters(step.stationId, m.id, state.floorOverrides)
+                    val alreadyInPlan = m.id in inPlanIds
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.surface2,
+                        border = BorderStroke(1.dp, if (alreadyInPlan) c.teal.copy(alpha = 0.5f) else c.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.swapStepStation(idx, m.id, syncToPartner = applyToPartner) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(m.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+                                    if (alreadyInPlan) {
+                                        Surface(shape = RoundedCornerShape(5.dp), color = c.tealSoft) {
+                                            Text(
+                                                text = "In plan",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = c.teal,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "${m.matrixCode} · Zone ${m.zoneCode} · ${walk}m · ${m.muscleTag} · ${machineLoadBadge(m)}",
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary,
+                                )
+                            }
+                            Text(
+                                if (state.partner.enabled && applyToPartner) "Swap Both" else "Swap",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = c.accent,
+                            )
+                        }
                     }
                 }
             }
