@@ -223,6 +223,10 @@ data class CloudSyncState(
     val lastSyncedAt: Long = 0L,
     val lastError: String = "",
     val driveApiEnableUrl: String = "",
+    val mirrorFolderId: String = "",
+    val mirrorFileId: String = "",
+    val mirrorLastSyncedAt: Long = 0L,
+    val mirrorLastError: String = "",
 )
 
 @Serializable
@@ -449,4 +453,22 @@ data class CloudPayload(
     val deletedHistoryIds: List<String> = emptyList(),
     val history: List<WorkoutHistoryEntry> = emptyList(),
     val wearablePrefs: WearablePrefsState = WearablePrefsState(),
+)
+
+/**
+ * Human- and assistant-readable mirror written to `My Drive / Weights Coach / weights_live_state.json`
+ * via the non-sensitive `drive.file` scope. Includes the active/proposed workout briefing and full
+ * workout history, while intentionally excluding OAuth tokens, Gemini keys, and partner secrets.
+ */
+@Serializable
+data class DriveLiveSnapshot(
+    val schemaVersion: Int = 2,
+    val exportedAt: Long = 0L,
+    val exportedIso: String = "",
+    val accountEmail: String = "",
+    val settings: AppSettings = AppSettings(),
+    val athlete: AthleteProfile = AthleteProfile(),
+    val activeSession: WorkoutSession? = null,
+    val history: List<WorkoutHistoryEntry> = emptyList(),
+    val wearableSummary: HealthSummary? = null,
 )

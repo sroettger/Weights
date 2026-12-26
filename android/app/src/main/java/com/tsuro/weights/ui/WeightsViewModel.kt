@@ -1752,7 +1752,15 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             _syncBusy.value = false
             res.onSuccess { merged ->
                 _state.value = merged
-                if (!silent) showToast("Synced with Google Drive backup")
+                if (!silent) {
+                    val hasMirror = merged.cloudSync.mirrorFileId.isNotBlank() && merged.cloudSync.mirrorLastError.isBlank()
+                    val msg = when {
+                        hasMirror -> "Synced Google Drive backup & live mirror"
+                        merged.cloudSync.mirrorLastError.isNotBlank() -> "Synced backup (mirror: ${merged.cloudSync.mirrorLastError})"
+                        else -> "Synced with Google Drive backup"
+                    }
+                    showToast(msg)
+                }
             }.onFailure { err ->
                 if (!silent) showToast(err.message ?: "Cloud sync failed")
             }
@@ -1770,6 +1778,10 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     email = "",
                     name = "",
                     driveFileId = "",
+                    mirrorFolderId = "",
+                    mirrorFileId = "",
+                    mirrorLastSyncedAt = 0L,
+                    mirrorLastError = "",
                 ),
             ),
         )

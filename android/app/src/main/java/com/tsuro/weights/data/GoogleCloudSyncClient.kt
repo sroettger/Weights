@@ -6,6 +6,7 @@ import com.tsuro.weights.domain.PlannerEngine
 import com.tsuro.weights.model.CloudPayload
 import com.tsuro.weights.model.CloudSyncState
 import com.tsuro.weights.model.DEFAULT_GOOGLE_CLIENT_ID
+import com.tsuro.weights.model.DriveLiveSnapshot
 import com.tsuro.weights.model.FingerTrainingState
 import com.tsuro.weights.model.FriendEntry
 import com.tsuro.weights.model.GITHUB_PAGES_REDIRECT_URI
@@ -87,7 +88,13 @@ class GoogleCloudSyncClient(
 ) {
     companion object {
         const val CLOUD_STATE_FILENAME = "weights_coach_state_v1.json"
-        const val CLOUD_SCOPES = "openid email profile https://www.googleapis.com/auth/drive.appdata"
+        const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        const val DRIVE_MIRROR_FOLDER_NAME = "Weights Coach"
+        const val DRIVE_MIRROR_FILENAME = "weights_live_state.json"
+        const val CLOUD_SCOPES = "openid email profile https://www.googleapis.com/auth/drive.appdata $DRIVE_FILE_SCOPE"
+
+        fun hasDriveFileScope(token: OAuthTokenState?): Boolean =
+            token?.scope?.contains("drive.file", ignoreCase = true) == true
 
         private fun encodeBase64Url(bytes: ByteArray): String =
             Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
@@ -112,6 +119,7 @@ class GoogleCloudSyncClient(
             clientId: String = DEFAULT_GOOGLE_CLIENT_ID,
             loginHint: String = "",
             selectAccount: Boolean = false,
+            forceConsent: Boolean = false,
         ): String {
             val cid = clientId.ifBlank { DEFAULT_GOOGLE_CLIENT_ID }
             val nonce = UUID.randomUUID().toString().replace("-", "").take(18)
@@ -124,8 +132,10 @@ class GoogleCloudSyncClient(
             if (loginHint.isNotBlank() && !selectAccount) {
                 builder.appendQueryParameter("login_hint", loginHint)
             }
-            if (selectAccount) {
-                builder.appendQueryParameter("prompt", "select_account")
+            when {
+                selectAccount && forceConsent -> builder.appendQueryParameter("prompt", "select_account consent")
+                selectAccount -> builder.appendQueryParameter("prompt", "select_account")
+                forceConsent -> builder.appendQueryParameter("prompt", "consent")
             }
             return builder.build().toString()
         }
@@ -388,6 +398,162 @@ class GoogleCloudSyncClient(
             }
         }
 
+    fun buildDriveLiveSnapshot(
+        state: WeightsState,
+        nowMs: Long = System.currentTimeMillis(),
+    ): DriveLiveSnapshot {
+        val realHist = state.history.filter { it.id != "hist_seed_1" }.take(80)
+        return DriveLiveSnapshot(
+            schemaVersion = 2,
+            exportedAt = nowMs,
+            exportedIso = Instant.ofEpochMilli(nowMs).toString(),
+            accountEmail = state.cloudSync.email,
+            settings = state.settings,
+            athlete = state.athlete.copy(
+                fingerTraining = HangboardEngine.normalizeFingerTraining(
+                    state.athlete.fingerTraining,
+                    state.athlete.bodyweightKg,
+                ),
+            ),
+            activeSession = state.activeSession,
+            history = realHist,
+            wearableSummary = state.wearable.googleHealthSummary,
+        )
+    }
+
+    private fun ensureMirrorFolderId(accessToken: String, knownFolderId: String): Result<String> {
+        if (knownFolderId.isNotBlank()) return Result.success(knownFolderId)
+        val q = Uri.encode("name='$DRIVE_MIRROR_FOLDER_NAME' and mimeType='application/vnd.google-apps.folder' and trashed=false")
+        val searchUrl = "https://www.googleapis.com/drive/v3/files?spaces=drive&q=$q&orderBy=modifiedTime%20desc&pageSize=3&fields=files(id,name)"
+        val searchReq = Request.Builder()
+            .url(searchUrl)
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        return runCatching {
+            val existing = http.newCall(searchReq).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Drive mirror folder lookup HTTP ${resp.code}: ${txt.take(160)}")
+                }
+                val obj = WeightsJson.parseToJsonElement(txt).jsonObject
+                obj["files"]?.jsonArray?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+            if (existing.isNotBlank()) return@runCatching existing
+
+            val metaJson = """{"name":"$DRIVE_MIRROR_FOLDER_NAME","mimeType":"application/vnd.google-apps.folder"}"""
+            val createReq = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?fields=id")
+                .post(metaJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            http.newCall(createReq).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Drive mirror folder create HTTP ${resp.code}: ${txt.take(160)}")
+                }
+                val obj = WeightsJson.parseToJsonElement(txt).jsonObject
+                obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    .ifBlank { throw IllegalStateException("Drive mirror folder id missing") }
+            }
+        }
+    }
+
+    private fun findMirrorFileId(accessToken: String, folderId: String): Result<String?> {
+        val q = Uri.encode("name='$DRIVE_MIRROR_FILENAME' and '$folderId' in parents and trashed=false")
+        val url = "https://www.googleapis.com/drive/v3/files?spaces=drive&q=$q&orderBy=modifiedTime%20desc&pageSize=3&fields=files(id,name,modifiedTime)"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Drive mirror lookup HTTP ${resp.code}: ${txt.take(160)}")
+                }
+                val obj = WeightsJson.parseToJsonElement(txt).jsonObject
+                obj["files"]?.jsonArray?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+            }
+        }
+    }
+
+    /**
+     * Mirrors a readable [DriveLiveSnapshot] to `My Drive / Weights Coach / weights_live_state.json`
+     * using the non-sensitive `drive.file` scope. Returns `(folderId, fileId)`.
+     */
+    suspend fun pushDriveLiveMirror(
+        accessToken: String,
+        state: WeightsState,
+        knownFolderId: String = "",
+        knownFileId: String = "",
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val snapshot = buildDriveLiveSnapshot(state)
+            val jsonStr = WeightsJson.encodeToString(snapshot)
+            var folderId = knownFolderId
+            var targetId = knownFileId
+
+            if (targetId.isNotBlank()) {
+                val patchReq = Request.Builder()
+                    .url("https://www.googleapis.com/upload/drive/v3/files/${Uri.encode(targetId)}?uploadType=media&fields=id")
+                    .patch(jsonStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("Authorization", "Bearer $accessToken")
+                    .build()
+                http.newCall(patchReq).execute().use { resp ->
+                    if (resp.isSuccessful) return@runCatching folderId to targetId
+                    if (resp.code != 404) {
+                        throw IllegalStateException("Drive mirror update HTTP ${resp.code}")
+                    }
+                    targetId = ""
+                    folderId = ""
+                }
+            }
+
+            folderId = ensureMirrorFolderId(accessToken, folderId).getOrThrow()
+            targetId = findMirrorFileId(accessToken, folderId).getOrThrow().orEmpty()
+            if (targetId.isNotBlank()) {
+                val patchReq = Request.Builder()
+                    .url("https://www.googleapis.com/upload/drive/v3/files/${Uri.encode(targetId)}?uploadType=media&fields=id")
+                    .patch(jsonStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("Authorization", "Bearer $accessToken")
+                    .build()
+                http.newCall(patchReq).execute().use { resp ->
+                    if (resp.isSuccessful) return@runCatching folderId to targetId
+                    if (resp.code != 404) {
+                        throw IllegalStateException("Drive mirror update HTTP ${resp.code}")
+                    }
+                    targetId = ""
+                }
+            }
+
+            val boundary = "weights_mirror_${System.currentTimeMillis()}"
+            val metaJson = """{"name":"$DRIVE_MIRROR_FILENAME","parents":["$folderId"],"mimeType":"application/json"}"""
+            val multipart = buildString {
+                append("--$boundary\r\n")
+                append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                append(metaJson).append("\r\n")
+                append("--$boundary\r\n")
+                append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                append(jsonStr).append("\r\n")
+                append("--$boundary--")
+            }
+            val createReq = Request.Builder()
+                .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id")
+                .post(multipart.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            http.newCall(createReq).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Drive mirror create HTTP ${resp.code}: ${txt.take(180)}")
+                }
+                val obj = WeightsJson.parseToJsonElement(txt).jsonObject
+                val newId = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                folderId to newId
+            }
+        }
+    }
+
     fun encodePartnerSnapshotJson(
         state: WeightsState,
         nowMs: Long = System.currentTimeMillis(),
@@ -614,6 +780,10 @@ class GoogleCloudSyncClient(
             driveFileId = driveFileId,
             lastSyncedAt = System.currentTimeMillis(),
             lastError = "",
+            mirrorFolderId = baseLocal.cloudSync.mirrorFolderId,
+            mirrorFileId = baseLocal.cloudSync.mirrorFileId,
+            mirrorLastSyncedAt = baseLocal.cloudSync.mirrorLastSyncedAt,
+            mirrorLastError = baseLocal.cloudSync.mirrorLastError,
         )
 
         if (cloudPayload == null) {

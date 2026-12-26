@@ -162,9 +162,10 @@ class WeightsRepository(
 
     suspend fun syncWithGoogleDriveNow(currentState: WeightsState): Result<WeightsState> {
         if (isFirebaseTestLab()) return Result.failure(IllegalStateException("Cloud sync disabled in Firebase Test Lab"))
-        val token = currentState.cloudSync.auth?.accessToken?.takeIf { it.isNotBlank() }
-            ?: readCloudAuthToken()?.accessToken?.takeIf { it.isNotBlank() }
+        val authToken = currentState.cloudSync.auth?.takeIf { it.accessToken.isNotBlank() }
+            ?: readCloudAuthToken()?.takeIf { it.accessToken.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Sign in with Google first"))
+        val token = authToken.accessToken
 
         val seqBeforeSync = currentState.localMutationSeq
         val profile = cloudClient.fetchUserProfile(token)
@@ -182,18 +183,41 @@ class WeightsRepository(
             localState = baseForMerge,
             cloudPayload = cloudPayload,
             userProfile = profile,
-            authToken = readCloudAuthToken(),
+            authToken = authToken,
             driveFileId = fileId,
         )
 
+        val now = System.currentTimeMillis()
         val pushedId = cloudClient.pushCloudState(token, merged, fileId).getOrDefault(fileId)
-        val finalized = merged.copy(
-            cloudSync = merged.cloudSync.copy(
-                driveFileId = pushedId,
-                lastSyncedAt = System.currentTimeMillis(),
-                lastError = "",
-            ),
+        var nextCloudSync = merged.cloudSync.copy(
+            driveFileId = pushedId,
+            lastSyncedAt = now,
+            lastError = "",
         )
+
+        if (GoogleCloudSyncClient.hasDriveFileScope(authToken)) {
+            val mirrorRes = cloudClient.pushDriveLiveMirror(
+                accessToken = token,
+                state = merged,
+                knownFolderId = nextCloudSync.mirrorFolderId,
+                knownFileId = nextCloudSync.mirrorFileId,
+            )
+            nextCloudSync = mirrorRes.fold(
+                onSuccess = { (folderId, mirrorId) ->
+                    nextCloudSync.copy(
+                        mirrorFolderId = folderId,
+                        mirrorFileId = mirrorId,
+                        mirrorLastSyncedAt = now,
+                        mirrorLastError = "",
+                    )
+                },
+                onFailure = { err ->
+                    nextCloudSync.copy(mirrorLastError = err.message.orEmpty().take(120))
+                },
+            )
+        }
+
+        val finalized = merged.copy(cloudSync = nextCloudSync)
         return Result.success(persistState(finalized, touchUpdatedAt = false, enqueueCloudSync = false))
     }
 
@@ -244,11 +268,32 @@ class CloudSyncWorker(
         if (pending.isEmpty()) return Result.success()
 
         val state = repo.loadInitialState()
-        val token = state.cloudSync.auth?.accessToken
+        val auth = state.cloudSync.auth
+        val token = auth?.accessToken
         if (token.isNullOrBlank()) return Result.success()
 
         val pushResult = repo.cloudClient.pushCloudState(token, state, state.cloudSync.driveFileId)
         return if (pushResult.isSuccess) {
+            if (GoogleCloudSyncClient.hasDriveFileScope(auth)) {
+                val mirrorRes = repo.cloudClient.pushDriveLiveMirror(
+                    accessToken = token,
+                    state = state,
+                    knownFolderId = state.cloudSync.mirrorFolderId,
+                    knownFileId = state.cloudSync.mirrorFileId,
+                )
+                mirrorRes.onSuccess { (folderId, mirrorId) ->
+                    val updated = state.copy(
+                        cloudSync = state.cloudSync.copy(
+                            driveFileId = pushResult.getOrDefault(state.cloudSync.driveFileId),
+                            mirrorFolderId = folderId,
+                            mirrorFileId = mirrorId,
+                            mirrorLastSyncedAt = System.currentTimeMillis(),
+                            mirrorLastError = "",
+                        ),
+                    )
+                    repo.persistState(updated, touchUpdatedAt = false, enqueueCloudSync = false)
+                }
+            }
             pending.forEach { db.dao().removeOutbox(it.seqId) }
             Result.success()
         } else {

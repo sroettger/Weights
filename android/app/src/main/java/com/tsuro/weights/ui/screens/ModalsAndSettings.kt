@@ -489,8 +489,9 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("GOOGLE DRIVE APPDATA CLOUD SYNC", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Text("GOOGLE DRIVE CLOUD SYNC & LIVE MIRROR", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
                 val signedIn = !state.cloudSync.auth?.accessToken.isNullOrBlank()
+                val hasMirrorScope = GoogleCloudSyncClient.hasDriveFileScope(state.cloudSync.auth)
                 if (signedIn) {
                     Text(
                         text = "✓ ${state.cloudSync.email.ifBlank { "Google Account Connected" }}",
@@ -498,6 +499,40 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
                         fontSize = 14.sp,
                         color = c.success,
                     )
+                    if (hasMirrorScope) {
+                        val mirrorStatus = when {
+                            state.cloudSync.mirrorLastError.isNotBlank() ->
+                                "⚠ Mirror error: ${state.cloudSync.mirrorLastError}"
+                            state.cloudSync.mirrorLastSyncedAt > 0L ->
+                                "✓ Live mirror: Drive / ${GoogleCloudSyncClient.DRIVE_MIRROR_FOLDER_NAME} / ${GoogleCloudSyncClient.DRIVE_MIRROR_FILENAME}"
+                            else ->
+                                "Live mirror enabled — tap Sync Now to create Drive / ${GoogleCloudSyncClient.DRIVE_MIRROR_FOLDER_NAME} / ${GoogleCloudSyncClient.DRIVE_MIRROR_FILENAME}"
+                        }
+                        Text(
+                            text = mirrorStatus,
+                            fontSize = 11.sp,
+                            color = if (state.cloudSync.mirrorLastError.isNotBlank()) c.warning else c.teal,
+                        )
+                    } else {
+                        Text(
+                            text = "Grant Drive file access once to auto-mirror today's plan & history to Drive / ${GoogleCloudSyncClient.DRIVE_MIRROR_FOLDER_NAME} / ${GoogleCloudSyncClient.DRIVE_MIRROR_FILENAME}.",
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val url = GoogleCloudSyncClient.buildCloudOAuthUrl(
+                                    clientId = state.wearable.googleHealthClientId,
+                                    loginHint = state.cloudSync.email,
+                                    forceConsent = true,
+                                )
+                                launchBrowserOrCustomTab(context, url)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Enable Drive Live Mirror", fontWeight = FontWeight.Bold, color = c.teal)
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { viewModel.syncCloudNow(silent = false) },
@@ -513,7 +548,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
                     }
                 } else {
                     Text(
-                        text = "Sync workouts, calibrated Matrix pin loads, and 8-wk mesocycle with sroettger.github.io/Weights via private Google Drive appDataFolder.",
+                        text = "Sync workouts, calibrated loads, and an auto-updated Drive / ${GoogleCloudSyncClient.DRIVE_MIRROR_FOLDER_NAME} / ${GoogleCloudSyncClient.DRIVE_MIRROR_FILENAME} live mirror.",
                         fontSize = 12.sp,
                         color = c.textSecondary,
                     )

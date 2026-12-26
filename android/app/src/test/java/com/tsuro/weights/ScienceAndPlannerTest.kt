@@ -2171,4 +2171,68 @@ class ScienceAndPlannerTest {
         assertTrue("Digest should stay compact (< 2500 chars), got ${digest.length}", digest.length < 2500)
         assertTrue(digest.contains("m_lat_pull"))
     }
+
+    @Test
+    fun driveLiveMirrorScopeAndSnapshotTest() {
+        assertTrue(com.tsuro.weights.data.GoogleCloudSyncClient.CLOUD_SCOPES.contains("drive.appdata"))
+        assertTrue(com.tsuro.weights.data.GoogleCloudSyncClient.CLOUD_SCOPES.contains("drive.file"))
+
+        val oldTok = com.tsuro.weights.model.OAuthTokenState(
+            accessToken = "tok1",
+            scope = "openid email profile https://www.googleapis.com/auth/drive.appdata",
+        )
+        val newTok = com.tsuro.weights.model.OAuthTokenState(
+            accessToken = "tok2",
+            scope = com.tsuro.weights.data.GoogleCloudSyncClient.CLOUD_SCOPES,
+        )
+        assertFalse(com.tsuro.weights.data.GoogleCloudSyncClient.hasDriveFileScope(oldTok))
+        assertTrue(com.tsuro.weights.data.GoogleCloudSyncClient.hasDriveFileScope(newTok))
+
+        val now = 1_798_276_000_000L
+        val base = WeightsState(
+            cloudSync = com.tsuro.weights.model.CloudSyncState(
+                auth = newTok,
+                sub = "sub_123",
+                email = "stephen@example.com",
+                mirrorFolderId = "folder_abc",
+                mirrorFileId = "file_xyz",
+                mirrorLastSyncedAt = now - 60_000L,
+            ),
+            athlete = AthleteProfile(onboarded = true, name = "Stephen", daysPerWeek = 3),
+            friends = listOf(com.tsuro.weights.model.FriendEntry(id = "f1", name = "Partner", pairSecret = "SUPER_SECRET_KEY")),
+            history = listOf(
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "w1", date = now - 86_400_000L, splitName = "Upper Pull, Push & Core", durationMin = 56, totalSets = 9),
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "hist_seed_1", date = 0L, splitName = "Seed"),
+            ),
+        )
+        val withSession = base.copy(activeSession = PlannerEngine.createDynamicSession(base, nowMs = now))
+        val client = com.tsuro.weights.data.GoogleCloudSyncClient()
+        val snap = client.buildDriveLiveSnapshot(withSession, nowMs = now)
+        assertEquals(2, snap.schemaVersion)
+        assertNotNull("Live mirror must include activeSession", snap.activeSession)
+        assertEquals(1, snap.history.size) // seed excluded
+        val encoded = com.tsuro.weights.model.WeightsJson.encodeToString(
+            com.tsuro.weights.model.DriveLiveSnapshot.serializer(),
+            snap,
+        )
+        assertFalse("Live mirror must not leak OAuth tokens", encoded.contains("tok2"))
+        assertFalse("Live mirror must not leak partner invite secrets", encoded.contains("SUPER_SECRET_KEY"))
+
+        // Same-account merge preserves mirror IDs; switching accounts resets them
+        val mergedSame = client.mergeCloudAndLocalState(
+            localState = withSession,
+            cloudPayload = null,
+            userProfile = com.tsuro.weights.data.GoogleUserProfile("sub_123", "stephen@example.com", "Stephen", ""),
+        )
+        assertEquals("folder_abc", mergedSame.cloudSync.mirrorFolderId)
+        assertEquals("file_xyz", mergedSame.cloudSync.mirrorFileId)
+
+        val mergedOther = client.mergeCloudAndLocalState(
+            localState = withSession,
+            cloudPayload = null,
+            userProfile = com.tsuro.weights.data.GoogleUserProfile("sub_999", "other@example.com", "Other", ""),
+        )
+        assertEquals("", mergedOther.cloudSync.mirrorFolderId)
+        assertEquals("", mergedOther.cloudSync.mirrorFileId)
+    }
 }
