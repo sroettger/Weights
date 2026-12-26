@@ -459,6 +459,8 @@ object PlannerEngine {
         val adaptations = mutableListOf<String>()
         val removed = tw.removedStationIds.toSet()
         val blocked = removed + excludeStationIds
+        val excludedMachines = excludeStationIds.mapNotNull { FloorCatalog.getMachineById(it) }
+        val excludedMovements = excludedMachines.map { it.movement }.toSet()
 
         fun isRecentlyOverloaded(m: GymMachine): Boolean {
             if (hoursSinceLast >= 40.0 || fatiguedMuscles.isEmpty() || isRecovery) return false
@@ -482,20 +484,28 @@ object PlannerEngine {
         val templateMachines = mutableListOf<GymMachine>()
         for (rawId in split.stations) {
             if (rawId in blocked) continue
+            val isExplicitSwap = tw.swaps.containsKey(rawId)
             val preferred = athlete.formNotes[rawId]?.preferSwapId?.takeIf { it.isNotBlank() }
-            val rotated = if (useBlock2Variants && preferred == null && !tw.swaps.containsKey(rawId)) {
+            val rotated = if (useBlock2Variants && preferred == null && !isExplicitSwap) {
                 BLOCK2_VARIANT_MAP[rawId] ?: rawId
             } else {
                 rawId
             }
-            val startId = if (tw.swaps.containsKey(rawId)) rawId else (preferred ?: rotated)
+            val startId = if (isExplicitSwap) rawId else (preferred ?: rotated)
             val resolvedId = resolveSwap(startId)
             if (resolvedId in blocked) continue
             var cand = FloorCatalog.getMachineById(resolvedId) ?: continue
             if (cand.loadType == "cardio") continue
+            // Mid-session rebuilds must never add a second station for a movement already completed today
+            // (e.g., adding Seated Leg Press after 45° Sled Leg Press was already logged).
+            if (!isExplicitSwap && (cand.movement in excludedMovements || templateMachines.any { it.movement == cand.movement })) {
+                continue
+            }
             if (!isJointSafe(cand, activePains)) {
                 val exclude = (templateMachines.map { it.id } + split.stations + blocked).toSet()
+                val usedMoves = templateMachines.map { it.movement }.toSet() + excludedMovements
                 val safeAlt = findSafeAlternative(cand, exclude, activePains)
+                    ?.takeUnless { it.movement in usedMoves && it.movement != cand.movement }
                 if (safeAlt != null) {
                     adaptations += "Swapped ${cand.shortName} → ${safeAlt.shortName} (joint protection)"
                     cand = safeAlt
@@ -519,8 +529,9 @@ object PlannerEngine {
                 val cur = templateMachines[i]
                 if (cur.id !in explicitSwapTargets && isRecentlyOverloaded(cur)) {
                     val usedIds = templateMachines.map { it.id }.toSet() + blocked
-                    val usedMovements = templateMachines.filterIndexed { idx, _ -> idx != i }.map { it.movement }.toSet()
-                    val alreadyHasLeanLeg = templateMachines.filterIndexed { idx, _ -> idx != i }.any { it.tier == "t2_lean_legs" }
+                    val usedMovements = templateMachines.filterIndexed { idx, _ -> idx != i }.map { it.movement }.toSet() + excludedMovements
+                    val alreadyHasLeanLeg = templateMachines.filterIndexed { idx, _ -> idx != i }.any { it.tier == "t2_lean_legs" } ||
+                        excludedMachines.any { it.tier == "t2_lean_legs" }
                     val freshAlt = FloorCatalog.GYM_MACHINES
                         .filter { alt ->
                             alt.loadType != "cardio" &&
@@ -688,6 +699,7 @@ object PlannerEngine {
 
         for (fav in matchingFavorites) {
             if (templateMachines.any { it.id == fav.id } || forcedMachines.any { it.id == fav.id }) continue
+            if (fav.movement in excludedMovements) continue
             val sameMoveIdx = templateMachines.indexOfFirst { m ->
                 m.movement == fav.movement &&
                     m.id !in swappedTargets &&
@@ -697,6 +709,9 @@ object PlannerEngine {
             if (sameMoveIdx >= 0) {
                 templateMachines[sameMoveIdx] = fav
                 adaptations += "Favorite: ${fav.shortName}"
+            } else if (templateMachines.any { it.movement == fav.movement } || forcedMachines.any { it.movement == fav.movement }) {
+                // Another favorite/forced/swapped station already covers this movement pattern (e.g. squat)
+                continue
             } else if (templateMachines.size < 6) {
                 templateMachines += fav
                 adaptations += "Favorite: ${fav.shortName}"
@@ -724,8 +739,9 @@ object PlannerEngine {
 
         // ---- 3. Extras ranked by fit, favorites, focus areas, 7-day muscle deficit & staleness ----
         val baseMachines = templateMachines + forcedMachines
-        val baseMovements = baseMachines.map { it.movement }.toSet()
-        val hasLeanLegCompound = baseMachines.any { it.tier == "t2_lean_legs" }
+        val baseMovements = baseMachines.map { it.movement }.toSet() + excludedMovements
+        val hasLeanLegCompound = baseMachines.any { it.tier == "t2_lean_legs" } ||
+            excludedMachines.any { it.tier == "t2_lean_legs" }
         val templateMuscles = mutableMapOf<String, Double>()
         for (m in baseMachines) {
             for ((k, w) in m.muscles) templateMuscles[k] = max(templateMuscles[k] ?: 0.0, w)
@@ -1442,11 +1458,15 @@ object PlannerEngine {
         }
 
         val keptLiftIds = kept.filter { it.type == "lift" }.map { it.stationId }.toSet()
+        val keptLiftMovements = keptLiftIds.mapNotNull { FloorCatalog.getMachineById(it)?.movement }.toSet()
+        val explicitNewIds = (newTweaks.addedStationIds + newTweaks.swaps.values).toSet()
         val hasWarmup = kept.any { it.type == "warmup" }
         val hasCardio = kept.any { it.type == "cardio" && !isExtCardio(it) }
         val consumed = (estimateSessionSeconds(kept.filterNot { isExtCardio(it) && !it.done }) / 60.0).roundToInt()
+        val effectiveSplitId = newTweaks.splitId?.takeIf { it.isNotBlank() } ?: old.splitId.takeIf { SPLIT_TEMPLATES.containsKey(it) }
         val fresh = createDynamicSession(
             state = state,
+            requestedSplitId = effectiveSplitId,
             nowMs = nowMs,
             tweaks = newTweaks,
             excludeStationIds = keptLiftIds,
@@ -1454,9 +1474,14 @@ object PlannerEngine {
             skipWarmup = hasWarmup,
             skipCardioStep = hasCardio,
         )
+        val filteredFreshSteps = fresh.steps.filter { st ->
+            if (st.type != "lift" || st.stationId in explicitNewIds) return@filter true
+            val move = FloorCatalog.getMachineById(st.stationId)?.movement
+            move == null || move !in keptLiftMovements
+        }
         val keptCore = kept.filterNot { isExtCardio(it) && !it.done }
         val extPending = kept.filter { isExtCardio(it) && !it.done }
-        val merged = keptCore + fresh.steps + extPending
+        val merged = keptCore + filteredFreshSteps + extPending
         val curId = old.steps.getOrNull(old.currentStepIndex)?.id
         val idx = merged.indexOfFirst { it.id == curId && !it.done }.takeIf { it >= 0 }
             ?: merged.indexOfFirst { !it.done }.takeIf { it >= 0 }

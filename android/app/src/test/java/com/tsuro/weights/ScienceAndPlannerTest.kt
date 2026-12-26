@@ -2313,4 +2313,67 @@ class ScienceAndPlannerTest {
         )
         assertEquals("48h after Upper A should keep normal A -> C rotation", "power_vo2", restedSess.splitId)
     }
+
+    @Test
+    fun noDuplicateLegPressOnRebuildOrFavoritesTest() {
+        val now = 1_798_276_464_000L
+        val ath = AthleteProfile(
+            onboarded = true,
+            name = "Stephen",
+            daysPerWeek = 3,
+            targetMinutes = 75,
+            climberMode = false, // even without climber leg cap, never schedule 2 leg presses!
+            sleepHours = 8.0,
+            mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+            favoriteStationIds = listOf("m_leg_press", "m_seated_leg_press"),
+            lifts = ScienceEngine.buildSeedLifts(now),
+        )
+
+        // 1. Even if both leg presses are favorited, a session must contain at most 1 squat/leg-press station
+        val favSess = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = ath),
+            requestedSplitId = "finger_safe_lower",
+            nowMs = now,
+        )
+        val squatCountFav = favSess.steps.count { st ->
+            st.type == "lift" && FloorCatalog.getMachineById(st.stationId)?.movement == "squat"
+        }
+        assertEquals("Session must never schedule two squat/leg-press stations from favorites", 1, squatCountFav)
+
+        // 2. Completing 45° Sled Leg Press mid-session and tweaking duration must NOT inject Seated Leg Press!
+        val baseSess = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = ath.copy(favoriteStationIds = emptyList())),
+            requestedSplitId = "finger_safe_lower",
+            nowMs = now,
+        )
+        assertTrue(baseSess.steps.any { it.stationId == "m_leg_press" })
+        val afterSledDone = baseSess.copy(
+            phase = "active",
+            startedAt = now - 600_000L,
+            steps = baseSess.steps.map { st ->
+                if (st.stationId == "m_leg_press") {
+                    st.copy(done = true, sets = st.sets.map { s -> s.copy(done = true, actualReps = s.targetReps) })
+                } else {
+                    st
+                }
+            },
+        )
+        val rebuilt = PlannerEngine.rebuildPreservingProgress(
+            state = WeightsState(athlete = ath.copy(favoriteStationIds = emptyList()), activeSession = afterSledDone),
+            newTweaks = afterSledDone.tweaks.copy(durationMin = 80),
+            nowMs = now,
+        )
+        val rebuiltLiftIds = rebuilt.steps.filter { it.type == "lift" }.map { it.stationId }
+        val squatStations = rebuiltLiftIds.filter { FloorCatalog.getMachineById(it)?.movement == "squat" }
+        assertEquals(
+            "Mid-session rebuild after m_leg_press must NOT add Seated Leg Press or another squat, got $rebuiltLiftIds",
+            listOf("m_leg_press"),
+            squatStations,
+        )
+
+        // 3. Calf press display name clearly identifies calves instead of looking like a second Seated Leg Press
+        val calf = FloorCatalog.getMachineById("m_calf")!!
+        assertFalse(calf.name.contains("Seated Leg Press", ignoreCase = true))
+        assertTrue(calf.name.contains("Calf", ignoreCase = true))
+    }
 }
