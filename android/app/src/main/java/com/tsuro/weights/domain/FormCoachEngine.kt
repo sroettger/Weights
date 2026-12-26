@@ -378,6 +378,60 @@ object FormCoachEngine {
                 ),
             ),
         ),
+        "m_hanging_leg_raise" to MachineFormGuide(
+            machineId = "m_hanging_leg_raise",
+            pivot = "Posterior pelvic tilt at the top — curl tailbone up toward ribs",
+            steps = listOf(
+                "Hang from Half Rack MG-MR690 bar with shoulders active (pulled slightly down from ears)",
+                "Exhale and curl pelvis/hips UP toward ribs — knees bent for strict control, or straight legs when strong",
+                "Lower smoothly over 2 seconds to dead stop so you never swing with momentum",
+            ),
+            feel = "Lower abs & deep pelvic-control core",
+            avoid = "Only swinging legs to 90° with hip flexors while lower back stays arched",
+            diagramPattern = "core",
+            issues = listOf(
+                FormDiagnosticIssue(
+                    id = "hlr_hip_flexors",
+                    chip = "Feels mostly in hip flexors / thighs",
+                    keywords = listOf("hip", "thigh", "quad", "swing", "grip"),
+                    cause = "Stopping at 90° uses hip flexors without actually flexing the lower spine.",
+                    fixes = listOf(
+                        "Bend knees slightly and focus on rolling your tailbone up toward your belly button",
+                        "Pause 1 second at the top curl and stop all pendulum swing at the bottom",
+                    ),
+                    pinCue = "Curl tailbone up · Pause 1s top · Zero swing",
+                    suggestDropLoad = false,
+                    swapId = "m_decline_reverse_crunch",
+                ),
+            ),
+        ),
+        "m_decline_reverse_crunch" to MachineFormGuide(
+            machineId = "m_decline_reverse_crunch",
+            pivot = "Roll lower back off bench — zero hip-flexor swinging, zero grip fatigue",
+            steps = listOf(
+                "Set adjustable bench MG-A85 to 15–30° incline; lie head-up and lightly hold the top edge behind your head",
+                "Exhale hard and curl pelvis & lower back off the bench (knees toward forehead)",
+                "Unroll slowly vertebra by vertebra; stop lowering before lower back arches off pad",
+            ),
+            feel = "Lower abs (infra-umbilical rectus) with zero finger fatigue",
+            avoid = "Kicking legs up with momentum or letting lower back arch off the bench",
+            diagramPattern = "core",
+            issues = listOf(
+                FormDiagnosticIssue(
+                    id = "drc_back",
+                    chip = "Lower back arches on the way down",
+                    keywords = listOf("back", "arch", "hip", "neck"),
+                    cause = "Lowering legs too far loses posterior pelvic tilt.",
+                    fixes = listOf(
+                        "Keep knees tucked tighter and stop lowering while lower back is still pressed into the bench",
+                        "Drop bench angle slightly flatter until every rep unrolls smoothly",
+                    ),
+                    pinCue = "Keep low back glued · Curl hips off pad · Slow unroll",
+                    suggestDropLoad = false,
+                    swapId = "m_abs_mat",
+                ),
+            ),
+        ),
     )
 
     fun getGuideForMachine(machineId: String): MachineFormGuide {

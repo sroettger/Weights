@@ -518,9 +518,9 @@ class ScienceAndPlannerTest {
     @Test
     fun maneggMotionCompleteCatalogAndVerifiedMatrixStacksAreExact() {
         val machines = FloorCatalog.GYM_MACHINES
-        assertEquals(55, machines.size)
-        assertEquals(55, machines.map { it.id }.toSet().size)
-        assertEquals(47, machines.count { it.loadType != "cardio" })
+        assertEquals(57, machines.size)
+        assertEquals(57, machines.map { it.id }.toSet().size)
+        assertEquals(49, machines.count { it.loadType != "cardio" })
         assertEquals(8, machines.count { it.loadType == "cardio" })
 
         // Every loaded station must produce a non-empty ladder and snap its baseline cleanly
@@ -2588,5 +2588,67 @@ class ScienceAndPlannerTest {
             assertTrue("Expected briefing load ($afterBriefingRow) > before ($beforeBriefingRow)", afterBriefingRow > beforeBriefingRow)
         }
     }
+
+    @Test
+    fun lowerAbsProgrammingAndFingerSafeRotationTest() {
+        val now = 1_798_350_000_000L
+        val hlr = FloorCatalog.getMachineById("m_hanging_leg_raise")
+        val drc = FloorCatalog.getMachineById("m_decline_reverse_crunch")
+        assertNotNull(hlr)
+        assertNotNull(drc)
+        assertEquals("core", hlr!!.movement)
+        assertEquals("core", drc!!.movement)
+        assertEquals("bodyweight", hlr.loadType)
+        assertEquals("bodyweight", drc.loadType)
+
+        // 1. Block 2 (Week 6) Split C (power_vo2) keeps a true lower-ab station (Hanging Leg Raise) instead of Pallof Press
+        val block2Ath = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull", "core"),
+            targetMinutes = 60,
+            sleepHours = 7.5,
+            mesocycle = MesocycleState(week = 6, sessionInWeek = 1, totalCompleted = 14),
+            lifts = ScienceEngine.buildSeedLifts(now),
+        )
+        val block2Power = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = block2Ath),
+            requestedSplitId = "power_vo2",
+            nowMs = now,
+        )
+        val b2Ids = block2Power.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue("Block 2 power_vo2 should schedule Hanging Leg Raise for lower abs, got $b2Ids", "m_hanging_leg_raise" in b2Ids)
+
+        // 2. When fingers joint flag is active in Block 2, Hanging Leg Raise swaps to a zero-grip core station
+        val fingerFlagAth = block2Ath.copy(jointFlags = mapOf("fingers" to now - 12 * 3_600_000L))
+        val fingerPower = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = fingerFlagAth),
+            requestedSplitId = "power_vo2",
+            nowMs = now,
+        )
+        val fpIds = fingerPower.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertFalse("Hanging Leg Raise must be swapped out when fingers are flagged", "m_hanging_leg_raise" in fpIds)
+        assertTrue(
+            "Finger-safe core alternative should still be present on power_vo2, got $fpIds",
+            fpIds.any { FloorCatalog.getMachineById(it)?.movement == "core" },
+        )
+
+        // 3. Core Focus rotates in Decline Reverse Crunch / lower abs on Split A when Ab Crunch & Rotary Torso were done recently
+        val recentUpperAndSides = block2Ath.lifts + mapOf(
+            "m_ab_crunch" to LiftRecord(e1rm = 40.0, lastWorkingKg = 27.0, calibrated = true, lastAt = now - 3 * 86_400_000L),
+            "m_rotary_torso" to LiftRecord(e1rm = 66.0, lastWorkingKg = 50.0, calibrated = true, lastAt = now - 2 * 86_400_000L),
+        )
+        val upperCoreFocus = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = block2Ath.copy(lifts = recentUpperAndSides)),
+            requestedSplitId = "upper_push_pull",
+            nowMs = now,
+        )
+        val upperIds = upperCoreFocus.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue(
+            "Core focus should rotate in lower abs when upper abs & obliques were trained recently, got $upperIds",
+            upperIds.any { it in setOf("m_decline_reverse_crunch", "m_hanging_leg_raise", "m_abs_mat") },
+        )
+    }
 }
+
 

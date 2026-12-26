@@ -683,11 +683,11 @@ object ProgressAnalytics {
     }
 
     private val DIGEST_KEY_STATION_IDS = listOf(
-        "m_lat_pull", "m_pullup", "m_low_row", "m_div_seated_row", "m_face_pull",
+        "m_lat_pull", "m_ultra_lat", "m_pullup", "m_low_row", "m_ultra_row", "m_face_pull",
         "m_chest_press", "m_smith_incline", "m_shoulder_press", "m_butterfly", "m_reverse_fly",
         "m_leg_press", "m_seated_leg_press", "m_perfect_squat", "m_leg_curl", "m_leg_ext",
-        "m_hip_thrust", "m_glute_builder", "m_hip_abduction", "m_lower_back",
-        "m_ab_crunch", "m_rotary_torso", "m_abs_mat", "m_calf",
+        "m_hip_thrust", "m_glute_kickback", "m_hip_abductor", "m_lower_back", "m_back_ext_45", "m_ghd",
+        "m_ab_crunch", "m_rotary_torso", "m_abs_mat", "m_hanging_leg_raise", "m_decline_reverse_crunch", "m_calf",
     )
 
     /**

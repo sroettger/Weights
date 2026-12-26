@@ -145,7 +145,7 @@ object PlannerEngine {
         "m_seated_leg_press" to "m_perfect_squat",
         "m_lower_back" to "m_back_ext_45",
         "m_butterfly" to "m_cable_fly",
-        "m_abs_mat" to "m_func_trainer",
+        "m_abs_mat" to "m_hanging_leg_raise",
     )
 
     fun activePainJoints(athlete: AthleteProfile, nowMs: Long = System.currentTimeMillis()): Set<String> {
@@ -661,16 +661,42 @@ object PlannerEngine {
                 }
             }
 
-            // Core focus -> alternate Ultra Rotary Torso (obliques) when Ab Crunch was trained recently
+            // Core focus -> balance lower abs (Hanging Leg Raise / Decline Reverse Crunch / Hollow Leg Lowers),
+            // obliques & anti-rotation (Rotary Torso / Pallof Press), and upper abs (Ab Crunch)
             if ("core" in athlete.focusAreas) {
+                val lowerAbIds = listOf("m_hanging_leg_raise", "m_decline_reverse_crunch", "m_abs_mat")
+                val noRecentLowerAbs = lowerAbIds.all { daysSinceMachineTrained(athlete, it, nowMs) >= 6.0 }
                 val crunchIdx = templateMachines.indexOfFirst { it.id == "m_ab_crunch" && it.id !in swappedTargets && it.id !in favoriteSet }
-                val rotary = canAutoUse("m_rotary_torso")
-                if (crunchIdx >= 0 && rotary != null &&
-                    daysSinceMachineTrained(athlete, "m_ab_crunch", nowMs) < 5.0 &&
-                    daysSinceMachineTrained(athlete, "m_rotary_torso", nowMs) >= 7.0
-                ) {
-                    templateMachines[crunchIdx] = rotary
-                    focusInjectedIds += rotary.id
+                if (crunchIdx >= 0) {
+                    val crunchRecent = daysSinceMachineTrained(athlete, "m_ab_crunch", nowMs) < 5.0
+                    val obliqueRecent = daysSinceMachineTrained(athlete, "m_rotary_torso", nowMs) < 6.0 ||
+                        daysSinceMachineTrained(athlete, "m_func_trainer", nowMs) < 6.0
+                    val cand = when {
+                        noRecentLowerAbs && (crunchRecent || obliqueRecent) ->
+                            pickStalestCandidate(listOf("m_decline_reverse_crunch", "m_hanging_leg_raise", "m_abs_mat"))
+                        crunchRecent ->
+                            pickStalestCandidate(listOf("m_decline_reverse_crunch", "m_rotary_torso", "m_func_trainer"))
+                        else -> null
+                    }
+                    if (cand != null && daysSinceMachineTrained(athlete, cand.id, nowMs) >= 6.0) {
+                        templateMachines[crunchIdx] = cand
+                        focusInjectedIds += cand.id
+                    }
+                } else {
+                    // On lower-ab template slots (Split C / Lower B), rotate fresh lower-ab variants if recently trained
+                    val lowerAbIdx = templateMachines.indexOfFirst {
+                        it.id in lowerAbIds && it.id !in swappedTargets && it.id !in favoriteSet
+                    }
+                    if (lowerAbIdx >= 0) {
+                        val curLower = templateMachines[lowerAbIdx]
+                        if (daysSinceMachineTrained(athlete, curLower.id, nowMs) < 5.0) {
+                            val altLower = pickStalestCandidate(lowerAbIds.filter { it != curLower.id })
+                            if (altLower != null && daysSinceMachineTrained(athlete, altLower.id, nowMs) >= 6.0) {
+                                templateMachines[lowerAbIdx] = altLower
+                                focusInjectedIds += altLower.id
+                            }
+                        }
+                    }
                 }
             }
 
