@@ -22,6 +22,8 @@ import com.tsuro.weights.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
@@ -37,6 +39,10 @@ class SoundAndHaptics(private val context: Context) {
 
     init {
         createNotificationChannel()
+    }
+
+    fun release() {
+        audioScope.cancel()
     }
 
     private fun createNotificationChannel() {
@@ -92,7 +98,8 @@ class SoundAndHaptics(private val context: Context) {
      */
     private fun playToneSequence(notes: List<Triple<Double, Int, Int>>) {
         audioScope.launch {
-            runCatching {
+            var track: AudioTrack? = null
+            try {
                 val totalMs = notes.maxOf { it.second + it.third } + 30
                 val totalSamples = (SAMPLE_RATE * totalMs) / 1000
                 val pcm = ShortArray(totalSamples)
@@ -114,7 +121,7 @@ class SoundAndHaptics(private val context: Context) {
                 }
 
                 val byteCount = pcm.size * 2
-                val track = AudioTrack.Builder()
+                val built = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
@@ -131,12 +138,21 @@ class SoundAndHaptics(private val context: Context) {
                     .setBufferSizeInBytes(byteCount.coerceAtLeast(2048))
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
+                track = built
+                if (built.state != AudioTrack.STATE_INITIALIZED) return@launch
 
-                track.write(pcm, 0, pcm.size)
-                track.play()
-                Thread.sleep((totalMs + 40).toLong())
-                track.stop()
-                track.release()
+                built.write(pcm, 0, pcm.size)
+                built.play()
+                delay((totalMs + 40).toLong())
+            } catch (_: Throwable) {
+                // Best-effort non-fatal audio chime
+            } finally {
+                track?.let { t ->
+                    runCatching {
+                        if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
+                    }
+                    runCatching { t.release() }
+                }
             }
         }
     }

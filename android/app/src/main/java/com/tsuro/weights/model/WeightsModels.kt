@@ -30,6 +30,7 @@ data class WeightsState(
     val updatedAt: Long = 0L,
     val localMutationSeq: Long = 0L,
     val deletedHistoryIds: List<String> = emptyList(),
+    val deletedFriendSecrets: List<String> = emptyList(),
     val floorOverrides: Map<String, FloorOverride> = emptyMap(),
     val activeSession: WorkoutSession? = null,
     val history: List<WorkoutHistoryEntry> = emptyList(),
@@ -311,11 +312,18 @@ data class WorkoutSession(
     val feedbackNote: String = "",
     val steps: List<WorkoutStep> = emptyList(),
     val bpmSamples: List<Int> = emptyList(),
+    val hrSamples: List<TimedHrSample> = emptyList(),
     val activeGroupSecret: String? = null,
     val planRevision: Long = 0L,
     val planChangeOrigin: String = "",
     val planChangeNote: String = "",
     val tweaks: SessionTweaks = SessionTweaks(),
+)
+
+@Serializable
+data class TimedHrSample(
+    val timestampMs: Long = 0L,
+    val bpm: Int = 0,
 )
 
 /**
@@ -361,6 +369,7 @@ data class WorkoutStep(
     val setup: String = "",
     val cue: String = "",
     val durationSec: Int = 300,
+    val completedActualSec: Int? = null,
     val cardioMode: String = "zone2", // "warmup" | "zone2" | "vo2_4x3"
     val targetHrZone: String = "Z2",
     val cardioHrTrace: List<CardioHrPoint> = emptyList(),
@@ -436,6 +445,7 @@ data class TimerState(
     val running: Boolean = false,
     val paused: Boolean = false,
     val mode: String = "rest", // "rest" | "warmup" | "cardio"
+    val stepId: String = "",
     val startedAt: Long? = null,
     val durationSec: Int = 120,
     val endTime: Long? = null,
@@ -457,6 +467,7 @@ data class CloudPayload(
     val floorOverrides: Map<String, FloorOverride> = emptyMap(),
     val friends: List<FriendEntry> = emptyList(),
     val deletedHistoryIds: List<String> = emptyList(),
+    val deletedFriendSecrets: List<String> = emptyList(),
     val history: List<WorkoutHistoryEntry> = emptyList(),
     val wearablePrefs: WearablePrefsState = WearablePrefsState(),
 )

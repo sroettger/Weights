@@ -1,5 +1,6 @@
 package com.tsuro.weights.hardware
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -13,12 +14,15 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.round
@@ -77,6 +82,7 @@ class MotherboardBleManager(private val context: Context) {
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         const val PACKET_HEX_LEN = 32
+        private const val MAX_RX_BUFFER_BYTES = 4096
 
         val DEFAULT_LINEAR_CALIBRATION: List<List<CalibrationRow>> = List(3) {
             listOf(
@@ -94,7 +100,8 @@ class MotherboardBleManager(private val context: Context) {
             var s = sample.toDouble()
             if (s < zeroCalibration) {
                 sign = -1.0
-                s = -s
+                // Mirror symmetrically around zeroCalibration so non-zero ADC baselines interpolate accurately
+                s = zeroCalibration + (zeroCalibration - s)
             }
             var finalKg = 0.0
             var matched = false
@@ -148,7 +155,7 @@ class MotherboardBleManager(private val context: Context) {
             for (i in 0..2) {
                 val off = 4 + 3 * i
                 var raw = bytes[off] or (bytes[off + 1] shl 8) or (bytes[off + 2] shl 16)
-                if (raw >= 0x7FFFFF) {
+                if (raw >= 0x800000) {
                     raw -= 0x1000000
                 }
                 val calRows = calibrationData.getOrNull(i)?.takeIf { it.size >= 2 }
@@ -189,21 +196,27 @@ class MotherboardBleManager(private val context: Context) {
     val live: StateFlow<MotherboardSnapshot> = _live.asStateFlow()
 
     private val gattOpMutex = Mutex()
-    private var activeGatt: BluetoothGatt? = null
-    private var uartTxChar: BluetoothGattCharacteristic? = null
-    private var ledRedChar: BluetoothGattCharacteristic? = null
-    private var ledGreenChar: BluetoothGattCharacteristic? = null
+    private val stateLock = Any()
+    private val connectingFromScan = AtomicBoolean(false)
 
-    private var pendingDescriptorDeferred: CompletableDeferred<Boolean>? = null
-    private var pendingWriteDeferred: CompletableDeferred<Boolean>? = null
-    private var pendingReadDeferred: CompletableDeferred<ByteArray?>? = null
-    private var calibrationReadyDeferred: CompletableDeferred<Unit>? = null
+    @Volatile private var activeGatt: BluetoothGatt? = null
+    @Volatile private var uartTxChar: BluetoothGattCharacteristic? = null
+    @Volatile private var ledRedChar: BluetoothGattCharacteristic? = null
+    @Volatile private var ledGreenChar: BluetoothGattCharacteristic? = null
+
+    @Volatile private var pendingDescriptorDeferred: CompletableDeferred<Boolean>? = null
+    @Volatile private var pendingWriteDeferred: CompletableDeferred<Boolean>? = null
+    @Volatile private var pendingReadDeferred: CompletableDeferred<ByteArray?>? = null
+    @Volatile private var calibrationReadyDeferred: CompletableDeferred<Unit>? = null
     private var calibrationQuietJob: Job? = null
+    private var bootstrapJob: Job? = null
+    private var ledJob: Job? = null
+    private var connectTimeoutJob: Job? = null
 
     private var scanCallback: ScanCallback? = null
     private var scanJob: Job? = null
 
-    private var readingCalibration = false
+    @Volatile private var readingCalibration = false
     private val calibrationData: Array<MutableList<CalibrationRow>> = Array(3) { mutableListOf() }
     private var tareOffsets = DoubleArray(3)
     private val autoTareSamples = mutableListOf<DoubleArray>()
@@ -213,6 +226,15 @@ class MotherboardBleManager(private val context: Context) {
 
     private fun adapter(): BluetoothAdapter? =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    private fun hasBlePermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun connect() {
@@ -226,8 +248,16 @@ class MotherboardBleManager(private val context: Context) {
             )
             return
         }
+        if (!hasBlePermissions()) {
+            _live.value = MotherboardSnapshot(
+                status = "disconnected",
+                errorMessage = "Grant Nearby Devices / Bluetooth permissions to pair Griptonite Motherboard.",
+            )
+            return
+        }
 
         val savedMac = blePrefs.getString("motherboard_mac", null)?.trim().orEmpty()
+        connectingFromScan.set(false)
         _live.value = MotherboardSnapshot(status = "connecting", deviceName = "Motherboard")
 
         val cb = object : ScanCallback() {
@@ -240,7 +270,7 @@ class MotherboardBleManager(private val context: Context) {
                     advName?.contains("Griptonite", ignoreCase = true) == true
                 val matchesAnonymousNus = advName.isNullOrBlank() && hasNusUuid
 
-                if (matchesSavedMac || matchesName || matchesAnonymousNus) {
+                if ((matchesSavedMac || matchesName || matchesAnonymousNus) && connectingFromScan.compareAndSet(false, true)) {
                     stopScan()
                     blePrefs.edit().putString("motherboard_mac", dev.address).apply()
                     connectGatt(dev, advName)
@@ -293,38 +323,68 @@ class MotherboardBleManager(private val context: Context) {
             ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: "Motherboard"
 
-        rxByteBuffer.clear()
-        autoTareSamples.clear()
-        autoTareDone = false
-        tareOffsets = DoubleArray(3)
-        readingCalibration = false
+        synchronized(rxByteBuffer) { rxByteBuffer.clear() }
+        synchronized(stateLock) {
+            autoTareSamples.clear()
+            autoTareDone = false
+            tareOffsets = DoubleArray(3)
+            readingCalibration = false
+        }
 
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    gatt.discoverServices()
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    if (activeGatt !== gatt) {
+                        runCatching { gatt.disconnect() }
+                        runCatching { gatt.close() }
+                        return
+                    }
+                    runCatching { gatt.discoverServices() }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     runCatching { gatt.close() }
-                    if (activeGatt === gatt) {
+                    val wasActive = activeGatt === gatt
+                    if (wasActive) {
                         activeGatt = null
                         uartTxChar = null
                         ledRedChar = null
                         ledGreenChar = null
+                        connectTimeoutJob?.cancel()
+                        bootstrapJob?.cancel()
+                        pendingDescriptorDeferred?.complete(false)
+                        pendingWriteDeferred?.complete(false)
+                        pendingReadDeferred?.complete(null)
+                        calibrationReadyDeferred?.complete(Unit)
                     }
-                    scope.launch {
-                        if (_live.value.status != "simulating") {
-                            _live.value = MotherboardSnapshot(status = "disconnected")
+                    if (wasActive) {
+                        val errMsg = when {
+                            status == 133 -> "Bluetooth GATT error 133 connecting to $name — pull board to wake & tap Connect again."
+                            status != BluetoothGatt.GATT_SUCCESS && _live.value.status == "connecting" ->
+                                "Could not connect to $name (GATT status $status) — try again."
+                            else -> ""
+                        }
+                        scope.launch {
+                            if (_live.value.status != "simulating") {
+                                _live.value = MotherboardSnapshot(status = "disconnected", errorMessage = errMsg)
+                            }
                         }
                     }
                 }
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (activeGatt !== gatt) return
                 val svc = gatt.getService(UART_SERVICE)
                 val rx = svc?.getCharacteristic(UART_RX)
                 val tx = svc?.getCharacteristic(UART_TX)
                 if (status != BluetoothGatt.GATT_SUCCESS || rx == null || tx == null) {
-                    gatt.disconnect()
+                    connectTimeoutJob?.cancel()
+                    scope.launch {
+                        _live.value = MotherboardSnapshot(
+                            status = "disconnected",
+                            errorMessage = "$name UART service unavailable (status $status) — wake board and reconnect.",
+                        )
+                    }
+                    runCatching { gatt.disconnect() }
                     return
                 }
                 uartTxChar = tx
@@ -333,7 +393,8 @@ class MotherboardBleManager(private val context: Context) {
                 ledGreenChar = ledSvc?.getCharacteristic(LED_GREEN)
                 val battChar = gatt.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_LEVEL)
 
-                scope.launch {
+                bootstrapJob?.cancel()
+                bootstrapJob = scope.launch {
                     bootstrapMotherboardSession(gatt, name, rx, tx, battChar)
                 }
             }
@@ -343,6 +404,7 @@ class MotherboardBleManager(private val context: Context) {
                 descriptor: BluetoothGattDescriptor,
                 status: Int,
             ) {
+                if (activeGatt !== gatt) return
                 pendingDescriptorDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
@@ -351,6 +413,7 @@ class MotherboardBleManager(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int,
             ) {
+                if (activeGatt !== gatt) return
                 pendingWriteDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
@@ -360,7 +423,8 @@ class MotherboardBleManager(private val context: Context) {
                 value: ByteArray,
                 status: Int,
             ) {
-                pendingReadDeferred?.complete(if (status == BluetoothGatt.GATT_SUCCESS) value else null)
+                if (activeGatt !== gatt) return
+                pendingReadDeferred?.complete(if (status == BluetoothGatt.GATT_SUCCESS) value.clone() else null)
             }
 
             @Deprecated("Deprecated in API 33")
@@ -370,9 +434,10 @@ class MotherboardBleManager(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int,
             ) {
+                if (activeGatt !== gatt) return
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                     pendingReadDeferred?.complete(
-                        if (status == BluetoothGatt.GATT_SUCCESS) characteristic.value else null,
+                        if (status == BluetoothGatt.GATT_SUCCESS) characteristic.value?.clone() else null,
                     )
                 }
             }
@@ -382,8 +447,8 @@ class MotherboardBleManager(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
                 value: ByteArray,
             ) {
-                if (characteristic.uuid == UART_RX) {
-                    onUartBytes(value)
+                if (activeGatt === gatt && characteristic.uuid == UART_RX) {
+                    onUartBytes(value.clone())
                 }
             }
 
@@ -393,13 +458,36 @@ class MotherboardBleManager(private val context: Context) {
                 gatt: BluetoothGatt,
                 characteristic: BluetoothGattCharacteristic,
             ) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && characteristic.uuid == UART_RX) {
-                    characteristic.value?.let { onUartBytes(it) }
+                if (activeGatt === gatt && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && characteristic.uuid == UART_RX) {
+                    characteristic.value?.clone()?.let { onUartBytes(it) }
                 }
             }
         }
 
-        activeGatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        val gatt = runCatching {
+            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        }.getOrNull()
+        if (gatt == null) {
+            _live.value = MotherboardSnapshot(
+                status = "disconnected",
+                errorMessage = "Could not open GATT link to $name.",
+            )
+            return
+        }
+        activeGatt = gatt
+
+        // Guard against silent Android BLE connect hangs (e.g. board went to sleep between scan & connect)
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = scope.launch {
+            delay(12_000L)
+            if (activeGatt === gatt && _live.value.status == "connecting") {
+                disconnect()
+                _live.value = MotherboardSnapshot(
+                    status = "disconnected",
+                    errorMessage = "Timed out connecting to $name — pull/tap the board to wake it and retry.",
+                )
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -413,40 +501,39 @@ class MotherboardBleManager(private val context: Context) {
     ) {
         // 1. Enable UART_RX notifications and wait for CCCD descriptor write completion
         val notifyOk = gattOpMutex.withLock {
+            if (activeGatt !== gatt) return@withLock false
             gatt.setCharacteristicNotification(rx, true)
             val desc = rx.getDescriptor(CCCD_UUID) ?: return@withLock true
             val def = CompletableDeferred<Boolean>()
             pendingDescriptorDeferred = def
-            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(desc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
-            } else {
-                desc.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                gatt.writeDescriptor(desc)
-            }
-            if (!started) {
-                pendingDescriptorDeferred = null
-                false
-            } else {
-                withTimeoutOrNull(2500L) { def.await() } ?: false
+            try {
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeDescriptor(desc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
+                } else {
+                    desc.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    gatt.writeDescriptor(desc)
+                }
+                if (!started) false else (withTimeoutOrNull(2500L) { def.await() } ?: false)
+            } finally {
+                if (pendingDescriptorDeferred === def) pendingDescriptorDeferred = null
             }
         }
-        if (!notifyOk) {
-            gatt.disconnect()
+        if (!notifyOk || activeGatt !== gatt) {
+            runCatching { gatt.disconnect() }
             return
         }
 
         // 2. Optional Battery Level read
         var battPct: Int? = null
-        if (battChar != null) {
+        if (battChar != null && activeGatt === gatt) {
             val battBytes = gattOpMutex.withLock {
                 val def = CompletableDeferred<ByteArray?>()
                 pendingReadDeferred = def
-                val started = gatt.readCharacteristic(battChar)
-                if (!started) {
-                    pendingReadDeferred = null
-                    null
-                } else {
-                    withTimeoutOrNull(1200L) { def.await() }
+                try {
+                    val started = gatt.readCharacteristic(battChar)
+                    if (!started) null else withTimeoutOrNull(1200L) { def.await() }
+                } finally {
+                    if (pendingReadDeferred === def) pendingReadDeferred = null
                 }
             }
             if (battBytes != null && battBytes.isNotEmpty()) {
@@ -455,19 +542,29 @@ class MotherboardBleManager(private val context: Context) {
         }
 
         // 3. Request factory piecewise calibration table ('C') if not already loaded
-        if (calibrationData.any { it.size < 2 }) {
-            calibrationData.forEach { it.clear() }
+        val needsCal = synchronized(stateLock) { calibrationData.any { it.size < 2 } }
+        if (needsCal && activeGatt === gatt) {
             val calDef = CompletableDeferred<Unit>()
-            calibrationReadyDeferred = calDef
-            readingCalibration = true
-            writeCharacteristicBytes(gatt, tx, "C".toByteArray(StandardCharsets.US_ASCII))
-            withTimeoutOrNull(1600L) { calDef.await() }
-            readingCalibration = false
-            calibrationReadyDeferred = null
-            calibrationQuietJob?.cancel()
+            synchronized(stateLock) {
+                calibrationData.forEach { it.clear() }
+                calibrationReadyDeferred = calDef
+                readingCalibration = true
+            }
+            try {
+                writeCharacteristicBytes(gatt, tx, "C".toByteArray(StandardCharsets.US_ASCII))
+                withTimeoutOrNull(1600L) { calDef.await() }
+            } finally {
+                synchronized(stateLock) {
+                    readingCalibration = false
+                    if (calibrationReadyDeferred === calDef) calibrationReadyDeferred = null
+                }
+                calibrationQuietJob?.cancel()
+            }
         }
 
-        val hasFactoryCal = calibrationData.all { it.size >= 2 }
+        if (activeGatt !== gatt) return
+        connectTimeoutJob?.cancel()
+        val hasFactoryCal = synchronized(stateLock) { calibrationData.all { it.size >= 2 } }
         _live.value = MotherboardSnapshot(
             status = "connected",
             deviceName = name,
@@ -486,30 +583,34 @@ class MotherboardBleManager(private val context: Context) {
         characteristic: BluetoothGattCharacteristic,
         bytes: ByteArray,
     ): Boolean = gattOpMutex.withLock {
+        if (activeGatt !== gatt) return@withLock false
         val def = CompletableDeferred<Boolean>()
         pendingWriteDeferred = def
-        val writeType = if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        } else {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        }
-        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(characteristic, bytes, writeType) == BluetoothGatt.GATT_SUCCESS
-        } else {
-            characteristic.writeType = writeType
-            characteristic.value = bytes
-            gatt.writeCharacteristic(characteristic)
-        }
-        if (!started) {
-            pendingWriteDeferred = null
-            false
-        } else {
-            withTimeoutOrNull(800L) { def.await() } ?: false
+        try {
+            val writeType = if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            }
+            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(characteristic, bytes, writeType) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                characteristic.writeType = writeType
+                characteristic.value = bytes
+                gatt.writeCharacteristic(characteristic)
+            }
+            if (!started) false else (withTimeoutOrNull(800L) { def.await() } ?: false)
+        } finally {
+            if (pendingWriteDeferred === def) pendingWriteDeferred = null
         }
     }
 
     private fun onUartBytes(bytes: ByteArray) {
+        val lines = mutableListOf<String>()
         synchronized(rxByteBuffer) {
+            if (rxByteBuffer.size + bytes.size > MAX_RX_BUFFER_BYTES) {
+                rxByteBuffer.clear()
+            }
             for (b in bytes) rxByteBuffer.add(b)
             while (true) {
                 val lfIdx = rxByteBuffer.indexOf(10.toByte())
@@ -518,54 +619,68 @@ class MotherboardBleManager(private val context: Context) {
                 rxByteBuffer.subList(0, lfIdx + 1).clear()
                 val line = String(lineBytes, StandardCharsets.UTF_8).trimEnd('\r').trim()
                 if (line.isNotEmpty()) {
-                    handleUartLine(line)
+                    lines += line
                 }
             }
         }
+        lines.forEach { handleUartLine(it) }
     }
 
     private fun handleUartLine(line: String) {
         if (line.length == PACKET_HEX_LEN && line.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
-            val calSnapshot = calibrationData.map { it.toList() }
-            val rawFrame = parseHexPacket(line, calSnapshot, DoubleArray(3)) ?: return
-            lastRawCells = rawFrame.rawForces
+            val calSnapshot: List<List<CalibrationRow>>
+            val tareSnapshot: DoubleArray
+            synchronized(stateLock) {
+                calSnapshot = calibrationData.map { it.toList() }
+                val rawFrame = parseHexPacket(line, calSnapshot, DoubleArray(3)) ?: return
+                lastRawCells = rawFrame.rawForces.copyOf()
 
-            // Conditional auto-tare on first 6 unloaded frames (< 4.5 kg raw total)
-            if (!autoTareDone) {
-                val rawSum = rawFrame.rawForces[0] + rawFrame.rawForces[1] + rawFrame.rawForces[2]
-                if (abs(rawSum) < 4.5) {
-                    autoTareSamples += rawFrame.rawForces.copyOf()
-                    if (autoTareSamples.size >= 6) {
-                        val n = autoTareSamples.size.toDouble()
-                        tareOffsets = DoubleArray(3) { k ->
-                            autoTareSamples.sumOf { it[k] } / n
+                // Conditional auto-tare on first 6 unloaded frames (< 4.5 kg raw total)
+                if (!autoTareDone) {
+                    val rawSum = rawFrame.rawForces[0] + rawFrame.rawForces[1] + rawFrame.rawForces[2]
+                    if (abs(rawSum) < 4.5) {
+                        autoTareSamples += rawFrame.rawForces.copyOf()
+                        if (autoTareSamples.size >= 6) {
+                            val n = autoTareSamples.size.toDouble()
+                            tareOffsets = DoubleArray(3) { k ->
+                                autoTareSamples.sumOf { it[k] } / n
+                            }
+                            autoTareDone = true
                         }
+                    } else {
                         autoTareDone = true
                     }
-                } else {
-                    autoTareDone = true
                 }
+                tareSnapshot = tareOffsets.copyOf()
             }
 
-            val calibratedFrame = parseHexPacket(line, calSnapshot, tareOffsets) ?: return
+            val calibratedFrame = parseHexPacket(line, calSnapshot, tareSnapshot) ?: return
             scope.launch {
-                _live.value = _live.value.copy(
-                    status = "connected",
-                    totalKg = calibratedFrame.totalKg,
-                    leftKg = calibratedFrame.leftKg,
-                    rightKg = calibratedFrame.rightKg,
-                    leftPct = calibratedFrame.leftPct,
-                )
+                if (activeGatt != null) {
+                    _live.value = _live.value.copy(
+                        status = "connected",
+                        totalKg = calibratedFrame.totalKg,
+                        leftKg = calibratedFrame.leftKg,
+                        rightKg = calibratedFrame.rightKg,
+                        leftPct = calibratedFrame.leftPct,
+                    )
+                }
             }
         } else if (readingCalibration) {
             val parsedCal = parseCalibrationLine(line) ?: return
             val (sensorIdx, row) = parsedCal
-            calibrationData[sensorIdx].add(row)
-            if (calibrationData.all { it.size >= 2 }) {
-                calibrationQuietJob?.cancel()
-                calibrationQuietJob = scope.launch {
-                    delay(90L)
-                    calibrationReadyDeferred?.complete(Unit)
+            val allReady = synchronized(stateLock) {
+                if (!readingCalibration) return
+                calibrationData[sensorIdx].add(row)
+                calibrationData.all { it.size >= 2 }
+            }
+            if (allReady) {
+                scope.launch {
+                    calibrationQuietJob?.cancel()
+                    calibrationQuietJob = launch {
+                        delay(90L)
+                        calibrationReadyDeferred?.complete(Unit)
+                    }
                 }
             }
         }
@@ -588,15 +703,18 @@ class MotherboardBleManager(private val context: Context) {
             "orange" -> byteArrayOf(0x01) to byteArrayOf(0x01)
             else -> byteArrayOf(0x00) to byteArrayOf(0x00)
         }
-        scope.launch {
+        ledJob?.cancel()
+        ledJob = scope.launch {
             writeCharacteristicBytes(gatt, rChar, rByte)
             writeCharacteristicBytes(gatt, gChar, gByte)
         }
     }
 
     fun zeroTare() {
-        tareOffsets = lastRawCells.copyOf()
-        autoTareDone = true
+        synchronized(stateLock) {
+            tareOffsets = lastRawCells.copyOf()
+            autoTareDone = true
+        }
         _live.value = _live.value.copy(totalKg = 0.0, leftKg = 0.0, rightKg = 0.0, leftPct = 50)
     }
 
@@ -617,11 +735,23 @@ class MotherboardBleManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun disconnect() {
         stopScan()
+        connectingFromScan.set(false)
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
+        bootstrapJob?.cancel()
+        bootstrapJob = null
+        ledJob?.cancel()
+        ledJob = null
         calibrationQuietJob?.cancel()
+        calibrationQuietJob = null
         pendingDescriptorDeferred?.complete(false)
+        pendingDescriptorDeferred = null
         pendingWriteDeferred?.complete(false)
+        pendingWriteDeferred = null
         pendingReadDeferred?.complete(null)
+        pendingReadDeferred = null
         calibrationReadyDeferred?.complete(Unit)
+        calibrationReadyDeferred = null
 
         val gatt = activeGatt
         activeGatt = null
@@ -633,5 +763,10 @@ class MotherboardBleManager(private val context: Context) {
             runCatching { it.close() }
         }
         _live.value = MotherboardSnapshot(status = "disconnected")
+    }
+
+    fun release() {
+        disconnect()
+        scope.cancel()
     }
 }

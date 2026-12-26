@@ -127,7 +127,7 @@ fun WeightsModalRouter(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { viewModel.dismissAllModals() },
+        onDismissRequest = { viewModel.closeModal() },
         sheetState = sheetState,
         containerColor = c.bg,
         contentColor = c.text,
@@ -144,16 +144,31 @@ fun WeightsModalRouter(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (fromSettings && modalName != "settings") {
-                        TextButton(onClick = { viewModel.closeModal() }) {
-                            Text("‹ Settings", color = c.accent, fontWeight = FontWeight.Bold)
+                        TextButton(
+                            onClick = { viewModel.closeModal() },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) {
+                            Text("‹ Settings", color = c.accent, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
-                    Text(title, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = c.text)
+                    Text(
+                        text = title,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
                 TextButton(onClick = { viewModel.dismissAllModals() }) {
-                    Text("Done", color = c.textSecondary, fontWeight = FontWeight.Bold)
+                    Text("Done", color = c.textSecondary, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
             HorizontalDivider(color = c.border)
@@ -196,8 +211,11 @@ private fun PreWorkoutCheckinSheet(state: WeightsState, viewModel: WeightsViewMo
     val nowMs = System.currentTimeMillis()
     val activePartnerSnap = remember(partnerSnaps, state.partner) {
         val fresh = partnerSnaps.filter { nowMs - it.timestampMs < 45 * 60_000L }
-        fresh.firstOrNull { state.partner.pairSecret.isNotBlank() && it.pairSecret == state.partner.pairSecret }
-            ?: fresh.maxByOrNull { it.timestampMs }
+        if (state.partner.pairSecret.isNotBlank()) {
+            fresh.firstOrNull { it.pairSecret == state.partner.pairSecret }
+        } else {
+            fresh.maxByOrNull { it.timestampMs }
+        }
     }
     val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
     val mySetCounts = remember(sess.steps) {
@@ -223,6 +241,7 @@ private fun PreWorkoutCheckinSheet(state: WeightsState, viewModel: WeightsViewMo
         )
     }
     val initialDur: Int? = remember(sess.id, tw.durationMin) { tw.durationMin }
+    val initialEffectiveDur = initialDur ?: sess.durationTargetMin
     var selectedDurationMin by remember(sess.id, tw.durationMin) { mutableStateOf<Int?>(initialDur) }
     var cardioChoice by remember(sess.id) {
         mutableStateOf(
@@ -248,7 +267,7 @@ private fun PreWorkoutCheckinSheet(state: WeightsState, viewModel: WeightsViewMo
 
     val effectiveTimeChip = selectedDurationMin ?: sess.durationTargetMin
     val hasChanges = skipDeload ||
-        selectedDurationMin != initialDur ||
+        effectiveTimeChip != initialEffectiveDur ||
         energyMode != (if (tw.tired) "tired" else if (tw.feelStrong) "strong" else "normal") ||
         cardioChoice != (if (tw.skipCardio) "skip" else tw.cardioMode ?: "auto") ||
         selectedJoints.toSet() != tw.avoidJoints.toSet() ||
@@ -523,8 +542,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
                         )
                         OutlinedButton(
                             onClick = {
-                                val url = GoogleCloudSyncClient.buildCloudOAuthUrl(
-                                    clientId = state.wearable.googleHealthClientId,
+                                val url = viewModel.buildCloudOAuthUrl(
                                     loginHint = state.cloudSync.email,
                                     forceConsent = true,
                                 )
@@ -556,9 +574,7 @@ private fun SettingsHubSheet(state: WeightsState, viewModel: WeightsViewModel) {
                     )
                     Button(
                         onClick = {
-                            val url = GoogleCloudSyncClient.buildCloudOAuthUrl(
-                                clientId = state.wearable.googleHealthClientId,
-                            )
+                            val url = viewModel.buildCloudOAuthUrl()
                             launchBrowserOrCustomTab(context, url)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
@@ -1459,7 +1475,15 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
     val step = sess.steps.getOrNull(idx) ?: return
     val currentMachine = FloorCatalog.getMachineById(step.stationId)
     val isCardioStep = step.type == "cardio" || step.type == "warmup" || currentMachine?.loadType == "cardio"
-    val proposals = remember(state, idx) { PlannerEngine.buildStationSwapProposals(state, idx) }
+    val proposals = remember(
+        sess.id,
+        step.stationId,
+        sess.tweaks,
+        sess.busyIds,
+        state.athlete.jointFlags,
+        state.athlete.favoriteStationIds,
+        idx,
+    ) { PlannerEngine.buildStationSwapProposals(state, idx) }
     val proposalById = remember(proposals) { proposals.associateBy { it.machine.id } }
     val recommendedIds = remember(proposals) { proposals.map { it.machine.id }.toSet() }
     val inPlanIds = remember(sess.steps) { sess.steps.map { it.stationId }.toSet() }
@@ -1971,7 +1995,7 @@ private fun StationOptionsSheet(state: WeightsState, viewModel: WeightsViewModel
         TextButton(
             onClick = {
                 viewModel.dismissAllModals()
-                viewModel.completeTimedOrSkippedStep()
+                viewModel.skipStepAt(idx)
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -2200,7 +2224,12 @@ private fun StationFormAndMapSheet(state: WeightsState, viewModel: WeightsViewMo
         Text(machine?.name ?: "Station Guide", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, color = c.text)
         Text("Zone ${machine?.zoneCode ?: ""} · ${machine?.gymLabel ?: ""}", fontSize = 12.sp, color = c.textSecondary)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
             listOf("setup" to "Setup", "map" to "Gym Map", "fix" to "Form Fix", "pain" to "Joint Pain").forEach { (id, lbl) ->
                 DeckChip(label = lbl, selected = tab == id, onClick = { tab = id })
             }
@@ -2496,17 +2525,50 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
             }
         }
 
+        Text("TRAINING SCHEDULE & SESSION LENGTH", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            listOf(2, 3, 4, 5, 6).forEach { d ->
+                DeckChip(label = "${d}d/wk", selected = days == d, onClick = { days = d })
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            listOf(30, 45, 60, 75, 90).forEach { m ->
+                DeckChip(label = "${m} min", selected = mins == m, onClick = { mins = m })
+            }
+        }
+
+        Text("CARDIO TARGET", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf(
+                "cardio_health" to "VO₂max + Z2",
+                "fat_burn" to "Zone 2 Burn",
+                "minimal" to "Minimal Cardio",
+            ).forEach { (id, lbl) ->
+                DeckChip(label = lbl, selected = cardioGoal == id, onClick = { cardioGoal = id })
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = rhrText, onValueChange = { rhrText = it }, label = { Text("Today RHR (bpm)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-            OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Today HRV (ms)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Today HRV (ms)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
         }
 
         Button(
             onClick = {
                 viewModel.updateProgramAndProfile(
                     name = name,
-                    bodyweightKg = bwText.toDoubleOrNull() ?: ath.bodyweightKg,
-                    age = ageText.toIntOrNull() ?: ath.age,
+                    bodyweightKg = bwText.trim().replace(',', '.').toDoubleOrNull() ?: ath.bodyweightKg,
+                    age = ageText.trim().toIntOrNull() ?: ath.age,
                     goals = goals.toList(),
                     focusAreas = focus.toList(),
                     climberMode = climber,
@@ -2515,8 +2577,8 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
                     targetMinutes = mins,
                     mesoWeek = mesoWeek,
                     inSeasonNeuralOnly = neuralOnly,
-                    todayRhr = rhrText.toIntOrNull() ?: ath.todayRhr,
-                    todayHrv = hrvText.toDoubleOrNull(),
+                    todayRhr = rhrText.trim().toIntOrNull() ?: ath.todayRhr,
+                    todayHrv = hrvText.trim().replace(',', '.').toDoubleOrNull(),
                     favoriteStationIds = favorites.toList(),
                 )
             },
@@ -2538,6 +2600,9 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
     val c = LocalDeckColors.current
     val fmt = remember { SimpleDateFormat("MMM d · HH:mm", Locale.US) }
     var editingHistoryEntry by remember { mutableStateOf<com.tsuro.weights.model.WorkoutHistoryEntry?>(null) }
+    var confirmResetToday by remember { mutableStateOf(false) }
+    var confirmDeleteHistoryId by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmDeleteFingerId by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Column(
         modifier = Modifier
@@ -2549,7 +2614,7 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
         state.activeSession?.let { sess ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("TODAY'S WORKOUT QUEUE", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-                TextButton(onClick = { viewModel.resetTodaySession() }) {
+                TextButton(onClick = { confirmResetToday = true }) {
                     Text("Reset Today", color = c.warning, fontSize = 12.sp)
                 }
             }
@@ -2692,9 +2757,11 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                                     }
                                     Text(
                                         text = "×",
-                                        fontSize = 16.sp,
+                                        fontSize = 18.sp,
                                         color = c.textMuted,
-                                        modifier = Modifier.clickable { viewModel.deleteHistoryItem(h.id) },
+                                        modifier = Modifier
+                                            .clickable { confirmDeleteHistoryId = h.id to h.splitName }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
                                     )
                                 }
                             }
@@ -2728,9 +2795,11 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                                 )
                                 Text(
                                     text = "×",
-                                    fontSize = 16.sp,
+                                    fontSize = 18.sp,
                                     color = c.textMuted,
-                                    modifier = Modifier.clickable { viewModel.deleteFingerLog(log.id) },
+                                    modifier = Modifier
+                                        .clickable { confirmDeleteFingerId = log.id to log.protocolName.ifBlank { "Beastmaker Hang" } }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
                             }
                             val metrics = buildList {
@@ -2751,6 +2820,72 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                 }
             }
         }
+    }
+
+    if (confirmResetToday) {
+        AlertDialog(
+            onDismissRequest = { confirmResetToday = false },
+            containerColor = c.surface1,
+            title = { Text("Reset today's workout?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Any sets logged in today's active session will be cleared and a fresh workout will be built.", color = c.textSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResetToday = false
+                        viewModel.resetTodaySession()
+                    },
+                ) {
+                    Text("Reset Today", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetToday = false }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
+    }
+
+    confirmDeleteHistoryId?.let { (histId, label) ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteHistoryId = null },
+            containerColor = c.surface1,
+            title = { Text("Delete workout?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Remove \"$label\" from your history? This cannot be undone.", color = c.textSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteHistoryId = null
+                        viewModel.deleteHistoryItem(histId)
+                    },
+                ) {
+                    Text("Delete", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteHistoryId = null }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
+    }
+
+    confirmDeleteFingerId?.let { (logId, label) ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFingerId = null },
+            containerColor = c.surface1,
+            title = { Text("Delete finger session?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Remove \"$label\" from your hangboard logs?", color = c.textSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteFingerId = null
+                        viewModel.deleteFingerLog(logId)
+                    },
+                ) {
+                    Text("Delete", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFingerId = null }) { Text("Cancel", color = c.textSecondary) }
+            },
+        )
     }
 
     val editEntry = editingHistoryEntry
@@ -3014,7 +3149,7 @@ private fun FullFloorMapSheet(state: WeightsState, viewModel: WeightsViewModel) 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState(), enabled = !editPins)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -3150,7 +3285,10 @@ private fun WearableAndHealthSheet(
                 }
                 Text(guideText, fontSize = 12.sp, color = c.textSecondary)
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = onRequestBleWatchConnect,
                         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
@@ -3219,14 +3357,14 @@ private fun WearableAndHealthSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = rhrText, onValueChange = { rhrText = it }, label = { Text("Resting HR") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
             OutlinedTextField(value = maxHrText, onValueChange = { maxHrText = it }, label = { Text("Max HR") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-            OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Base HRV") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(value = hrvText, onValueChange = { hrvText = it }, label = { Text("Base HRV") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
         }
         OutlinedButton(
             onClick = {
                 viewModel.updateBiometrics(
-                    restingHr = rhrText.toIntOrNull() ?: 58,
-                    maxHr = maxHrText.toIntOrNull() ?: 188,
-                    baselineHrv = hrvText.toDoubleOrNull() ?: 58.0,
+                    restingHr = rhrText.trim().toIntOrNull() ?: 58,
+                    maxHr = maxHrText.trim().toIntOrNull() ?: 188,
+                    baselineHrv = hrvText.trim().replace(',', '.').toDoubleOrNull() ?: 58.0,
                 )
             },
             modifier = Modifier.fillMaxWidth(),
@@ -3465,8 +3603,30 @@ private fun PartnerAndFriendsSheet(state: WeightsState, viewModel: WeightsViewMo
                                     Text(fr.email, fontSize = 11.sp, color = c.textSecondary)
                                 }
                             }
-                            TextButton(onClick = { viewModel.removeFriend(fr.pairSecret) }) {
+                            var confirmRemoveThisFriend by remember(fr.pairSecret) { mutableStateOf(false) }
+                            TextButton(onClick = { confirmRemoveThisFriend = true }) {
                                 Text("Remove", color = c.textMuted, fontSize = 11.sp)
+                            }
+                            if (confirmRemoveThisFriend) {
+                                AlertDialog(
+                                    onDismissRequest = { confirmRemoveThisFriend = false },
+                                    containerColor = c.surface1,
+                                    title = { Text("Remove ${fr.name}?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+                                    text = { Text("You will disconnect partner co-location with ${fr.name}. You can re-pair anytime via invite link.", color = c.textSecondary, fontSize = 13.sp) },
+                                    confirmButton = {
+                                        TextButton(
+                                            onClick = {
+                                                confirmRemoveThisFriend = false
+                                                viewModel.removeFriend(fr.pairSecret)
+                                            },
+                                        ) {
+                                            Text("Remove", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { confirmRemoveThisFriend = false }) { Text("Cancel", color = c.textSecondary) }
+                                    },
+                                )
                             }
                         }
 

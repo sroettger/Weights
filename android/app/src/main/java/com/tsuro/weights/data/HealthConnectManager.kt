@@ -22,6 +22,7 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
 import com.tsuro.weights.model.HealthSummary
 import com.tsuro.weights.model.MetricTrendPoint
+import com.tsuro.weights.model.TimedHrSample
 import com.tsuro.weights.model.WorkoutHistoryEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,6 +34,7 @@ import kotlin.math.max
 import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlin.reflect.KClass
 
 data class HealthConnectUiState(
     val sdkStatus: Int = HealthConnectClient.SDK_UNAVAILABLE,
@@ -152,6 +154,30 @@ class HealthConnectManager(private val context: Context) {
         }
 
         /**
+         * Merges overlapping `[startMs, endMs]` intervals and returns the deduplicated total duration in ms.
+         * Prevents multi-app double-counting when e.g. Garmin + Fitbit + Strava write overlapping sessions.
+         */
+        fun mergeIntervalsDurationMs(intervals: List<Pair<Long, Long>>): Long {
+            val valid = intervals.filter { it.second > it.first }.sortedBy { it.first }
+            if (valid.isEmpty()) return 0L
+            var totalMs = 0L
+            var curStart = valid[0].first
+            var curEnd = valid[0].second
+            for (i in 1 until valid.size) {
+                val (s, e) = valid[i]
+                if (s <= curEnd) {
+                    if (e > curEnd) curEnd = e
+                } else {
+                    totalMs += (curEnd - curStart)
+                    curStart = s
+                    curEnd = e
+                }
+            }
+            totalMs += (curEnd - curStart)
+            return totalMs
+        }
+
+        /**
          * Estimates daily resting HR from continuous HeartRateRecord samples (e.g. Garmin Connect,
          * which syncs HeartRateRecord to Health Connect without RestingHeartRateRecord) using the
          * 5th-percentile calm/overnight BPM when at least 8 calm samples exist for a day.
@@ -198,6 +224,30 @@ class HealthConnectManager(private val context: Context) {
         }
     }
 
+    private suspend fun <T : Record> readAllRecords(
+        client: HealthConnectClient,
+        recordType: KClass<T>,
+        timeRangeFilter: TimeRangeFilter,
+        maxPages: Int = 25,
+    ): List<T> {
+        val all = mutableListOf<T>()
+        var pageToken: String? = null
+        var pages = 0
+        do {
+            val resp = client.readRecords(
+                ReadRecordsRequest(
+                    recordType = recordType,
+                    timeRangeFilter = timeRangeFilter,
+                    pageToken = pageToken,
+                ),
+            )
+            all += resp.records
+            pageToken = resp.pageToken
+            pages++
+        } while (!pageToken.isNullOrEmpty() && pages < maxPages)
+        return all
+    }
+
     suspend fun readReadinessAndActivitySummary(
         nowMs: Long = System.currentTimeMillis(),
     ): Result<HealthSummary> = withContext(Dispatchers.IO) {
@@ -214,183 +264,204 @@ class HealthConnectManager(private val context: Context) {
             val start28d = nowInstant.minus(Duration.ofDays(28))
             val start14d = nowInstant.minus(Duration.ofDays(14))
             val start72h = nowInstant.minus(Duration.ofHours(72))
-            val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant()
+            val startOfToday = nowInstant.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()
 
             // 1. Resting Heart Rate (28d baseline + latest within 48h, with Garmin HeartRateRecord fallback)
             var todayRhr: Int? = null
             var baselineRhr: Int? = null
-            val rhrHistory = mutableListOf<MetricTrendPoint>()
+            val rhrByDay = linkedMapOf<LocalDate, Pair<Instant, Int>>()
             if (granted.contains(PERM_READ_RHR)) {
-                val resp = client.readRecords(
-                    ReadRecordsRequest(
+                runCatching {
+                    val records = readAllRecords(
+                        client = client,
                         recordType = RestingHeartRateRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(start28d, nowInstant),
-                    ),
-                )
-                val byDay = linkedMapOf<LocalDate, Pair<Instant, Int>>()
-                for (rec in resp.records) {
-                    val bpm = rec.beatsPerMinute.toInt()
-                    if (bpm !in 32..120) continue
-                    val day = rec.time.atZone(zone).toLocalDate()
-                    val prev = byDay[day]
-                    if (prev == null || rec.time.isAfter(prev.first)) {
-                        byDay[day] = rec.time to bpm
-                    }
-                }
-                if (byDay.isNotEmpty()) {
-                    val latestEntry = byDay.values.maxByOrNull { it.first }
-                    if (latestEntry != null && Duration.between(latestEntry.first, nowInstant).toHours() <= 48) {
-                        todayRhr = latestEntry.second
-                    }
-                    val sortedRhrs = byDay.values.map { it.second }.sorted()
-                    baselineRhr = sortedRhrs[sortedRhrs.size / 2]
-                    byDay.entries.sortedBy { it.key }.forEach { (_, pair) ->
-                        rhrHistory += MetricTrendPoint(date = pair.first.toEpochMilli(), value = pair.second.toDouble(), source = "hc")
-                    }
-                }
-            }
-            if (todayRhr == null && baselineRhr == null && granted.contains(PERM_READ_HR)) {
-                val hrResp = client.readRecords(
-                    ReadRecordsRequest(
-                        recordType = HeartRateRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(start14d, nowInstant),
-                    ),
-                )
-                val byDayBpms = linkedMapOf<LocalDate, Pair<Instant, MutableList<Int>>>()
-                for (rec in hrResp.records) {
-                    if (rec.metadata.dataOrigin.packageName == context.packageName) continue
-                    for (sample in rec.samples) {
-                        val bpm = sample.beatsPerMinute.toInt()
-                        if (bpm !in 36..95) continue
-                        val day = sample.time.atZone(zone).toLocalDate()
-                        val entry = byDayBpms.getOrPut(day) { sample.time to mutableListOf() }
-                        entry.second.add(bpm)
-                        if (sample.time.isAfter(entry.first)) {
-                            byDayBpms[day] = sample.time to entry.second
+                    )
+                    for (rec in records) {
+                        val bpm = rec.beatsPerMinute.toInt()
+                        if (bpm !in 32..120) continue
+                        val day = rec.time.atZone(zone).toLocalDate()
+                        val prev = rhrByDay[day]
+                        if (prev == null || rec.time.isAfter(prev.first)) {
+                            rhrByDay[day] = rec.time to bpm
                         }
                     }
-                }
-                val dailyRhrs = byDayBpms.entries
-                    .sortedBy { it.key }
-                    .mapNotNull { (_, pair) ->
-                        computeCalmDailyRhr(pair.second)?.let { pair.first to it }
-                    }
-                if (dailyRhrs.isNotEmpty()) {
-                    val latest = dailyRhrs.maxByOrNull { it.first }
-                    if (latest != null && Duration.between(latest.first, nowInstant).toHours() <= 48) {
-                        todayRhr = latest.second
-                    }
-                    val sortedRhrs = dailyRhrs.map { it.second }.sorted()
-                    baselineRhr = sortedRhrs[sortedRhrs.size / 2]
-                    dailyRhrs.forEach { (ts, bpm) ->
-                        rhrHistory += MetricTrendPoint(date = ts.toEpochMilli(), value = bpm.toDouble(), source = "hc")
+                    if (rhrByDay.isNotEmpty()) {
+                        val latestEntry = rhrByDay.values.maxByOrNull { it.first }
+                        if (latestEntry != null && Duration.between(latestEntry.first, nowInstant).toHours() <= 48) {
+                            todayRhr = latestEntry.second
+                        }
+                        val sortedRhrs = rhrByDay.values.map { it.second }.sorted()
+                        baselineRhr = sortedRhrs[sortedRhrs.size / 2]
                     }
                 }
             }
+            // Fall back to continuous HeartRateRecord whenever today's RHR is missing (e.g. switched to Garmin
+            // while historical Fitbit RHR records still exist, or watch only writes continuous HR).
+            if (todayRhr == null && granted.contains(PERM_READ_HR)) {
+                runCatching {
+                    val hrRecords = readAllRecords(
+                        client = client,
+                        recordType = HeartRateRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(start14d, nowInstant),
+                    )
+                    val byDayBpms = linkedMapOf<LocalDate, Pair<Instant, MutableList<Int>>>()
+                    for (rec in hrRecords) {
+                        if (rec.metadata.dataOrigin.packageName == context.packageName) continue
+                        for (sample in rec.samples) {
+                            val bpm = sample.beatsPerMinute.toInt()
+                            if (bpm !in 36..95) continue
+                            val day = sample.time.atZone(zone).toLocalDate()
+                            val entry = byDayBpms.getOrPut(day) { sample.time to mutableListOf() }
+                            entry.second.add(bpm)
+                            if (sample.time.isAfter(entry.first)) {
+                                byDayBpms[day] = sample.time to entry.second
+                            }
+                        }
+                    }
+                    for ((day, pair) in byDayBpms.entries.sortedBy { it.key }) {
+                        if (rhrByDay.containsKey(day)) continue
+                        computeCalmDailyRhr(pair.second)?.let { est ->
+                            rhrByDay[day] = pair.first to est
+                        }
+                    }
+                    if (rhrByDay.isNotEmpty()) {
+                        val latest = rhrByDay.values.maxByOrNull { it.first }
+                        if (latest != null && Duration.between(latest.first, nowInstant).toHours() <= 48) {
+                            todayRhr = latest.second
+                        }
+                        val sortedRhrs = rhrByDay.values.map { it.second }.sorted()
+                        baselineRhr = sortedRhrs[sortedRhrs.size / 2]
+                    }
+                }
+            }
+            val rhrHistory = rhrByDay.entries
+                .sortedBy { it.key }
+                .map { (_, pair) ->
+                    MetricTrendPoint(date = pair.first.toEpochMilli(), value = pair.second.toDouble(), source = "hc")
+                }
 
             // 2. Heart Rate Variability RMSSD (28d daily averages -> median + SD + latest)
             var todayHrv: Double? = null
             var baselineHrv: Double? = null
             var baselineHrvSd: Double? = null
             if (granted.contains(PERM_READ_HRV)) {
-                val resp = client.readRecords(
-                    ReadRecordsRequest(
+                runCatching {
+                    val records = readAllRecords(
+                        client = client,
                         recordType = HeartRateVariabilityRmssdRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(start28d, nowInstant),
-                    ),
-                )
-                val byDaySamples = linkedMapOf<LocalDate, MutableList<Pair<Instant, Double>>>()
-                for (rec in resp.records) {
-                    val ms = rec.heartRateVariabilityMillis
-                    if (ms !in 8.0..260.0) continue
-                    val day = rec.time.atZone(zone).toLocalDate()
-                    byDaySamples.getOrPut(day) { mutableListOf() }.add(rec.time to ms)
-                }
-                if (byDaySamples.isNotEmpty()) {
-                    val dailyMeans = byDaySamples.entries
-                        .sortedBy { it.key }
-                        .map { (day, list) ->
-                            val latestTs = list.maxOf { it.first }
-                            val meanMs = round(list.map { it.second }.average() * 10.0) / 10.0
-                            Triple(day, latestTs, meanMs)
-                        }
-                    val newest = dailyMeans.last()
-                    if (Duration.between(newest.second, nowInstant).toHours() <= 48) {
-                        todayHrv = newest.third
+                    )
+                    val byDaySamples = linkedMapOf<LocalDate, MutableList<Pair<Instant, Double>>>()
+                    for (rec in records) {
+                        val ms = rec.heartRateVariabilityMillis
+                        if (ms !in 8.0..260.0) continue
+                        val day = rec.time.atZone(zone).toLocalDate()
+                        byDaySamples.getOrPut(day) { mutableListOf() }.add(rec.time to ms)
                     }
-                    val (med, sd) = computeMedianAndSd(dailyMeans.map { it.third })
-                    baselineHrv = med
-                    baselineHrvSd = sd
+                    if (byDaySamples.isNotEmpty()) {
+                        val dailyMeans = byDaySamples.entries
+                            .sortedBy { it.key }
+                            .map { (day, list) ->
+                                val latestTs = list.maxOf { it.first }
+                                val meanMs = round(list.map { it.second }.average() * 10.0) / 10.0
+                                Triple(day, latestTs, meanMs)
+                            }
+                        val newest = dailyMeans.last()
+                        if (Duration.between(newest.second, nowInstant).toHours() <= 48) {
+                            todayHrv = newest.third
+                        }
+                        val (med, sd) = computeMedianAndSd(dailyMeans.map { it.third })
+                        baselineHrv = med
+                        baselineHrvSd = sd
+                    }
                 }
             }
 
-            // 3. Sleep Sessions (last night duration, 7d rolling average & sleep efficiency)
+            // 3. Sleep Sessions (last night duration, 7d rolling average & sleep efficiency, interval-deduplicated)
             var sleepHours: Double? = null
             var sleepAvg7d: Double? = null
             var sleepEfficiency: Double? = null
             if (granted.contains(PERM_READ_SLEEP)) {
-                val resp = client.readRecords(
-                    ReadRecordsRequest(
+                runCatching {
+                    val records = readAllRecords(
+                        client = client,
                         recordType = SleepSessionRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(start14d, nowInstant),
-                    ),
-                )
-                // Group sessions by wake-up local date so split segments combine cleanly
-                data class NightSleep(var asleepMin: Double = 0.0, var totalBedMin: Double = 0.0, var endTs: Instant = Instant.EPOCH)
-                val byWakeDay = linkedMapOf<LocalDate, NightSleep>()
-                for (rec in resp.records) {
-                    val bedMin = Duration.between(rec.startTime, rec.endTime).toMinutes().toDouble()
-                    if (bedMin < 25.0 || bedMin > 16.0 * 60.0) continue
-                    val awakeMin = rec.stages
-                        .filter { AWAKE_SLEEP_STAGES.contains(it.stage) }
-                        .sumOf { Duration.between(it.startTime, it.endTime).toMinutes().toDouble().coerceAtLeast(0.0) }
-                    val netAsleepMin = (bedMin - awakeMin).coerceAtLeast(bedMin * 0.5)
-                    val wakeDay = rec.endTime.atZone(zone).toLocalDate()
-                    val agg = byWakeDay.getOrPut(wakeDay) { NightSleep() }
-                    agg.asleepMin += netAsleepMin
-                    agg.totalBedMin += bedMin
-                    if (rec.endTime.isAfter(agg.endTs)) agg.endTs = rec.endTime
-                }
-                val nights = byWakeDay.entries
-                    .filter { it.value.asleepMin >= 90.0 }
-                    .sortedBy { it.key }
-                if (nights.isNotEmpty()) {
-                    val latestNight = nights.last().value
-                    if (Duration.between(latestNight.endTs, nowInstant).toHours() <= 36) {
-                        sleepHours = round((latestNight.asleepMin / 60.0) * 10.0) / 10.0
-                        if (latestNight.totalBedMin > 0.0) {
-                            sleepEfficiency = round((latestNight.asleepMin / latestNight.totalBedMin) * 100.0)
-                                .coerceIn(40.0, 100.0)
+                    )
+                    data class NightIntervals(
+                        val bedIntervals: MutableList<Pair<Long, Long>> = mutableListOf(),
+                        val awakeIntervals: MutableList<Pair<Long, Long>> = mutableListOf(),
+                        var endTs: Instant = Instant.EPOCH,
+                    )
+                    val byWakeDay = linkedMapOf<LocalDate, NightIntervals>()
+                    for (rec in records) {
+                        val bedMin = Duration.between(rec.startTime, rec.endTime).toMinutes().toDouble()
+                        if (bedMin < 25.0 || bedMin > 16.0 * 60.0) continue
+                        val wakeDay = rec.endTime.atZone(zone).toLocalDate()
+                        val agg = byWakeDay.getOrPut(wakeDay) { NightIntervals() }
+                        agg.bedIntervals += rec.startTime.toEpochMilli() to rec.endTime.toEpochMilli()
+                        for (st in rec.stages) {
+                            if (AWAKE_SLEEP_STAGES.contains(st.stage) && st.endTime.isAfter(st.startTime)) {
+                                agg.awakeIntervals += st.startTime.toEpochMilli() to st.endTime.toEpochMilli()
+                            }
                         }
+                        if (rec.endTime.isAfter(agg.endTs)) agg.endTs = rec.endTime
                     }
-                    val recent7 = nights.takeLast(7).map { it.value.asleepMin / 60.0 }
-                    sleepAvg7d = round(recent7.average() * 10.0) / 10.0
+                    data class NightSleep(val asleepMin: Double, val totalBedMin: Double, val endTs: Instant)
+                    val nights = byWakeDay.entries
+                        .sortedBy { it.key }
+                        .mapNotNull { (_, agg) ->
+                            val totalBedMin = mergeIntervalsDurationMs(agg.bedIntervals) / 60_000.0
+                            if (totalBedMin < 25.0) return@mapNotNull null
+                            val awakeMin = mergeIntervalsDurationMs(agg.awakeIntervals) / 60_000.0
+                            val netAsleepMin = (totalBedMin - awakeMin).coerceAtLeast(totalBedMin * 0.5)
+                            if (netAsleepMin < 90.0) null else NightSleep(netAsleepMin, totalBedMin, agg.endTs)
+                        }
+                    if (nights.isNotEmpty()) {
+                        val latestNight = nights.last()
+                        if (Duration.between(latestNight.endTs, nowInstant).toHours() <= 36) {
+                            sleepHours = round((latestNight.asleepMin / 60.0) * 10.0) / 10.0
+                            if (latestNight.totalBedMin > 0.0) {
+                                sleepEfficiency = round((latestNight.asleepMin / latestNight.totalBedMin) * 100.0)
+                                    .coerceIn(40.0, 100.0)
+                            }
+                        }
+                        val recent7 = nights.takeLast(7).map { it.asleepMin / 60.0 }
+                        sleepAvg7d = round(recent7.average() * 10.0) / 10.0
+                    }
                 }
             }
 
-            // 4. External Climbing & Cardio Exercise Sessions over last 72h
+            // 4. External Climbing & Cardio Exercise Sessions over last 72h (interval-deduplicated)
             var recentClimbingAt: Long? = null
             var climbingMin72h = 0
             var cardioMin72h = 0
             if (granted.contains(PERM_READ_EXERCISE)) {
-                val resp = client.readRecords(
-                    ReadRecordsRequest(
+                runCatching {
+                    val records = readAllRecords(
+                        client = client,
                         recordType = ExerciseSessionRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(start72h, nowInstant),
-                    ),
-                )
-                for (rec in resp.records) {
-                    // Ignore sessions written by Weights itself to prevent double-counting
-                    if (rec.metadata.dataOrigin.packageName == context.packageName) continue
-                    val durMin = Duration.between(rec.startTime, rec.endTime).toMinutes().toInt().coerceAtLeast(0)
-                    if (durMin < 5) continue
-                    val endEpoch = rec.endTime.toEpochMilli()
-                    if (isClimbingWorkout(rec.exerciseType, rec.title)) {
-                        climbingMin72h += durMin
-                        recentClimbingAt = max(recentClimbingAt ?: 0L, endEpoch)
-                    } else if (CARDIO_EXERCISE_TYPES.contains(rec.exerciseType)) {
-                        cardioMin72h += durMin
+                    )
+                    val climbingIntervals = mutableListOf<Pair<Long, Long>>()
+                    val cardioIntervals = mutableListOf<Pair<Long, Long>>()
+                    for (rec in records) {
+                        // Ignore sessions written by Weights itself to prevent double-counting
+                        if (rec.metadata.dataOrigin.packageName == context.packageName) continue
+                        val startEpoch = rec.startTime.toEpochMilli()
+                        val endEpoch = rec.endTime.toEpochMilli()
+                        val durMin = ((endEpoch - startEpoch) / 60_000L).toInt().coerceAtLeast(0)
+                        if (durMin < 5) continue
+                        if (isClimbingWorkout(rec.exerciseType, rec.title)) {
+                            climbingIntervals += startEpoch to endEpoch
+                            recentClimbingAt = max(recentClimbingAt ?: 0L, endEpoch)
+                        } else if (CARDIO_EXERCISE_TYPES.contains(rec.exerciseType)) {
+                            cardioIntervals += startEpoch to endEpoch
+                        }
                     }
+                    climbingMin72h = (mergeIntervalsDurationMs(climbingIntervals) / 60_000L).toInt()
+                    cardioMin72h = (mergeIntervalsDurationMs(cardioIntervals) / 60_000L).toInt()
                 }
             }
 
@@ -413,17 +484,14 @@ class HealthConnectManager(private val context: Context) {
             val vo2MaxHistory = mutableListOf<MetricTrendPoint>()
             if (granted.contains(PERM_READ_VO2_MAX)) {
                 val start90d = nowInstant.minus(Duration.ofDays(90))
-                val vo2Resp = runCatching {
-                    client.readRecords(
-                        ReadRecordsRequest(
-                            recordType = Vo2MaxRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(start90d, nowInstant),
-                        ),
+                runCatching {
+                    val records = readAllRecords(
+                        client = client,
+                        recordType = Vo2MaxRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(start90d, nowInstant),
                     )
-                }.getOrNull()
-                if (vo2Resp != null) {
                     val byDay = linkedMapOf<LocalDate, Pair<Instant, Double>>()
-                    for (rec in vo2Resp.records) {
+                    for (rec in records) {
                         val v = rec.vo2MillilitersPerMinuteKilogram
                         if (v !in 18.0..95.0) continue
                         val day = rec.time.atZone(zone).toLocalDate()
@@ -463,6 +531,7 @@ class HealthConnectManager(private val context: Context) {
     suspend fun writeWorkoutToHealthConnect(
         entry: WorkoutHistoryEntry,
         bpmSamples: List<Int> = emptyList(),
+        timedHrSamples: List<TimedHrSample> = emptyList(),
     ): Boolean = withContext(Dispatchers.IO) {
         val client = clientOrNull() ?: return@withContext false
         val granted = runCatching { client.permissionController.getGrantedPermissions() }
@@ -501,18 +570,31 @@ class HealthConnectManager(private val context: Context) {
                 exerciseRoute = null,
             )
 
-            // Attach continuous BLE Watch Heart Rate samples if recorded during session
-            val cleanBpms = bpmSamples.filter { it in 38..225 }
-            if (cleanBpms.isNotEmpty() && granted.contains(PERM_WRITE_HR)) {
-                val spanMs = max(1_000L, endMs - startMs)
-                val samples = cleanBpms.mapIndexed { idx, bpm ->
-                    val frac = if (cleanBpms.size <= 1) 0.5 else idx.toDouble() / (cleanBpms.size - 1).toDouble()
-                    val sampleMs = (startMs + (spanMs * frac).toLong()).coerceIn(startMs, endMs)
-                    HeartRateRecord.Sample(
-                        time = Instant.ofEpochMilli(sampleMs),
-                        beatsPerMinute = bpm.toLong(),
-                    )
-                }.distinctBy { it.time }
+            // Attach continuous BLE Watch Heart Rate samples using real sample timestamps when available
+            if (granted.contains(PERM_WRITE_HR)) {
+                val cleanTimed = timedHrSamples
+                    .filter { it.bpm in 38..225 && it.timestampMs in startMs..endMs }
+                    .sortedBy { it.timestampMs }
+                    .distinctBy { it.timestampMs }
+                val samples: List<HeartRateRecord.Sample> = if (cleanTimed.isNotEmpty()) {
+                    cleanTimed.map { s ->
+                        HeartRateRecord.Sample(
+                            time = Instant.ofEpochMilli(s.timestampMs),
+                            beatsPerMinute = s.bpm.toLong(),
+                        )
+                    }
+                } else {
+                    val cleanBpms = bpmSamples.filter { it in 38..225 }
+                    val spanMs = max(1_000L, endMs - startMs)
+                    cleanBpms.mapIndexed { idx, bpm ->
+                        val frac = if (cleanBpms.size <= 1) 0.5 else idx.toDouble() / (cleanBpms.size - 1).toDouble()
+                        val sampleMs = (startMs + (spanMs * frac).toLong()).coerceIn(startMs, endMs)
+                        HeartRateRecord.Sample(
+                            time = Instant.ofEpochMilli(sampleMs),
+                            beatsPerMinute = bpm.toLong(),
+                        )
+                    }.distinctBy { it.time }
+                }
 
                 if (samples.isNotEmpty()) {
                     recordsToInsert += HeartRateRecord(

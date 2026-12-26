@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,10 @@ fun ManeggFloorMapCanvas(
     val textMeasurer = rememberTextMeasurer()
     val dims = FloorCatalog.FLOOR_DIMS
     var draggingId by remember { mutableStateOf<String?>(null) }
+    val latestOverrides by rememberUpdatedState(floorOverrides)
+    val latestDimmed by rememberUpdatedState(dimmedStationIds)
+    val latestOnSelect by rememberUpdatedState(onSelectStation)
+    val latestOnDrag by rememberUpdatedState(onDragStationMeters)
 
     Box(
         modifier = modifier
@@ -73,44 +78,47 @@ fun ManeggFloorMapCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(floorOverrides, editMode, dimmedStationIds) {
+                .pointerInput(Unit) {
                     detectTapGestures { tap ->
                         val scaleX = size.width / dims.width.toFloat()
                         val scaleY = size.height / dims.height.toFloat()
                         val mx = tap.x / scaleX
                         val my = tap.y / scaleY
-                        val candidates = FloorCatalog.GYM_MACHINES.filter { it.id !in dimmedStationIds }
+                        val overrides = latestOverrides
+                        val dimmed = latestDimmed
+                        val candidates = FloorCatalog.GYM_MACHINES.filter { it.id !in dimmed }
                         val pool = candidates.ifEmpty { FloorCatalog.GYM_MACHINES }
                         val hit = pool.minByOrNull { m ->
-                            val pos = FloorCatalog.getEffectivePos(m.id, floorOverrides)
+                            val pos = FloorCatalog.getEffectivePos(m.id, overrides)
                             hypot(pos.x - mx, pos.y - my)
                         }
                         if (hit != null) {
-                            val pos = FloorCatalog.getEffectivePos(hit.id, floorOverrides)
+                            val pos = FloorCatalog.getEffectivePos(hit.id, overrides)
                             if (hypot(pos.x - mx, pos.y - my) <= 2.2) {
-                                onSelectStation(hit.id)
+                                latestOnSelect(hit.id)
                             }
                         }
                     }
                 }
                 .then(
                     if (editMode) {
-                        Modifier.pointerInput(floorOverrides) {
+                        Modifier.pointerInput(editMode) {
                             detectDragGestures(
                                 onDragStart = { start ->
                                     val sx = size.width / dims.width.toFloat()
                                     val sy = size.height / dims.height.toFloat()
                                     val mx = start.x / sx
                                     val my = start.y / sy
+                                    val overrides = latestOverrides
                                     val hit = FloorCatalog.GYM_MACHINES.minByOrNull { m ->
-                                        val p = FloorCatalog.getEffectivePos(m.id, floorOverrides)
+                                        val p = FloorCatalog.getEffectivePos(m.id, overrides)
                                         hypot(p.x - mx, p.y - my)
                                     }
                                     if (hit != null) {
-                                        val p = FloorCatalog.getEffectivePos(hit.id, floorOverrides)
-                                        if (hypot(p.x - mx, p.y - my) <= 2.0) {
+                                        val p = FloorCatalog.getEffectivePos(hit.id, overrides)
+                                        if (hypot(p.x - mx, p.y - my) <= 2.2) {
                                             draggingId = hit.id
-                                            onSelectStation(hit.id)
+                                            latestOnSelect(hit.id)
                                         }
                                     }
                                 },
@@ -119,7 +127,7 @@ fun ManeggFloorMapCanvas(
                                     change.consume()
                                     val sx = size.width / dims.width.toFloat()
                                     val sy = size.height / dims.height.toFloat()
-                                    onDragStationMeters(
+                                    latestOnDrag(
                                         id,
                                         (change.position.x / sx).toDouble(),
                                         (change.position.y / sy).toDouble(),

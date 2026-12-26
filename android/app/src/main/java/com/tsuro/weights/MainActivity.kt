@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +42,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import com.google.android.play.core.appupdate.AppUpdateManager
@@ -50,7 +55,6 @@ import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
-import com.tsuro.weights.data.GoogleCloudSyncClient
 import com.tsuro.weights.data.HealthConnectManager
 import com.tsuro.weights.ui.WeightsViewModel
 import com.tsuro.weights.ui.screens.ActiveDeckStage
@@ -136,6 +140,14 @@ class MainActivity : ComponentActivity() {
             val timerRemainingSec by viewModel.timerRemainingSec.collectAsState()
             val context = LocalContext.current
 
+            // Sync status & navigation bar icon contrast with the app's light/dark theme toggle
+            val isLightTheme = state.settings.theme == "light"
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = isLightTheme
+                controller.isAppearanceLightNavigationBars = isLightTheme
+            }
+
             // Sync screen wake lock with gym preference OR active Beastmaker finger session
             val keepScreenOn = state.settings.wakeLock || activeModal == "hangboard"
             LaunchedEffect(keepScreenOn) {
@@ -154,6 +166,12 @@ class MainActivity : ComponentActivity() {
                 ) {
                     requestNotifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
+            }
+
+            val phase = state.activeSession?.phase ?: "briefing"
+            // System Back gesture exits active workout to Today overview instead of abruptly exiting the app
+            BackHandler(enabled = activeModal == null && state.athlete.onboarded && (phase == "active" || phase == "resting")) {
+                viewModel.pauseBackToOverview()
             }
 
             WeightsTheme(themeMode = state.settings.theme) {
@@ -178,15 +196,12 @@ class MainActivity : ComponentActivity() {
                                     onOpenSettings = { viewModel.openModal("settings") },
                                 )
 
-                                val phase = state.activeSession?.phase ?: "briefing"
                                 when {
                                     !state.athlete.onboarded -> {
                                         OnboardingStage(
                                             state = state,
                                             onStartGoogleRestore = {
-                                                val url = GoogleCloudSyncClient.buildCloudOAuthUrl(
-                                                    clientId = state.wearable.googleHealthClientId,
-                                                )
+                                                val url = viewModel.buildCloudOAuthUrl()
                                                 launchBrowserOrCustomTab(context, url)
                                             },
                                             onComplete = { name, bw, age, goals, focus, climber, cardio, days, mins, exp ->
@@ -241,29 +256,35 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        // Floating Top Toast Pill
-                        AnimatedVisibility(
-                            visible = !toast.isNullOrBlank(),
-                            enter = fadeIn(),
-                            exit = fadeOut(),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .statusBarsPadding()
-                                .padding(top = 52.dp, start = 20.dp, end = 20.dp),
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = c.surface3,
-                                border = BorderStroke(1.dp, c.borderStrong),
-                                shadowElevation = 6.dp,
+                        // Floating Top Toast Pill rendered in a non-focusable Popup so it stays visible above ModalBottomSheets
+                        if (!toast.isNullOrBlank()) {
+                            Popup(
+                                alignment = Alignment.TopCenter,
+                                properties = PopupProperties(focusable = false),
                             ) {
-                                Text(
-                                    text = toast.orEmpty(),
-                                    color = c.text,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                )
+                                AnimatedVisibility(
+                                    visible = true,
+                                    enter = fadeIn(),
+                                    exit = fadeOut(),
+                                    modifier = Modifier
+                                        .statusBarsPadding()
+                                        .padding(top = 52.dp, start = 20.dp, end = 20.dp),
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = c.surface3,
+                                        border = BorderStroke(1.dp, c.borderStrong),
+                                        shadowElevation = 6.dp,
+                                    ) {
+                                        Text(
+                                            text = toast.orEmpty(),
+                                            color = c.text,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
 

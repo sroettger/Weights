@@ -1149,6 +1149,7 @@ object FloorCatalog {
             cue = "Start from active scapular hang · Pull chest cleanly to bar, 2s controlled lower",
             muscles = mapOf("lats" to 1.0, "upper_back" to 0.7, "biceps" to 0.65, "forearms" to 0.6),
             jointStress = mapOf("fingers" to 0.7, "shoulder" to 0.35, "lower_back" to 0.05, "knee" to 0.0),
+            sharedSeatGroup = "half_rack",
         ),
         GymMachine(
             id = "m_bb_bench",
@@ -1407,6 +1408,7 @@ object FloorCatalog {
             cue = "Curl tailbone & pelvis UP toward ribs (knees tucked or straight legs) · Control 2s lower without swinging",
             muscles = mapOf("core" to 1.0, "forearms" to 0.35),
             jointStress = mapOf("fingers" to 0.55, "shoulder" to 0.3, "lower_back" to 0.15, "knee" to 0.0),
+            sharedSeatGroup = "half_rack",
         ),
         GymMachine(
             id = "m_decline_reverse_crunch",

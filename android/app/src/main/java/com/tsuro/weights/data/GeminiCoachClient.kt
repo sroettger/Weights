@@ -474,6 +474,33 @@ class GeminiCoachClient(
         }
     }.toString()
 
+    private suspend fun executeCancellable(client: OkHttpClient, req: Request): Pair<Int, String> =
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    response.use { resp ->
+                        val body = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        if (cont.isActive) cont.resumeWith(Result.success(resp.code to body))
+                    }
+                }
+            })
+        }
+
+    private fun buildGenerateContentUrl(safeModel: String): okhttp3.HttpUrl {
+        val clean = safeModel.trim().ifBlank { DEFAULT_MODEL }.removePrefix("models/")
+        if (!Regex("""^[A-Za-z0-9._-]+$""").matches(clean)) {
+            throw GeminiCoachException("Invalid Gemini model name: ${clean.take(40)}")
+        }
+        return ENDPOINT.toHttpUrl().newBuilder()
+            .addPathSegment("$clean:generateContent")
+            .build()
+    }
+
     /** Fetches all text-generation models accessible to [apiKey] from `v1beta/models`. */
     suspend fun listModels(apiKey: String): List<GeminiModelOption> =
         withContext(Dispatchers.IO) {
@@ -494,18 +521,16 @@ class GeminiCoachClient(
                     .header("x-goog-api-key", trimmedKey)
                     .get()
                     .build()
-                http.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        val errMsg = runCatching {
-                            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                        }.getOrNull() ?: "HTTP ${resp.code}"
-                        throw GeminiCoachException(friendly(resp.code, errMsg))
-                    }
-                    val (pageItems, nextToken) = parseModelsListPage(body)
-                    collected += pageItems
-                    pageToken = nextToken
+                val (code, body) = executeCancellable(http, req)
+                if (code !in 200..299) {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                    }.getOrNull() ?: "HTTP $code"
+                    throw GeminiCoachException(friendly(code, errMsg))
                 }
+                val (pageItems, nextToken) = parseModelsListPage(body)
+                collected += pageItems
+                pageToken = nextToken
                 if (pageToken.isNullOrBlank()) break
             }
             sortAndDedupeModels(collected)
@@ -529,7 +554,7 @@ class GeminiCoachClient(
         withContext(Dispatchers.IO) {
             if (apiKey.isBlank()) throw GeminiCoachException("No Gemini API key set")
             val safeModel = model.trim().ifBlank { DEFAULT_MODEL }.removePrefix("models/")
-            val url = "$ENDPOINT/$safeModel:generateContent"
+            val url = buildGenerateContentUrl(safeModel)
             var lastError = ""
             for ((withSchema, includeThinkingCap) in attemptsForModel(safeModel)) {
                 val req = Request.Builder()
@@ -538,14 +563,16 @@ class GeminiCoachClient(
                     .post(buildBody(safeModel, userText, context, withSchema, includeThinkingCap).toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
                 try {
-                    http.newCall(req).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) return@withContext parsePlanFromResponse(body)
-                        lastError = runCatching {
-                            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                        }.getOrNull() ?: "HTTP ${resp.code}"
-                        // 400 may be a thinkingConfig/schema incompatibility on some models → try next fallback.
-                        if (resp.code != 400) throw GeminiCoachException(friendly(resp.code, lastError))
+                    val (code, body) = executeCancellable(http, req)
+                    if (code in 200..299) {
+                        return@withContext runCatching { parsePlanFromResponse(body) }
+                            .getOrElse { throw GeminiCoachException("Could not parse $safeModel response — try again or switch model") }
+                    }
+                    lastError = runCatching {
+                        json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                    }.getOrNull() ?: "HTTP $code"
+                    if (code != 400 || lastError.contains("API key", ignoreCase = true)) {
+                        throw GeminiCoachException(friendly(code, lastError))
                     }
                 } catch (e: SocketTimeoutException) {
                     throw GeminiCoachException("Timed out waiting for $safeModel — try a faster Flash model in Settings")
@@ -560,7 +587,7 @@ class GeminiCoachClient(
         withContext(Dispatchers.IO) {
             if (apiKey.isBlank()) throw GeminiCoachException("No Gemini API key set")
             val safeModel = model.trim().ifBlank { DEFAULT_MODEL }.removePrefix("models/")
-            val url = "$ENDPOINT/$safeModel:generateContent"
+            val url = buildGenerateContentUrl(safeModel)
             var lastError = ""
             for ((withSchema, includeThinkingCap) in attemptsForModel(safeModel)) {
                 val req = Request.Builder()
@@ -569,13 +596,16 @@ class GeminiCoachClient(
                     .post(buildProgressBody(safeModel, digest, withSchema, includeThinkingCap).toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
                 try {
-                    progressHttp.newCall(req).execute().use { resp ->
-                        val body = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) return@withContext parseProgressReportFromResponse(body)
-                        lastError = runCatching {
-                            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                        }.getOrNull() ?: "HTTP ${resp.code}"
-                        if (resp.code != 400) throw GeminiCoachException(friendly(resp.code, lastError))
+                    val (code, body) = executeCancellable(progressHttp, req)
+                    if (code in 200..299) {
+                        return@withContext runCatching { parseProgressReportFromResponse(body) }
+                            .getOrElse { throw GeminiCoachException("Could not parse $safeModel response — try again or switch model") }
+                    }
+                    lastError = runCatching {
+                        json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                    }.getOrNull() ?: "HTTP $code"
+                    if (code != 400 || lastError.contains("API key", ignoreCase = true)) {
+                        throw GeminiCoachException(friendly(code, lastError))
                     }
                 } catch (e: SocketTimeoutException) {
                     throw GeminiCoachException("Timed out waiting for $safeModel — try a faster Flash model in Settings or tap Re-run")

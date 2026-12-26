@@ -459,9 +459,9 @@ fun OnboardingStage(
                 Button(
                     onClick = {
                         onComplete(
-                            name.ifBlank { "Stephen" },
-                            bwText.toDoubleOrNull() ?: 70.0,
-                            ageText.toIntOrNull() ?: 34,
+                            name.trim(),
+                            bwText.trim().replace(',', '.').toDoubleOrNull() ?: 70.0,
+                            ageText.trim().toIntOrNull() ?: 34,
                             selectedGoals.toList(),
                             selectedFocus.toList(),
                             climberMode,
@@ -498,8 +498,11 @@ fun BriefingStage(
     val nowMs = System.currentTimeMillis()
     val activePartnerSnap = remember(partnerSnaps, state.partner) {
         val fresh = partnerSnaps.filter { nowMs - it.timestampMs < 45 * 60_000L }
-        fresh.firstOrNull { state.partner.pairSecret.isNotBlank() && it.pairSecret == state.partner.pairSecret }
-            ?: fresh.maxByOrNull { it.timestampMs }
+        if (state.partner.pairSecret.isNotBlank()) {
+            fresh.firstOrNull { it.pairSecret == state.partner.pairSecret }
+        } else {
+            fresh.maxByOrNull { it.timestampMs }
+        }
     }
     val myPlanIds = remember(sess.steps) { sess.steps.map { it.stationId } }
     val mySetCounts = remember(sess.steps) {
@@ -522,9 +525,7 @@ fun BriefingStage(
     val hasBigPacingDiff = activePartnerSnap != null &&
         activePartnerSnap.planStationIds.isNotEmpty() &&
         (timeDiffMin >= 10 || (partnerTotalSets > 0 && abs(myTotalSets - partnerTotalSets) >= 2))
-
     var showPacingDialog by remember { mutableStateOf(false) }
-    var pacingDialogStartsWorkout by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -691,7 +692,6 @@ fun BriefingStage(
                         Button(
                             onClick = {
                                 if (openPacingPrompt) {
-                                    pacingDialogStartsWorkout = false
                                     showPacingDialog = true
                                 } else {
                                     viewModel.syncWorkoutToPartner(activePartnerSnap)
@@ -856,7 +856,7 @@ fun BriefingStage(
             myEstimatedMin = sess.estimatedMin,
             myTotalSets = myTotalSets,
             snap = activePartnerSnap,
-            startOnConfirm = pacingDialogStartsWorkout,
+            startOnConfirm = false,
             onDismiss = { showPacingDialog = false },
             onStartAnyway = {
                 showPacingDialog = false
@@ -869,7 +869,7 @@ fun BriefingStage(
                     sharedMaxMinutes = sharedMaxMin,
                     fixedSetsPerLift = fixedSets,
                     matchPartnerSets = matchPartnerSets,
-                    startImmediately = pacingDialogStartsWorkout,
+                    startImmediately = false,
                 )
             },
         )
@@ -1324,30 +1324,30 @@ fun ActiveDeckStage(
                     if (step.type == "lift" && machine != null && machine.loadType != "bodyweight" && activeSet != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(9.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = c.surface2,
                                 border = BorderStroke(1.dp, c.borderStrong),
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(42.dp)
                                     .clickable { viewModel.nudgeCurrentStationWeight(-1) },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Remove, contentDescription = "Lighter", tint = c.text, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Remove, contentDescription = "Lighter", tint = c.text, modifier = Modifier.size(18.dp))
                                 }
                             }
                             Surface(
-                                shape = RoundedCornerShape(9.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = c.surface2,
                                 border = BorderStroke(1.dp, c.borderStrong),
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(42.dp)
                                     .clickable { viewModel.nudgeCurrentStationWeight(+1) },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Add, contentDescription = "Heavier", tint = c.text, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Add, contentDescription = "Heavier", tint = c.text, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -1724,7 +1724,8 @@ fun ActiveDeckStage(
                         onTogglePause = { viewModel.togglePauseTimedStepClock() },
                         onSkipSegment = { viewModel.jumpCardioSegment(1) },
                         onAdjustMin = { deltaSec -> viewModel.adjustRunningTimer(deltaSec) },
-                        onFinishStep = { viewModel.completeTimedOrSkippedStep() },
+                        onFinishStep = { viewModel.completeTimedOrSkippedStep(skipped = false) },
+                        onSkipStep = { viewModel.completeTimedOrSkippedStep(skipped = true) },
                     )
                 }
                 activeSet != null && activeSet.kind == "warmup" -> {
@@ -1739,6 +1740,7 @@ fun ActiveDeckStage(
                 activeSet != null -> {
                     val isLastSet = nextSetIndex == step.sets.lastIndex
                     WorkingRepPickerDockContent(
+                        stepId = step.id,
                         set = activeSet,
                         isLastSet = isLastSet,
                         onPickReps = { reps -> viewModel.logSetReps(reps) },
@@ -1863,11 +1865,15 @@ fun EditRecordedSetDialog(
 ) {
     val c = LocalDeckColors.current
     val isBw = machine?.loadType == "bodyweight"
+    val isLb = unit == "lb"
+    fun kgToDisplay(kg: Double): Double = if (isLb) kg * 2.20462 else kg
+    fun displayToKg(v: Double): Double = if (isLb) v / 2.20462 else v
+
     var weightKg by remember(set) { mutableStateOf(set.weightKg) }
     var reps by remember(set) { mutableIntStateOf(set.actualReps ?: set.targetReps) }
     var applyRemaining by remember(set) { mutableStateOf(hasRemainingWorkSets) }
     var manualWeightMode by remember(set) { mutableStateOf(false) }
-    var manualWeightText by remember(set) { mutableStateOf(ScienceEngine.formatKgNumber(set.weightKg)) }
+    var manualWeightText by remember(set, unit) { mutableStateOf(ScienceEngine.formatKgNumber(kgToDisplay(set.weightKg))) }
 
     val baseBadge = if (set.kind == "warmup") "Warm-up ${set.warmupIndex}" else "Set ${set.setIndex}"
     val setLabel = if (set.side.isNotBlank()) "$baseBadge (${set.side})" else baseBadge
@@ -1904,7 +1910,7 @@ fun EditRecordedSetDialog(
                                 color = c.teal,
                                 modifier = Modifier.clickable {
                                     manualWeightMode = !manualWeightMode
-                                    manualWeightText = ScienceEngine.formatKgNumber(weightKg)
+                                    manualWeightText = ScienceEngine.formatKgNumber(kgToDisplay(weightKg))
                                 },
                             )
                         }
@@ -1913,8 +1919,8 @@ fun EditRecordedSetDialog(
                                 value = manualWeightText,
                                 onValueChange = { raw ->
                                     manualWeightText = raw
-                                    raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0.0 }?.let {
-                                        weightKg = it
+                                    raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0.0 }?.let { typed ->
+                                        weightKg = kotlin.math.round(displayToKg(typed) * 100.0) / 100.0
                                     }
                                 },
                                 label = { Text("Weight ($unit${ScienceEngine.loadUnitSuffix(machine)})") },
@@ -1935,7 +1941,7 @@ fun EditRecordedSetDialog(
                                         } else {
                                             (weightKg - 2.5).coerceAtLeast(0.0)
                                         }
-                                        manualWeightText = ScienceEngine.formatKgNumber(weightKg)
+                                        manualWeightText = ScienceEngine.formatKgNumber(kgToDisplay(weightKg))
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -1967,7 +1973,7 @@ fun EditRecordedSetDialog(
                                         } else {
                                             weightKg + 2.5
                                         }
-                                        manualWeightText = ScienceEngine.formatKgNumber(weightKg)
+                                        manualWeightText = ScienceEngine.formatKgNumber(kgToDisplay(weightKg))
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -2279,6 +2285,7 @@ private fun WarmupSetDockContent(
 
 @Composable
 private fun WorkingRepPickerDockContent(
+    stepId: String,
     set: LiftSet,
     isLastSet: Boolean,
     onPickReps: (Int) -> Unit,
@@ -2286,7 +2293,7 @@ private fun WorkingRepPickerDockContent(
     val c = LocalDeckColors.current
     val choices = remember(set) { PlannerEngine.buildRepChoices(set) }
     val effortCue = remember(set, isLastSet) { PlannerEngine.describeSetEffortTarget(set, isLastSet) }
-    var pickerMode by remember(set.setIndex, set.side, set.kind, set.done, set.weightKg) { mutableStateOf("main") }
+    var pickerMode by remember(stepId, set.setIndex, set.side, set.kind, set.done, set.weightKg) { mutableStateOf("main") }
 
     val lowChoice = choices.firstOrNull()
     val highChoice = choices.lastOrNull()
@@ -2491,7 +2498,7 @@ fun SummaryStage(
         val doneWork = st.sets.filter { it.kind == "work" && it.done }
         if (doneWork.any { it.side.isNotBlank() }) doneWork.map { it.setIndex }.distinct().size else doneWork.size
     }
-    val cardioMin = sess.steps.filter { it.type == "cardio" && it.done }.sumOf { it.durationSec } / 60
+    val cardioMin = sess.steps.filter { it.type == "cardio" && it.done }.sumOf { it.completedActualSec ?: it.durationSec } / 60
     val avgBpm = sess.bpmSamples.takeIf { it.isNotEmpty() }?.average()?.toInt()
     val peakBpm = sess.bpmSamples.maxOrNull()
 

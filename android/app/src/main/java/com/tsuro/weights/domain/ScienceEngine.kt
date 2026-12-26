@@ -231,7 +231,10 @@ object ScienceEngine {
         val single = athlete.goal.takeIf { GOAL_PROFILES.containsKey(it) }.orEmpty()
         val clean = athlete.goals.filter { GOAL_PROFILES.containsKey(it) }.distinct()
         if (clean.isNotEmpty()) {
-            if (single.isNotEmpty() && !clean.contains(single)) return listOf(single)
+            // Only honor legacy scalar `goal` when `goals` is still at its single default value
+            if (clean.size == 1 && clean[0] == "max_strength" && single.isNotEmpty() && single != "max_strength") {
+                return listOf(single)
+            }
             return clean
         }
         return listOf(single.ifEmpty { "max_strength" })
@@ -542,7 +545,7 @@ object ScienceEngine {
         if (machine.loadType == "plate_per_side") {
             val total = totalMechanicalKg(machine, displayedKg)
             if (displayedKg <= 0.01) {
-                return "Empty bar/sled (${formatKgNumber(total)} kg total)"
+                return "Empty bar/sled (${formatLoadWithUnit(total, unit)} total)"
             }
             if (isSingleSideHalfStep(machine, displayedKg)) {
                 val baseSide = floor((displayedKg + 1e-4) / 2.5) * 2.5
@@ -1051,8 +1054,8 @@ object ScienceEngine {
         val segments = mutableListOf<CardioSegment>()
         if (cardioMode == "vo2_4x3") {
             // 4 rounds for >= 14 min (standard 18:00 = 4 × 3:00 HARD + 3 × 2:00 RECOVERY);
-            // 3 rounds for 11..13 min bonus extension (e.g. 12:00 = 3 × 3:00 HARD + 2 × 1:30 RECOVERY)
-            val rounds = if (total in 660..839) 3 else 4
+            // 3 rounds for shorter/compressed VO2 blocks (< 14 min, e.g. 12:00 = 3 × 3:00 + 2 × 1:30)
+            val rounds = if (total < 840) 3 else 4
             val workWeight = 180.0
             val recWeight = if (rounds == 3) 90.0 else 120.0
             val weights = mutableListOf<Pair<String, Double>>()

@@ -15,6 +15,9 @@ import com.tsuro.weights.model.OAuthTokenState
 import com.tsuro.weights.model.WeightsJson
 import com.tsuro.weights.model.WeightsState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -115,30 +118,40 @@ class GoogleCloudSyncClient(
             return runCatching { Instant.parse(s).toEpochMilli() }.getOrNull()
         }
 
+        fun buildCloudOAuthUrlWithState(
+            clientId: String = DEFAULT_GOOGLE_CLIENT_ID,
+            loginHint: String = "",
+            selectAccount: Boolean = false,
+            forceConsent: Boolean = false,
+        ): Pair<String, String> {
+            val cid = clientId.ifBlank { DEFAULT_GOOGLE_CLIENT_ID }
+            val state = "andr_gc_${UUID.randomUUID().toString().replace("-", "")}"
+            fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+            val params = mutableListOf(
+                "client_id" to cid,
+                "redirect_uri" to GITHUB_PAGES_REDIRECT_URI,
+                "response_type" to "token",
+                "scope" to CLOUD_SCOPES,
+                "state" to state,
+            )
+            if (loginHint.isNotBlank() && !selectAccount) {
+                params += "login_hint" to loginHint
+            }
+            when {
+                selectAccount && forceConsent -> params += "prompt" to "select_account consent"
+                selectAccount -> params += "prompt" to "select_account"
+                forceConsent -> params += "prompt" to "consent"
+            }
+            val query = params.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v)}" }
+            return "https://accounts.google.com/o/oauth2/v2/auth?$query" to state
+        }
+
         fun buildCloudOAuthUrl(
             clientId: String = DEFAULT_GOOGLE_CLIENT_ID,
             loginHint: String = "",
             selectAccount: Boolean = false,
             forceConsent: Boolean = false,
-        ): String {
-            val cid = clientId.ifBlank { DEFAULT_GOOGLE_CLIENT_ID }
-            val nonce = UUID.randomUUID().toString().replace("-", "").take(18)
-            val builder = Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
-                .appendQueryParameter("client_id", cid)
-                .appendQueryParameter("redirect_uri", GITHUB_PAGES_REDIRECT_URI)
-                .appendQueryParameter("response_type", "token")
-                .appendQueryParameter("scope", CLOUD_SCOPES)
-                .appendQueryParameter("state", "andr_gc_$nonce")
-            if (loginHint.isNotBlank() && !selectAccount) {
-                builder.appendQueryParameter("login_hint", loginHint)
-            }
-            when {
-                selectAccount && forceConsent -> builder.appendQueryParameter("prompt", "select_account consent")
-                selectAccount -> builder.appendQueryParameter("prompt", "select_account")
-                forceConsent -> builder.appendQueryParameter("prompt", "consent")
-            }
-            return builder.build().toString()
-        }
+        ): String = buildCloudOAuthUrlWithState(clientId, loginHint, selectAccount, forceConsent).first
 
         fun encodeFriendInvite(name: String, pairSecret: String, email: String = ""): String {
             val json = WeightsJson.encodeToString(
@@ -331,21 +344,32 @@ class GoogleCloudSyncClient(
     suspend fun pullCloudState(accessToken: String, knownFileId: String = ""): Result<Pair<String, CloudPayload?>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val fileId = knownFileId.ifBlank { findCloudFileId(accessToken).getOrThrow().orEmpty() }
+                var fileId = knownFileId.ifBlank { findCloudFileId(accessToken).getOrThrow().orEmpty() }
                 if (fileId.isBlank()) return@runCatching "" to null
-                val req = Request.Builder()
-                    .url("https://www.googleapis.com/drive/v3/files/${Uri.encode(fileId)}?alt=media")
-                    .header("Authorization", "Bearer $accessToken")
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.code == 404) return@runCatching "" to null
-                    val txt = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Drive download HTTP ${resp.code}")
+                fun download(id: String): Pair<Int, String> {
+                    val req = Request.Builder()
+                        .url("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?alt=media")
+                        .header("Authorization", "Bearer $accessToken")
+                        .build()
+                    return http.newCall(req).execute().use { resp ->
+                        resp.code to resp.body?.string().orEmpty()
                     }
-                    val payload = WeightsJson.decodeFromString<CloudPayload>(txt)
-                    fileId to payload
                 }
+                var (code, txt) = download(fileId)
+                // If knownFileId belonged to a previous account or was deleted, re-query appDataFolder before giving up.
+                if (code == 404 && knownFileId.isNotBlank()) {
+                    fileId = findCloudFileId(accessToken).getOrThrow().orEmpty()
+                    if (fileId.isBlank()) return@runCatching "" to null
+                    val retry = download(fileId)
+                    code = retry.first
+                    txt = retry.second
+                }
+                if (code == 404) return@runCatching "" to null
+                if (code !in 200..299) {
+                    throw IllegalStateException("Drive download HTTP $code")
+                }
+                val payload = WeightsJson.decodeFromString<CloudPayload>(txt)
+                fileId to payload
             }
         }
 
@@ -700,38 +724,38 @@ class GoogleCloudSyncClient(
     suspend fun pollFriendSnapshots(
         friends: List<FriendEntry>,
         localDeviceId: String,
-    ): List<LivePartnerSnapshot> = withContext(Dispatchers.IO) {
-        val out = mutableListOf<LivePartnerSnapshot>()
-        for (friend in friends.take(8)) {
-            val topicId = deriveGroupTopicId(friend.pairSecret)
-            if (topicId.isBlank()) continue
-            val req = Request.Builder()
-                .url("https://ntfy.sh/$topicId/json?poll=1&since=2h")
-                .build()
-            runCatching {
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val lines = resp.body?.string().orEmpty().lineSequence().toList()
-                    var latestForFriend: LivePartnerSnapshot? = null
-                    for (line in lines) {
-                        if (line.isBlank()) continue
-                        val msgObj = runCatching { WeightsJson.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
-                        val envelope = msgObj["message"]?.jsonPrimitive?.contentOrNull ?: continue
-                        val plain = decryptPartnerPayload(friend.pairSecret, envelope) ?: continue
-                        val parsed = parsePartnerSnapshotJson(plain, friend, localDeviceId) ?: continue
-                        if (latestForFriend == null || parsed.timestampMs >= latestForFriend.timestampMs) {
-                            latestForFriend = parsed
+    ): List<LivePartnerSnapshot> = coroutineScope {
+        friends.take(8).map { friend ->
+            async(Dispatchers.IO) {
+                val topicId = deriveGroupTopicId(friend.pairSecret)
+                if (topicId.isBlank()) return@async null
+                val req = Request.Builder()
+                    .url("https://ntfy.sh/$topicId/json?poll=1&since=2h")
+                    .build()
+                runCatching {
+                    http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val lines = resp.body?.string().orEmpty().lineSequence().toList()
+                        var latestForFriend: LivePartnerSnapshot? = null
+                        for (line in lines) {
+                            if (line.isBlank()) continue
+                            val msgObj = runCatching { WeightsJson.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
+                            val envelope = msgObj["message"]?.jsonPrimitive?.contentOrNull ?: continue
+                            val plain = decryptPartnerPayload(friend.pairSecret, envelope) ?: continue
+                            val parsed = parsePartnerSnapshotJson(plain, friend, localDeviceId) ?: continue
+                            if (latestForFriend == null || parsed.timestampMs >= latestForFriend.timestampMs) {
+                                latestForFriend = parsed
+                            }
                         }
+                        latestForFriend
                     }
-                    latestForFriend?.let { out += it }
-                }
+                }.getOrNull()
             }
-        }
-        out
+        }.awaitAll().filterNotNull()
     }
 
     fun buildCloudPayloadFromState(state: WeightsState): CloudPayload {
-        val realHist = state.history.filter { it.id != "hist_seed_1" }.take(80)
+        val realHist = state.history.filter { it.id != "hist_seed_1" }.take(250)
         return CloudPayload(
             schemaVersion = 1,
             updatedAt = if (state.updatedAt > 0) state.updatedAt else System.currentTimeMillis(),
@@ -746,7 +770,8 @@ class GoogleCloudSyncClient(
             ),
             floorOverrides = state.floorOverrides,
             friends = state.friends,
-            deletedHistoryIds = state.deletedHistoryIds.takeLast(120),
+            deletedHistoryIds = state.deletedHistoryIds.takeLast(250),
+            deletedFriendSecrets = state.deletedFriendSecrets.takeLast(60),
             history = realHist,
             wearablePrefs = state.wearable.copy(googleHealthAuth = null),
         )
@@ -756,8 +781,8 @@ class GoogleCloudSyncClient(
      * Lossless cross-device merge matching `cloud-sync.js`:
      * - Isolates accounts when `sub` differs
      * - Auto-restores full profile on a fresh un-onboarded device
-     * - Unions workout history (respecting `deletedHistoryIds` tombstones), merges `fingerTraining`,
-     *   & picks freshest per-machine lift records
+     * - Unions workout history (respecting `deletedHistoryIds` & `deletedFriendSecrets` tombstones),
+     *   merges `fingerTraining`, `wearablePrefs`, & picks freshest per-machine lift records
      */
     fun mergeCloudAndLocalState(
         localState: WeightsState,
@@ -780,18 +805,20 @@ class GoogleCloudSyncClient(
             driveFileId = driveFileId,
             lastSyncedAt = System.currentTimeMillis(),
             lastError = "",
-            mirrorFolderId = baseLocal.cloudSync.mirrorFolderId,
-            mirrorFileId = baseLocal.cloudSync.mirrorFileId,
-            mirrorLastSyncedAt = baseLocal.cloudSync.mirrorLastSyncedAt,
-            mirrorLastError = baseLocal.cloudSync.mirrorLastError,
+            mirrorFolderId = if (switchedAccount) "" else baseLocal.cloudSync.mirrorFolderId,
+            mirrorFileId = if (switchedAccount) "" else baseLocal.cloudSync.mirrorFileId,
+            mirrorLastSyncedAt = if (switchedAccount) 0L else baseLocal.cloudSync.mirrorLastSyncedAt,
+            mirrorLastError = if (switchedAccount) "" else baseLocal.cloudSync.mirrorLastError,
         )
 
         if (cloudPayload == null) {
             return baseLocal.copy(cloudSync = nextCloudMeta)
         }
 
-        val tombstones = (baseLocal.deletedHistoryIds + cloudPayload.deletedHistoryIds).distinct().takeLast(120)
+        val tombstones = (baseLocal.deletedHistoryIds + cloudPayload.deletedHistoryIds).distinct().takeLast(250)
         val tombstoneSet = tombstones.toSet()
+        val friendTombstones = (baseLocal.deletedFriendSecrets + cloudPayload.deletedFriendSecrets).distinct().takeLast(60)
+        val friendTombstoneSet = friendTombstones.toSet()
 
         val localRealHist = baseLocal.history.filter { it.id != "hist_seed_1" && !tombstoneSet.contains(it.id) }
         val isFreshLocal = !baseLocal.athlete.onboarded && localRealHist.isEmpty()
@@ -800,6 +827,10 @@ class GoogleCloudSyncClient(
             val restored = baseLocal.copy(
                 updatedAt = max(cloudPayload.updatedAt, System.currentTimeMillis()),
                 settings = cloudPayload.settings,
+                wearable = cloudPayload.wearablePrefs.copy(
+                    googleHealthAuth = null,
+                    googleHealthSummary = cloudPayload.wearablePrefs.googleHealthSummary ?: baseLocal.wearable.googleHealthSummary,
+                ),
                 athlete = cloudPayload.athlete.copy(
                     onboarded = true,
                     fingerTraining = HangboardEngine.normalizeFingerTraining(
@@ -808,9 +839,10 @@ class GoogleCloudSyncClient(
                     ),
                 ),
                 floorOverrides = cloudPayload.floorOverrides,
-                friends = cloudPayload.friends,
+                friends = cloudPayload.friends.filterNot { it.pairSecret in friendTombstoneSet },
                 deletedHistoryIds = tombstones,
-                history = cloudPayload.history.filterNot { tombstoneSet.contains(it.id) }.take(80),
+                deletedFriendSecrets = friendTombstones,
+                history = cloudPayload.history.filterNot { tombstoneSet.contains(it.id) }.take(250),
                 cloudSync = nextCloudMeta,
                 activeSession = null,
             )
@@ -842,7 +874,7 @@ class GoogleCloudSyncClient(
                     val combinedHist = (l.history + c.history)
                         .sortedBy { it.date }
                         .distinctBy { it.date / 60_000L }
-                        .takeLast(12)
+                        .takeLast(60)
                     winner.copy(calibrated = l.calibrated || c.calibrated, history = combinedHist)
                 }
                 else -> LiftRecord()
@@ -871,13 +903,39 @@ class GoogleCloudSyncClient(
                 }
                 keep
             }
-            .take(80)
+            .take(250)
 
-        // Merge friends by pairSecret
+        // Merge friends by pairSecret, respecting deletion tombstones
         val mergedFriends = (baseLocal.friends + cloudPayload.friends)
-            .filter { it.pairSecret.isNotBlank() }
+            .filter { it.pairSecret.isNotBlank() && it.pairSecret !in friendTombstoneSet }
             .groupBy { it.pairSecret }
             .map { (_, entries) -> entries.maxBy { it.name.length } }
+
+        // Respect cleared joint flags from the newer state; only preserve secondary flags created AFTER primary's last save
+        val primaryUpdatedAt = if (cloudNewer) cloudPayload.updatedAt else baseLocal.updatedAt
+        val mergedJointFlags = primaryAth.jointFlags.toMutableMap().apply {
+            for ((joint, ts) in secondaryAth.jointFlags) {
+                if (!containsKey(joint) && ts > primaryUpdatedAt) {
+                    put(joint, ts)
+                }
+            }
+        }
+
+        val mergedWearable = if (cloudNewer) {
+            cloudPayload.wearablePrefs.copy(
+                googleHealthAuth = null,
+                googleHealthSummary = listOfNotNull(baseLocal.wearable.googleHealthSummary, cloudPayload.wearablePrefs.googleHealthSummary)
+                    .maxByOrNull { it.syncedAt },
+                uploadedSessionIds = baseLocal.wearable.uploadedSessionIds + cloudPayload.wearablePrefs.uploadedSessionIds,
+            )
+        } else {
+            baseLocal.wearable.copy(
+                googleHealthAuth = null,
+                googleHealthSummary = listOfNotNull(baseLocal.wearable.googleHealthSummary, cloudPayload.wearablePrefs.googleHealthSummary)
+                    .maxByOrNull { it.syncedAt },
+                uploadedSessionIds = cloudPayload.wearablePrefs.uploadedSessionIds + baseLocal.wearable.uploadedSessionIds,
+            )
+        }
 
         val cloudMesoAhead = cldAth.mesocycle.totalCompleted > locAth.mesocycle.totalCompleted
         val mesoWinner = if (cloudMesoAhead) cldAth.mesocycle else locAth.mesocycle
@@ -885,6 +943,7 @@ class GoogleCloudSyncClient(
         val mergedState = baseLocal.copy(
             updatedAt = max(max(baseLocal.updatedAt, cloudPayload.updatedAt), System.currentTimeMillis()),
             settings = if (cloudNewer) cloudPayload.settings else baseLocal.settings,
+            wearable = mergedWearable,
             athlete = primaryAth.copy(
                 onboarded = locAth.onboarded || cldAth.onboarded,
                 mesocycle = mesoWinner,
@@ -892,12 +951,13 @@ class GoogleCloudSyncClient(
                 recentClimbingAt = max(locAth.recentClimbingAt ?: 0L, cldAth.recentClimbingAt ?: 0L).takeIf { it > 0L },
                 fingerTraining = mergedFingerTraining,
                 lifts = mergedLifts,
-                jointFlags = secondaryAth.jointFlags + primaryAth.jointFlags,
+                jointFlags = mergedJointFlags,
                 formNotes = secondaryAth.formNotes + primaryAth.formNotes,
             ),
             floorOverrides = if (cloudNewer) baseLocal.floorOverrides + cloudPayload.floorOverrides else cloudPayload.floorOverrides + baseLocal.floorOverrides,
             friends = mergedFriends,
             deletedHistoryIds = tombstones,
+            deletedFriendSecrets = friendTombstones,
             history = mergedHistory,
             cloudSync = nextCloudMeta,
         )

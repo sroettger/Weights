@@ -57,6 +57,9 @@ interface WeightsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueueOutbox(entry: SyncOutboxEntity)
 
+    @Query("DELETE FROM sync_outbox WHERE kind = :kind AND refId = :refId")
+    suspend fun deleteOutboxByKey(kind: String, refId: String)
+
     @Query("SELECT * FROM sync_outbox ORDER BY seqId ASC LIMIT 25")
     suspend fun peekOutbox(): List<SyncOutboxEntity>
 
@@ -96,7 +99,6 @@ abstract class WeightsDatabase : RoomDatabase() {
                     WeightsDatabase::class.java,
                     "weights_coach.db",
                 )
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }

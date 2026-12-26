@@ -77,11 +77,13 @@ fun CardioLiveCockpit(
     val c = LocalDeckColors.current
     val liveHr by viewModel.liveHr.collectAsState()
     val timer = state.timer
-    val isThisTimerActive = timer.running && (timer.mode == "cardio" || timer.mode == "warmup")
+    val timerMatchesStep = timer.stepId.isBlank() || timer.stepId == step.id
+    val isThisTimerActive = timerMatchesStep && timer.running && (timer.mode == "cardio" || timer.mode == "warmup")
+    val isThisTimerDone = timerMatchesStep && timer.notifiedComplete && (timer.mode == "cardio" || timer.mode == "warmup")
     val totalDur = if (isThisTimerActive) max(60, timer.durationSec) else max(60, step.durationSec)
     val elapsedSec = when {
         isThisTimerActive -> (totalDur - timerRemainingSec).coerceIn(0, totalDur)
-        timer.notifiedComplete -> totalDur
+        isThisTimerDone -> totalDur
         else -> 0
     }
     val rhr = state.athlete.todayRhr.takeIf { it in 38..105 } ?: state.athlete.baselineRhr.coerceIn(40, 100)
@@ -97,7 +99,7 @@ fun CardioLiveCockpit(
         )
     }
     val liveBpm = liveHr.bpm?.takeIf { it > 35 }
-    val guidance = remember(step, state.athlete, timeline, liveBpm, isThisTimerActive) {
+    val guidance = remember(step, state.athlete, timeline, liveBpm, isThisTimerActive, timer.paused) {
         ScienceEngine.evaluateCardioPaceGuidance(
             step = step,
             athlete = state.athlete,
@@ -108,6 +110,18 @@ fun CardioLiveCockpit(
     }
 
     val isVo2 = step.cardioMode == "vo2_4x3"
+    val vo2SummaryLabel = remember(timeline.segments) {
+        val workSegs = timeline.segments.filter { it.kind == "work" }
+        val recSegs = timeline.segments.filter { it.kind == "recovery" }
+        fun fmtMin(sec: Int): String = if (sec % 60 == 0) "${sec / 60}m" else String.format(Locale.US, "%.1fm", sec / 60.0)
+        if (workSegs.isEmpty()) {
+            ""
+        } else {
+            val wStr = "${workSegs.size}×${fmtMin(workSegs.first().durationSec)}"
+            val rStr = recSegs.firstOrNull()?.let { " + ${recSegs.size}×${fmtMin(it.durationSec)}" }.orEmpty()
+            wStr + rStr
+        }
+    }
     val seg = timeline.currentSegment
     val segAccent = when {
         timeline.isPreWorkRampWindow && isThisTimerActive -> c.warning
@@ -130,7 +144,7 @@ fun CardioLiveCockpit(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 1. INTERVAL COUNTDOWN & 4x3m TIMELINE CARD
+        // 1. INTERVAL COUNTDOWN & VO2 TIMELINE CARD
         Surface(
             shape = RoundedCornerShape(13.dp),
             color = c.surface2,
@@ -182,7 +196,8 @@ fun CardioLiveCockpit(
                             )
                             val subClock = when {
                                 isThisTimerActive && isVo2 -> "interval left · ${formatClockMmSs(timeline.remainingTotalSec)} total"
-                                isVo2 -> "per push · ${formatClockMmSs(totalDur)} total (4×3m + 3×2m)"
+                                isVo2 && vo2SummaryLabel.isNotBlank() -> "per push · ${formatClockMmSs(totalDur)} total ($vo2SummaryLabel)"
+                                isVo2 -> "per push · ${formatClockMmSs(totalDur)} total"
                                 else -> if (isThisTimerActive) "remaining" else "target duration"
                             }
                             Text(
@@ -324,7 +339,12 @@ fun CardioLiveCockpit(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isVo2) "HEART RATE GRAPH · 4×3m VO₂ PROFILE" else "LIVE HEART RATE GRAPH",
+                        text = if (isVo2) {
+                            val prefix = vo2SummaryLabel.substringBefore(" +").ifBlank { "VO₂" }
+                            "HEART RATE GRAPH · $prefix VO₂ PROFILE"
+                        } else {
+                            "LIVE HEART RATE GRAPH"
+                        },
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = c.textMuted,
@@ -375,19 +395,25 @@ private fun SmallSpeedNudgePill(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         color = c.surface1,
         border = BorderStroke(1.dp, c.borderStrong),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 36.dp)
+            .clickable(onClick = onClick),
     ) {
-        Text(
-            text = label,
-            style = TabularMonoStyle,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = c.text,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = label,
+                style = TabularMonoStyle,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = c.text,
+            )
+        }
     }
 }
 
@@ -669,10 +695,13 @@ fun CardioTimedDockContent(
     onSkipSegment: () -> Unit,
     onAdjustMin: (Int) -> Unit,
     onFinishStep: () -> Unit,
+    onSkipStep: () -> Unit = onFinishStep,
 ) {
     val c = LocalDeckColors.current
     val isVo2 = step.cardioMode == "vo2_4x3"
-    val isRunning = timer.running && (timer.mode == "warmup" || timer.mode == "cardio")
+    val timerMatchesStep = timer.stepId.isBlank() || timer.stepId == step.id
+    val isRunning = timerMatchesStep && timer.running && (timer.mode == "warmup" || timer.mode == "cardio")
+    val isDone = timerMatchesStep && timer.notifiedComplete && (timer.mode == "warmup" || timer.mode == "cardio")
 
     Column(
         modifier = Modifier.padding(11.dp),
@@ -690,7 +719,7 @@ fun CardioTimedDockContent(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(0.28f)
-                        .height(42.dp),
+                        .height(44.dp),
                 ) {
                     Text(
                         text = if (timer.paused) "Resume" else "Pause",
@@ -707,7 +736,7 @@ fun CardioTimedDockContent(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(0.42f)
-                            .height(42.dp),
+                            .height(44.dp),
                     ) {
                         Text(
                             text = "Next Interval ›",
@@ -724,7 +753,7 @@ fun CardioTimedDockContent(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(0.21f)
-                            .height(42.dp),
+                            .height(44.dp),
                     ) {
                         Text("-1m", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
                     }
@@ -734,7 +763,7 @@ fun CardioTimedDockContent(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(0.21f)
-                            .height(42.dp),
+                            .height(44.dp),
                     ) {
                         Text("+1m", style = TabularMonoStyle, fontSize = 12.sp, color = c.text)
                     }
@@ -747,12 +776,12 @@ fun CardioTimedDockContent(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(0.30f)
-                        .height(42.dp),
+                        .height(44.dp),
                 ) {
                     Text("Done →", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                 }
             }
-        } else if (timer.notifiedComplete) {
+        } else if (isDone) {
             Button(
                 onClick = onFinishStep,
                 colors = ButtonDefaults.buttonColors(containerColor = c.success, contentColor = c.accentFg),
@@ -779,7 +808,7 @@ fun CardioTimedDockContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = onFinishStep,
+                    onClick = onSkipStep,
                     shape = RoundedCornerShape(13.dp),
                     modifier = Modifier
                         .weight(0.28f)

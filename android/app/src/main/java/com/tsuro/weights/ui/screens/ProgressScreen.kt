@@ -1,5 +1,6 @@
 package com.tsuro.weights.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -1008,7 +1009,7 @@ private fun StrengthByAreaCard(
                     lineColor = if (selectedLift != null) c.teal else c.accent,
                     valueFormatter = { v ->
                         if (isPercent) "${if (v >= 0) "+" else ""}${ScienceEngine.formatKgNumber(v)}%"
-                        else "${ScienceEngine.formatKgNumber(v)} kg"
+                        else "${ScienceEngine.formatKgNumber(v)} ${selectedLift?.unitLabel ?: "kg"}"
                     },
                     showZeroBaseline = isPercent,
                 )
@@ -1083,9 +1084,9 @@ private fun StrengthByAreaCard(
                                     val sub = buildString {
                                         append("Now: ${lift.latestWorkingDisplay}")
                                         if (lift.sessionsCount >= 2) {
-                                            append(" · e1RM ${ScienceEngine.formatKgNumber(lift.firstValue)}→${ScienceEngine.formatKgNumber(lift.latestValue)} kg")
+                                            append(" · e1RM ${ScienceEngine.formatKgNumber(lift.firstValue)}→${ScienceEngine.formatKgNumber(lift.latestValue)} ${lift.unitLabel}")
                                         } else {
-                                            append(" · e1RM ${ScienceEngine.formatKgNumber(lift.latestValue)} kg")
+                                            append(" · e1RM ${ScienceEngine.formatKgNumber(lift.latestValue)} ${lift.unitLabel}")
                                         }
                                     }
                                     Text(

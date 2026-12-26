@@ -34,14 +34,21 @@ import com.tsuro.weights.model.FormNote
 import com.tsuro.weights.model.FriendEntry
 import com.tsuro.weights.model.MetricTrendPoint
 import com.tsuro.weights.model.OAuthTokenState
+import com.tsuro.weights.model.TimedHrSample
 import com.tsuro.weights.model.TimerState
 import com.tsuro.weights.model.WeightsJson
 import com.tsuro.weights.model.WeightsState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
@@ -51,7 +58,7 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 
 class WeightsViewModel(application: Application) : AndroidViewModel(application) {
-    val repository = WeightsRepository(application.applicationContext)
+    val repository = WeightsRepository.getInstance(application.applicationContext)
     val healthConnect = HealthConnectManager(application.applicationContext)
     val bleHr = BleHeartRateManager(application.applicationContext)
     val motherboardBle = MotherboardBleManager(application.applicationContext)
@@ -63,6 +70,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
+    private val modalBackStack = ArrayDeque<String>()
     private val _activeModal = MutableStateFlow<String?>(null)
     val activeModal: StateFlow<String?> = _activeModal.asStateFlow()
 
@@ -78,8 +86,12 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
 
-    private val _syncBusy = MutableStateFlow(false)
-    val syncBusy: StateFlow<Boolean> = _syncBusy.asStateFlow()
+    private val _healthSyncBusy = MutableStateFlow(false)
+    private val _cloudSyncBusy = MutableStateFlow(false)
+    val syncBusy: StateFlow<Boolean> = combine(_healthSyncBusy, _cloudSyncBusy) { h, c -> h || c }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val persistChannel = Channel<Pair<WeightsState, Boolean>>(Channel.UNLIMITED)
 
     private val aiPrefs = AiCoachPrefs(application.applicationContext)
     private val geminiCoach = GeminiCoachClient()
@@ -130,6 +142,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     var isAppForegrounded: Boolean = true
     private var toastJob: Job? = null
     private var aiModelsJob: Job? = null
+    private var partnerPollInFlight: Boolean = false
     private var lastTickedSecond: Int = -1
     private var lastVo2SegmentKey: String = ""
     private var lastVo2SegTickSecond: Int = -1
@@ -142,6 +155,15 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             _state.value.timer.running && _state.value.timer.mode == "rest"
         }
 
+        // Single serialized persistence worker so rapid taps / 1Hz telemetry never clobber newer state
+        viewModelScope.launch {
+            for ((snapshot, touchUpdatedAt) in persistChannel) {
+                runCatching {
+                    repository.persistState(snapshot, touchUpdatedAt = touchUpdatedAt)
+                }
+            }
+        }
+
         viewModelScope.launch {
             val initial = repository.loadInitialState()
             _state.value = initial
@@ -151,15 +173,16 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             if (initial.friends.isNotEmpty()) {
                 refreshPartnerSnapshots()
             }
-            // Auto-pull cloud backup on boot if signed in
-            if (!initial.cloudSync.auth?.accessToken.isNullOrBlank()) {
+            // Auto-pull cloud backup on boot if signed in with a non-expired token
+            if (!WeightsRepository.isTokenExpired(initial.cloudSync.auth)) {
                 syncCloudNow(silent = true)
             }
         }
 
-        // Record 1 Hz live BPM samples into active workout session & auto-sync Garmin/Fitbit profile
+        // Record deduplicated 1 Hz live BPM samples (with real timestamps) into active workout session
         viewModelScope.launch {
             var announcedConnectedDevice = ""
+            var lastRecordedHrTs = 0L
             bleHr.live.collect { snap ->
                 if (snap.status == "disconnected") {
                     announcedConnectedDevice = ""
@@ -182,11 +205,15 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                         showToast("♥ ${snap.deviceName.ifBlank { "Watch" }} connected")
                     }
                 }
+                val sampleTs = System.currentTimeMillis()
+                if (sampleTs - lastRecordedHrTs < 850L) return@collect
                 val s = _state.value
                 val sess = s.activeSession ?: return@collect
                 if (sess.phase == "active" || sess.phase == "resting") {
-                    val samples = (sess.bpmSamples + bpm).takeLast(600)
-                    _state.value = s.copy(activeSession = sess.copy(bpmSamples = samples))
+                    lastRecordedHrTs = sampleTs
+                    val samples = (sess.bpmSamples + bpm).takeLast(3600)
+                    val timed = (sess.hrSamples + TimedHrSample(timestampMs = sampleTs, bpm = bpm)).takeLast(7200)
+                    _state.value = s.copy(activeSession = sess.copy(bpmSamples = samples, hrSamples = timed))
                 }
             }
         }
@@ -225,6 +252,21 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun buildCloudOAuthUrl(
+        loginHint: String = "",
+        selectAccount: Boolean = false,
+        forceConsent: Boolean = false,
+    ): String {
+        val (url, nonce) = GoogleCloudSyncClient.buildCloudOAuthUrlWithState(
+            clientId = _state.value.wearable.googleHealthClientId,
+            loginHint = loginHint,
+            selectAccount = selectAccount,
+            forceConsent = forceConsent,
+        )
+        repository.savePendingOAuthState(nonce)
+        return url
+    }
+
     fun showToast(message: String) {
         if (message.isBlank()) return
         toastJob?.cancel()
@@ -243,7 +285,19 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openModal(name: String, fromSettings: Boolean = false, stepIndex: Int? = null, initialTab: String = "setup") {
-        _modalFromSettings.value = fromSettings
+        val current = _activeModal.value
+        if (current != null && current != name) {
+            if (fromSettings || current == "progress" || current == "settings" || current == "checkin" || current == "tweak") {
+                if (modalBackStack.lastOrNull() != current) {
+                    modalBackStack.addLast(current)
+                }
+            } else {
+                modalBackStack.clear()
+            }
+        } else if (current == null) {
+            modalBackStack.clear()
+        }
+        _modalFromSettings.value = modalBackStack.lastOrNull() == "settings" || fromSettings
         if (stepIndex != null) _inspectedStepIndex.value = stepIndex
         _inspectedTab.value = initialTab
         _activeModal.value = name
@@ -258,7 +312,11 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeModal() {
-        if (_modalFromSettings.value && _activeModal.value != "settings") {
+        val previous = if (modalBackStack.isNotEmpty()) modalBackStack.removeLast() else null
+        if (previous != null) {
+            _modalFromSettings.value = modalBackStack.lastOrNull() == "settings"
+            _activeModal.value = previous
+        } else if (_modalFromSettings.value && _activeModal.value != "settings") {
             _modalFromSettings.value = false
             _activeModal.value = "settings"
         } else {
@@ -268,6 +326,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissAllModals() {
+        modalBackStack.clear()
         _modalFromSettings.value = false
         _activeModal.value = null
     }
@@ -292,11 +351,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun commit(next: WeightsState, touchUpdatedAt: Boolean = true) {
-        _state.value = next
-        viewModelScope.launch {
-            val saved = repository.persistState(next, touchUpdatedAt = touchUpdatedAt)
-            _state.value = saved
-        }
+        val now = System.currentTimeMillis()
+        val seq = maxOf(_state.value.localMutationSeq, next.localMutationSeq) + 1L
+        val stamped = next.copy(
+            updatedAt = if (touchUpdatedAt) now else next.updatedAt,
+            localMutationSeq = seq,
+        )
+        _state.value = stamped
+        persistChannel.trySend(stamped to touchUpdatedAt)
     }
 
     private fun refreshTimerDisplay() {
@@ -489,7 +551,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             cardioGoal = cardioGoal,
             focusAreas = focusAreas,
             daysPerWeek = daysPerWeek.coerceIn(2, 6),
-            targetMinutes = targetMinutes.coerceIn(25, 75),
+            targetMinutes = targetMinutes.coerceIn(25, 90),
             maxHr = maxHr,
             fingerTraining = HangboardEngine.normalizeFingerTraining(cur.athlete.fingerTraining, bodyweightKg),
             lifts = lifts,
@@ -535,7 +597,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             focusAreas = focusAreas,
             favoriteStationIds = cleanFavs,
             daysPerWeek = daysPerWeek.coerceIn(2, 6),
-            targetMinutes = targetMinutes.coerceIn(25, 75),
+            targetMinutes = targetMinutes.coerceIn(25, 90),
             inSeasonNeuralOnly = inSeasonNeuralOnly,
             todayRhr = todayRhr.coerceIn(35, 115),
             todayHrv = todayHrv,
@@ -733,7 +795,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun pauseBackToOverview() {
         val cur = _state.value
         val sess = cur.activeSession ?: return
-        commit(cur.copy(activeSession = sess.copy(phase = "briefing")), touchUpdatedAt = false)
+        val nextTimer = if (cur.timer.notifiedComplete) TimerState(running = false) else cur.timer
+        commit(cur.copy(activeSession = sess.copy(phase = "briefing"), timer = nextTimer), touchUpdatedAt = false)
     }
 
     // =========================================================================
@@ -899,21 +962,26 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         aiModelsJob?.cancel()
-        aiModelsJob = viewModelScope.launch {
+        val job = viewModelScope.launch {
             _aiModelsLoading.value = true
             _aiModelsError.value = null
-            runCatching { geminiCoach.listModels(key) }
-                .onSuccess { models ->
-                    _aiAvailableModels.value = models
-                    if (models.isEmpty()) {
-                        _aiModelsError.value = "No generateContent models returned for this key"
-                    }
+            try {
+                val models = geminiCoach.listModels(key)
+                _aiAvailableModels.value = models
+                if (models.isEmpty()) {
+                    _aiModelsError.value = "No generateContent models returned for this key"
                 }
-                .onFailure { err ->
-                    _aiModelsError.value = err.message ?: "Could not load models"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _aiModelsError.value = err.message ?: "Could not load models"
+            } finally {
+                if (aiModelsJob == coroutineContext[Job]) {
+                    _aiModelsLoading.value = false
                 }
-            _aiModelsLoading.value = false
+            }
         }
+        aiModelsJob = job
     }
 
     fun selectAiModel(modelId: String) {
@@ -1154,6 +1222,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             running = true,
             paused = false,
             mode = step.type,
+            stepId = step.id,
             startedAt = now,
             durationSec = step.durationSec,
             endTime = now + step.durationSec * 1000L,
@@ -1212,7 +1281,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         )
         val targetSeg = tl.segments.getOrNull(tl.currentSegment.index + deltaSegments)
         if (targetSeg == null) {
-            completeTimedOrSkippedStep()
+            completeTimedOrSkippedStep(skipped = false)
             return
         }
         val newRemSec = (totalDur - targetSeg.startSec).coerceAtLeast(1)
@@ -1293,18 +1362,76 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
     }
 
-    fun completeTimedOrSkippedStep() {
+    fun completeTimedOrSkippedStep(skipped: Boolean = false) {
         val cur = _state.value
         val sess = cur.activeSession ?: return
+        val idx = sess.currentStepIndex
+        val step = sess.steps.getOrNull(idx) ?: return
         soundAndHaptics.cancelRestNotification()
         lastVo2SegmentKey = ""
         lastVo2SegTickSecond = -1
         lastRecordedCardioSec = -1
-        val updated = PlannerEngine.completeCurrentStep(sess)
+        val now = System.currentTimeMillis()
+        val t = cur.timer
+        val isThisTimer = (t.running || t.notifiedComplete) && (t.stepId.isBlank() || t.stepId == step.id)
+        val actualSec = when {
+            step.type != "cardio" && step.type != "warmup" -> null
+            t.notifiedComplete && isThisTimer -> step.durationSec
+            t.running && isThisTimer -> {
+                val remMs = if (t.paused) (t.pausedRemainingMs ?: 0L) else max(0L, (t.endTime ?: now) - now)
+                (t.durationSec - ceil(remMs / 1000.0).toInt()).coerceIn(0, t.durationSec)
+            }
+            skipped -> 0
+            else -> step.durationSec
+        }
+        val patchedSteps = if (actualSec != null) {
+            sess.steps.toMutableList().also { it[idx] = step.copy(completedActualSec = actualSec) }
+        } else {
+            sess.steps
+        }
+        val updated = PlannerEngine.completeCurrentStep(sess.copy(steps = patchedSteps))
         val next = cur.copy(activeSession = updated, timer = TimerState(running = false))
         commit(next)
         refreshTimerDisplay()
         broadcastPartnerSnapshot(next)
+    }
+
+    /** Skips a specific [stepIndex] (used by StationOptionsSheet), preserving briefing phase if not yet started. */
+    fun skipStepAt(stepIndex: Int) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val step = sess.steps.getOrNull(stepIndex) ?: return
+        if (sess.phase == "briefing" && sess.startedAt == null && step.type != "warmup") {
+            removeStepAt(stepIndex)
+            return
+        }
+        soundAndHaptics.cancelRestNotification()
+        val nextSteps = sess.steps.toMutableList()
+        nextSteps[stepIndex] = step.copy(
+            done = true,
+            completedActualSec = if (step.type == "cardio" || step.type == "warmup") 0 else step.completedActualSec,
+        )
+        val updatedSess = if (stepIndex == sess.currentStepIndex) {
+            PlannerEngine.advanceToNextUndoneStepOrSummary(
+                sess.copy(steps = nextSteps, lastStepDoneAt = System.currentTimeMillis()),
+            )
+        } else {
+            val allDone = nextSteps.all { it.done }
+            sess.copy(
+                steps = nextSteps,
+                phase = if (allDone) "summary" else sess.phase,
+                completedAt = if (allDone) (sess.completedAt ?: System.currentTimeMillis()) else sess.completedAt,
+            )
+        }
+        val clearTimer = stepIndex == sess.currentStepIndex || cur.timer.stepId == step.id
+        val next = cur.copy(
+            activeSession = updatedSess,
+            timer = if (clearTimer) TimerState(running = false) else cur.timer,
+        )
+        commit(next)
+        refreshTimerDisplay()
+        broadcastPartnerSnapshot(next)
+        showToast("Skipped ${step.stationName}")
     }
 
     fun rerouteBusyCurrentStation(syncToPartner: Boolean = true) {
@@ -1333,13 +1460,17 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val newMachine = FloorCatalog.getMachineById(newMachineId)
         val newShort = newMachine?.shortName ?: newMachineId
         val oldShort = oldStep?.let { FloorCatalog.getMachineById(it.stationId)?.shortName ?: it.stationName } ?: "station"
+        val clearTimer = stepIndex == cur.activeSession?.currentStepIndex ||
+            (oldStep != null && cur.timer.stepId == oldStep.id) ||
+            cur.timer.notifiedComplete
         val next = stampSharedPlanEdit(
-            state = swapped,
+            state = if (clearTimer) swapped.copy(timer = TimerState(running = false)) else swapped,
             note = "Swapped $oldShort → $newShort",
             shareWithPartner = syncToPartner && swapped.partner.enabled,
         )
         dismissAllModals()
         commit(next)
+        if (clearTimer) refreshTimerDisplay()
         if (next.partner.enabled) broadcastPartnerSnapshot(next)
         val name = newMachine?.name ?: newMachineId
         val partnerTag = if (syncToPartner && next.partner.enabled) " (for both)" else ""
@@ -1404,22 +1535,30 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             broadcastPartnerSnapshot(cur, phaseOverride = "finished")
         }
         val recordedBpms = cur.activeSession?.bpmSamples.orEmpty()
+        val recordedTimedHr = cur.activeSession?.hrSamples.orEmpty()
         val finalizedRaw = PlannerEngine.finalizeSessionToPlan(cur)
         val finalized = finalizedRaw.copy(
             partner = finalizedRaw.partner.copy(syncedPlanVersion = 0L),
+            timer = TimerState(running = false),
         )
         commit(finalized)
+        refreshTimerDisplay()
         showToast("Workout saved · next session ready!")
 
         // Auto-write workout, HR curve & active kcal to Android Health Connect if enabled
         val latestEntry = finalized.history.firstOrNull()
         if (finalized.wearable.googleHealthAutoWrite && latestEntry != null) {
             viewModelScope.launch {
-                healthConnect.writeWorkoutToHealthConnect(latestEntry, recordedBpms)
+                val ok = healthConnect.writeWorkoutToHealthConnect(latestEntry, recordedBpms, recordedTimedHr)
+                if (!ok) {
+                    _healthConnectUi.value = _healthConnectUi.value.copy(
+                        lastError = "Workout saved locally; Health Connect write skipped or failed",
+                    )
+                }
             }
         }
-        // Trigger immediate Google Drive cloud push if signed in
-        if (!finalized.cloudSync.auth?.accessToken.isNullOrBlank()) {
+        // Trigger immediate Google Drive cloud push if signed in with a valid token
+        if (!WeightsRepository.isTokenExpired(finalized.cloudSync.auth)) {
             syncCloudNow(silent = true)
         }
     }
@@ -1439,7 +1578,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun deleteHistoryItem(historyId: String) {
         val cur = _state.value
         val nextHist = cur.history.filterNot { it.id == historyId }
-        val nextDeleted = (cur.deletedHistoryIds + historyId).distinct().takeLast(120)
+        val nextDeleted = (cur.deletedHistoryIds + historyId).distinct().takeLast(250)
         commit(cur.copy(history = nextHist, deletedHistoryIds = nextDeleted))
         showToast("Removed workout from history")
     }
@@ -1611,34 +1750,43 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return
         if (uri.scheme != "weights") return
 
-        when (uri.host) {
-            "friend" -> {
-                val frParam = uri.getQueryParameter("fr") ?: uri.fragment ?: return
-                addFriendFromInviteString(frParam)
-            }
-            "hangboard" -> {
-                openModal("hangboard")
-            }
-            "auth-callback" -> {
-                val mergedQuery = listOfNotNull(uri.encodedQuery, uri.encodedFragment).joinToString("&")
-                val helper = Uri.parse("weights://cb?$mergedQuery")
-                val accessToken = helper.getQueryParameter("access_token").orEmpty()
-                val scope = helper.getQueryParameter("scope").orEmpty()
-                val expiresIn = helper.getQueryParameter("expires_in")?.toLongOrNull() ?: 3590L
-                if (accessToken.isBlank()) {
-                    showToast("Google authorization canceled")
-                    return
+        // Always wait until Room initial state has finished loading so cold-start deep links never clobber user data!
+        viewModelScope.launch {
+            _loaded.first { it }
+            when (uri.host) {
+                "friend" -> {
+                    val frParam = uri.getQueryParameter("fr") ?: uri.fragment ?: return@launch
+                    addFriendFromInviteString(frParam)
                 }
-                val tok = OAuthTokenState(
-                    accessToken = accessToken,
-                    expiresAt = System.currentTimeMillis() + expiresIn * 1000L,
-                    scope = scope,
-                    purpose = "cloud",
-                )
-                repository.saveCloudOAuthToken(tok)
-                val next = _state.value.copy(cloudSync = _state.value.cloudSync.copy(auth = tok))
-                _state.value = next
-                syncCloudNow(silent = false)
+                "hangboard" -> {
+                    openModal("hangboard")
+                }
+                "auth-callback" -> {
+                    val mergedQuery = listOfNotNull(uri.encodedQuery, uri.encodedFragment).joinToString("&")
+                    val helper = Uri.parse("weights://cb?$mergedQuery")
+                    val accessToken = helper.getQueryParameter("access_token").orEmpty()
+                    val returnedState = helper.getQueryParameter("state").orEmpty()
+                    val scope = helper.getQueryParameter("scope").orEmpty()
+                    val expiresIn = helper.getQueryParameter("expires_in")?.toLongOrNull() ?: 3590L
+                    if (accessToken.isBlank()) {
+                        showToast("Google authorization canceled")
+                        return@launch
+                    }
+                    if (!repository.consumeAndValidateOAuthState(returnedState)) {
+                        showToast("Rejected unverified sign-in callback — tap Sign In again")
+                        return@launch
+                    }
+                    val tok = OAuthTokenState(
+                        accessToken = accessToken,
+                        expiresAt = System.currentTimeMillis() + expiresIn * 1000L,
+                        scope = scope,
+                        purpose = "cloud",
+                    )
+                    repository.saveCloudOAuthToken(tok)
+                    val cur = _state.value
+                    _state.value = cur.copy(cloudSync = cur.cloudSync.copy(auth = tok))
+                    syncCloudNow(silent = false)
+                }
             }
         }
     }
@@ -1674,75 +1822,78 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncHealthConnectNow(silent: Boolean = false) {
-        if (_syncBusy.value || repository.isFirebaseTestLab()) return
+        if (_healthSyncBusy.value || repository.isFirebaseTestLab()) return
         viewModelScope.launch {
-            _syncBusy.value = true
-            val ui = healthConnect.getUiState()
-            _healthConnectUi.value = ui
-            val res = healthConnect.readReadinessAndActivitySummary()
-            _syncBusy.value = false
-            res.onSuccess { summary ->
-                val cur = _state.value
-                val mergedClimbAt = max(
-                    cur.athlete.recentClimbingAt ?: 0L,
-                    summary.recentClimbingAt ?: 0L,
-                ).takeIf { it > 0L }
+            _healthSyncBusy.value = true
+            try {
+                val ui = healthConnect.getUiState()
+                _healthConnectUi.value = ui
+                val res = healthConnect.readReadinessAndActivitySummary()
+                res.onSuccess { summary ->
+                    val cur = _state.value
+                    val mergedClimbAt = max(
+                        cur.athlete.recentClimbingAt ?: 0L,
+                        summary.recentClimbingAt ?: 0L,
+                    ).takeIf { it > 0L }
 
-                val incomingVo2 = buildList {
-                    addAll(summary.vo2MaxHistory)
-                    val v = summary.vo2Max
-                    if (v != null && v in 18.0..95.0 && none { it.value == v }) {
-                        add(MetricTrendPoint(date = summary.syncedAt, value = v, source = "hc"))
+                    val incomingVo2 = buildList {
+                        addAll(summary.vo2MaxHistory)
+                        val v = summary.vo2Max
+                        if (v != null && v in 18.0..95.0 && none { it.value == v }) {
+                            add(MetricTrendPoint(date = summary.syncedAt, value = v, source = "hc"))
+                        }
+                    }
+                    val incomingRhr = buildList {
+                        addAll(summary.rhrHistory)
+                        val r = summary.todayRhr
+                        if (r != null && r in 35..110 && isEmpty()) {
+                            add(MetricTrendPoint(date = summary.syncedAt, value = r.toDouble(), source = "hc"))
+                        }
+                    }
+                    val mergedVo2History = ProgressAnalytics.mergeMetricHistory(cur.athlete.vo2History, incomingVo2)
+                    val mergedRhrHistory = ProgressAnalytics.mergeMetricHistory(cur.athlete.rhrHistory, incomingRhr)
+
+                    val nextAth = cur.athlete.copy(
+                        todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
+                        baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
+                        todayHrv = summary.todayHrv ?: cur.athlete.todayHrv,
+                        baselineHrv = summary.baselineHrv ?: cur.athlete.baselineHrv,
+                        baselineHrvSd = summary.baselineHrvSd ?: cur.athlete.baselineHrvSd,
+                        sleepHours = summary.sleepHours ?: cur.athlete.sleepHours,
+                        sleepAvg7d = summary.sleepAvg7d ?: cur.athlete.sleepAvg7d,
+                        sleepEfficiency = summary.sleepEfficiency ?: cur.athlete.sleepEfficiency,
+                        vo2Max = summary.vo2Max ?: cur.athlete.vo2Max,
+                        recentClimbingAt = mergedClimbAt,
+                        climbingMin72h = summary.climbingMin72h,
+                        cardioMin72h = summary.cardioMin72h,
+                        lastRecoveryAt = summary.syncedAt,
+                        vo2History = mergedVo2History,
+                        rhrHistory = mergedRhrHistory,
+                    )
+                    var nextState = cur.copy(
+                        athlete = nextAth,
+                        wearable = cur.wearable.copy(
+                            restingHr = nextAth.baselineRhr,
+                            googleHealthSummary = summary,
+                        ),
+                    )
+                    val sess = nextState.activeSession
+                    if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
+                        // Refresh readiness-driven loads but keep the athlete's tweaks for today.
+                        nextState = regenerateBriefingKeepingTweaks(nextState)
+                    }
+                    commit(nextState, touchUpdatedAt = !silent)
+                    if (!silent) {
+                        showToast("Synced Readiness & Activity from Health Connect")
+                    }
+                }.onFailure { err ->
+                    _healthConnectUi.value = _healthConnectUi.value.copy(lastError = err.message.orEmpty())
+                    if (!silent) {
+                        showToast(err.message ?: "Health Connect sync failed")
                     }
                 }
-                val incomingRhr = buildList {
-                    addAll(summary.rhrHistory)
-                    val r = summary.todayRhr
-                    if (r != null && r in 35..110 && isEmpty()) {
-                        add(MetricTrendPoint(date = summary.syncedAt, value = r.toDouble(), source = "hc"))
-                    }
-                }
-                val mergedVo2History = ProgressAnalytics.mergeMetricHistory(cur.athlete.vo2History, incomingVo2)
-                val mergedRhrHistory = ProgressAnalytics.mergeMetricHistory(cur.athlete.rhrHistory, incomingRhr)
-
-                val nextAth = cur.athlete.copy(
-                    todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
-                    baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
-                    todayHrv = summary.todayHrv ?: cur.athlete.todayHrv,
-                    baselineHrv = summary.baselineHrv ?: cur.athlete.baselineHrv,
-                    baselineHrvSd = summary.baselineHrvSd ?: cur.athlete.baselineHrvSd,
-                    sleepHours = summary.sleepHours ?: cur.athlete.sleepHours,
-                    sleepAvg7d = summary.sleepAvg7d ?: cur.athlete.sleepAvg7d,
-                    sleepEfficiency = summary.sleepEfficiency ?: cur.athlete.sleepEfficiency,
-                    vo2Max = summary.vo2Max ?: cur.athlete.vo2Max,
-                    recentClimbingAt = mergedClimbAt,
-                    climbingMin72h = summary.climbingMin72h,
-                    cardioMin72h = summary.cardioMin72h,
-                    lastRecoveryAt = summary.syncedAt,
-                    vo2History = mergedVo2History,
-                    rhrHistory = mergedRhrHistory,
-                )
-                var nextState = cur.copy(
-                    athlete = nextAth,
-                    wearable = cur.wearable.copy(
-                        restingHr = nextAth.baselineRhr,
-                        googleHealthSummary = summary,
-                    ),
-                )
-                val sess = nextState.activeSession
-                if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
-                    // Refresh readiness-driven loads but keep the athlete's tweaks for today.
-                    nextState = regenerateBriefingKeepingTweaks(nextState)
-                }
-                commit(nextState, touchUpdatedAt = !silent)
-                if (!silent) {
-                    showToast("Synced Readiness & Activity from Health Connect")
-                }
-            }.onFailure { err ->
-                _healthConnectUi.value = _healthConnectUi.value.copy(lastError = err.message.orEmpty())
-                if (!silent) {
-                    showToast(err.message ?: "Health Connect sync failed")
-                }
+            } finally {
+                _healthSyncBusy.value = false
             }
         }
     }
@@ -1775,6 +1926,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     runCatching {
                         geminiCoach.analyzeProgress(key, aiPrefs.model, digest)
                     }.getOrElse { err ->
+                        if (err is CancellationException) throw err
                         val reason = err.message?.trim().takeUnless { it.isNullOrBlank() } ?: "Gemini request failed"
                         _progressReportError.value = "$reason — showing local coach review"
                         ProgressAnalytics.buildOfflineProgressReport(cur, snap)
@@ -1810,24 +1962,37 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncCloudNow(silent: Boolean = false) {
-        if (_syncBusy.value) return
+        if (_cloudSyncBusy.value) return
         viewModelScope.launch {
-            _syncBusy.value = true
-            val res = repository.syncWithGoogleDriveNow(_state.value)
-            _syncBusy.value = false
-            res.onSuccess { merged ->
-                _state.value = merged
-                if (!silent) {
-                    val hasMirror = merged.cloudSync.mirrorFileId.isNotBlank() && merged.cloudSync.mirrorLastError.isBlank()
-                    val msg = when {
-                        hasMirror -> "Synced Google Drive backup & live mirror"
-                        merged.cloudSync.mirrorLastError.isNotBlank() -> "Synced backup (mirror: ${merged.cloudSync.mirrorLastError})"
-                        else -> "Synced with Google Drive backup"
+            _cloudSyncBusy.value = true
+            try {
+                val snapBefore = _state.value
+                val res = repository.syncWithGoogleDriveNow(snapBefore)
+                res.onSuccess { merged ->
+                    // Never clobber foreground edits that occurred while Drive upload was in flight
+                    val latestMem = _state.value
+                    _state.value = if (latestMem.localMutationSeq > snapBefore.localMutationSeq) {
+                        latestMem.copy(cloudSync = merged.cloudSync)
+                    } else {
+                        merged
                     }
-                    showToast(msg)
+                    if (!silent) {
+                        val hasMirror = merged.cloudSync.mirrorFileId.isNotBlank() && merged.cloudSync.mirrorLastError.isBlank()
+                        val msg = when {
+                            hasMirror -> "Synced Google Drive backup & live mirror"
+                            merged.cloudSync.mirrorLastError.isNotBlank() -> "Synced backup (mirror: ${merged.cloudSync.mirrorLastError})"
+                            else -> "Synced with Google Drive backup"
+                        }
+                        showToast(msg)
+                    }
+                }.onFailure { err ->
+                    val errText = err.message ?: "Cloud sync failed"
+                    val latestMem = _state.value
+                    _state.value = latestMem.copy(cloudSync = latestMem.cloudSync.copy(lastError = errText.take(120)))
+                    if (!silent) showToast(errText)
                 }
-            }.onFailure { err ->
-                if (!silent) showToast(err.message ?: "Cloud sync failed")
+            } finally {
+                _cloudSyncBusy.value = false
             }
         }
     }
@@ -2014,11 +2179,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     private fun maybeAutoApplyPartnerPlan(snaps: List<LivePartnerSnapshot>) {
         val cur = _state.value
         if (!cur.partner.enabled) return
+        val activeSecret = cur.partner.pairSecret
+        if (activeSecret.isBlank()) return
+        // Security: never silently auto-apply remote plans over deterministic email-derived channels; require manual tap.
+        if (activeSecret.startsWith("em_")) return
         val sess = cur.activeSession ?: return
         if (sess.phase == "summary") return
-        val snap = snaps.firstOrNull { cur.partner.pairSecret.isNotBlank() && it.pairSecret == cur.partner.pairSecret }
-            ?: snaps.firstOrNull()
-            ?: return
+        // Strict match: never fall back to an unrelated friend!
+        val snap = snaps.firstOrNull { it.pairSecret == activeSecret } ?: return
         if (!PlannerEngine.canAutoApplyPartnerPlan(sess, snap, cur.partnerSync.deviceId, cur.partner.syncedPlanVersion)) {
             return
         }
@@ -2058,36 +2226,42 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun refreshPartnerSnapshots(userInitiated: Boolean = false) {
         val cur = _state.value
         if (cur.friends.isEmpty() || repository.isFirebaseTestLab()) return
+        if (partnerPollInFlight && !userInitiated) return
         if (userInitiated && cur.partner.enabled) {
             broadcastPartnerSnapshot(cur)
         }
         viewModelScope.launch {
-            val polled = repository.cloudClient.pollFriendSnapshots(
-                friends = cur.friends,
-                localDeviceId = cur.partnerSync.deviceId,
-            )
-            val now = System.currentTimeMillis()
-            val mergedBySecret = _partnerLiveSnapshots.value
-                .filter { now - it.timestampMs < 45 * 60_000L }
-                .associateBy { it.pairSecret }
-                .toMutableMap()
-            for (snap in polled) {
-                val existing = mergedBySecret[snap.pairSecret]
-                if (existing == null || snap.timestampMs >= existing.timestampMs) {
-                    mergedBySecret[snap.pairSecret] = snap
+            partnerPollInFlight = true
+            try {
+                val polled = repository.cloudClient.pollFriendSnapshots(
+                    friends = cur.friends,
+                    localDeviceId = cur.partnerSync.deviceId,
+                )
+                val now = System.currentTimeMillis()
+                val mergedBySecret = _partnerLiveSnapshots.value
+                    .filter { now - it.timestampMs < 45 * 60_000L }
+                    .associateBy { it.pairSecret }
+                    .toMutableMap()
+                for (snap in polled) {
+                    val existing = mergedBySecret[snap.pairSecret]
+                    if (existing == null || snap.timestampMs >= existing.timestampMs) {
+                        mergedBySecret[snap.pairSecret] = snap
+                    }
                 }
-            }
-            val merged = mergedBySecret.values.sortedByDescending { it.timestampMs }
-            _partnerLiveSnapshots.value = merged
-            maybeAutoApplyPartnerPlan(merged)
-            if (userInitiated) {
-                val pSnap = merged.firstOrNull { cur.partner.pairSecret.isNotBlank() && it.pairSecret == cur.partner.pairSecret }
-                    ?: merged.firstOrNull()
-                if (pSnap != null) {
-                    showToast("Refreshed ${pSnap.friendName}'s status")
-                } else {
-                    showToast("Waiting for ${cur.partner.name.ifBlank { "partner" }} update…")
+                val merged = mergedBySecret.values.sortedByDescending { it.timestampMs }
+                _partnerLiveSnapshots.value = merged
+                maybeAutoApplyPartnerPlan(merged)
+                if (userInitiated) {
+                    val pSnap = merged.firstOrNull { cur.partner.pairSecret.isNotBlank() && it.pairSecret == cur.partner.pairSecret }
+                        ?: merged.firstOrNull()
+                    if (pSnap != null) {
+                        showToast("Refreshed ${pSnap.friendName}'s status")
+                    } else {
+                        showToast("Waiting for ${cur.partner.name.ifBlank { "partner" }} update…")
+                    }
                 }
+            } finally {
+                partnerPollInFlight = false
             }
         }
     }
@@ -2100,7 +2274,8 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         }
         val cur = _state.value
         val updated = (cur.friends.filterNot { it.pairSecret == parsed.pairSecret } + parsed)
-        commit(cur.copy(friends = updated))
+        val updatedDeleted = cur.deletedFriendSecrets.filterNot { it == parsed.pairSecret }
+        commit(cur.copy(friends = updated, deletedFriendSecrets = updatedDeleted))
         refreshPartnerSnapshots()
         showToast("Paired with ${parsed.name}!")
     }
@@ -2125,15 +2300,29 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             cur.copy(
                 partnerSync = cur.partnerSync.copy(localEmail = normMine),
                 friends = cur.friends.filterNot { it.pairSecret == secret } + entry,
+                deletedFriendSecrets = cur.deletedFriendSecrets.filterNot { it == secret },
             ),
         )
         refreshPartnerSnapshots()
-        showToast("Paired with ${entry.name} via E2EE channel")
+        showToast("Paired with ${entry.name} (use Invite Link for private E2EE)")
     }
 
     fun removeFriend(pairSecret: String) {
         val cur = _state.value
-        commit(cur.copy(friends = cur.friends.filterNot { it.pairSecret == pairSecret }))
+        val nextPartner = if (cur.partner.pairSecret == pairSecret) {
+            cur.partner.copy(enabled = false, pairSecret = "")
+        } else {
+            cur.partner
+        }
+        val nextTombstones = (cur.deletedFriendSecrets + pairSecret).distinct().takeLast(60)
+        commit(
+            cur.copy(
+                partner = nextPartner,
+                friends = cur.friends.filterNot { it.pairSecret == pairSecret },
+                deletedFriendSecrets = nextTombstones,
+            ),
+        )
+        _partnerLiveSnapshots.value = _partnerLiveSnapshots.value.filterNot { it.pairSecret == pairSecret }
     }
 
     fun nudgeHangboardTargetOffset(deltaKg: Double) {
@@ -2153,7 +2342,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         showToast("Saved Beastmaker finger session!")
 
         // Finger/tendon hangs stay in their own tracker (not written to Health Connect as gym strength workouts)
-        if (!finalized.cloudSync.auth?.accessToken.isNullOrBlank()) {
+        if (!WeightsRepository.isTokenExpired(finalized.cloudSync.auth)) {
             syncCloudNow(silent = true)
         }
     }
@@ -2164,7 +2353,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val nextLogs = ft.recentLogs.filterNot { it.id == logId }
         val nextHistory = cur.history.filterNot { it.id == logId && it.isFingerSession }
         val nextDeleted = if (cur.history.any { it.id == logId }) {
-            (cur.deletedHistoryIds + logId).distinct().takeLast(120)
+            (cur.deletedHistoryIds + logId).distinct().takeLast(250)
         } else {
             cur.deletedHistoryIds
         }
@@ -2188,16 +2377,27 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
             bleHr.disconnect()
             motherboardBle.disconnect()
             soundAndHaptics.cancelRestNotification()
+            aiModelsJob?.cancel()
             val fresh = repository.wipeAllLocalAndAccountData()
             _state.value = fresh
+            _aiKeySet.value = false
+            _aiAvailableModels.value = emptyList()
+            _aiModelsError.value = null
+            _progressReport.value = null
+            _progressReportError.value = null
+            _partnerLiveSnapshots.value = emptyList()
+            _appliedProposalIds.value = emptySet()
+            _timerRemainingSec.value = 0
             dismissAllModals()
-            showToast("All local & synced session data deleted")
+            showToast("All local data & keys deleted (remote Drive backup unaffected)")
         }
     }
 
     override fun onCleared() {
-        bleHr.disconnect()
-        motherboardBle.disconnect()
+        persistChannel.close()
+        bleHr.release()
+        motherboardBle.release()
+        soundAndHaptics.release()
         super.onCleared()
     }
 }

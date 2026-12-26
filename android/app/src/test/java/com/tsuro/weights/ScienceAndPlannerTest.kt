@@ -167,10 +167,17 @@ class ScienceAndPlannerTest {
         assertTrue(plan.filter { it.hand == "left" }.all { it.holdLabel == "BM2000 Left Side Pocket · 20mm Inlay" })
         assertTrue(plan.filter { it.hand == "right" }.all { it.holdLabel == "BM2000 Right Side Pocket · 20mm Inlay" })
 
-        // Verify 14mm lower edge & 35mm top jug labels when workTarget >= 96% BW on max_2hand
+        // Verify 14mm lower edge stays safely on 20mm until calibrated, and unlocks on calibrated athletes >= 96% BW
+        val uncalibratedStrong = athlete.copy(
+            bodyweightKg = 70.0,
+            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0, calibrated2Hand = false),
+        )
+        val (_, uncalMax2Steps) = HangboardEngine.buildHangboardPlan(uncalibratedStrong, "max_2hand")
+        assertEquals(20, uncalMax2Steps.last().edgeMm)
+
         val strongAthlete = athlete.copy(
             bodyweightKg = 70.0,
-            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0),
+            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0, calibrated2Hand = true),
         )
         val (_, max2Steps) = HangboardEngine.buildHangboardPlan(strongAthlete, "max_2hand")
         assertEquals(35, max2Steps.first().edgeMm)
@@ -1200,10 +1207,10 @@ class ScienceAndPlannerTest {
             e1rm = 52.65,
             lastWeight = 41.0,
             lastWorkingKg = 41.0,
-            lastRepMax = 8,
+            lastRepMax = 10,
             progressionState = "step_up",
             calibrated = true,
-            lastReps = listOf(8, 8, 8),
+            lastReps = listOf(10, 10, 10),
             lastAt = now - 2 * 86_400_000L,
         )
         lifts["m_lat_pull"] = LiftRecord(
@@ -2648,6 +2655,246 @@ class ScienceAndPlannerTest {
             "Core focus should rotate in lower abs when upper abs & obliques were trained recently, got $upperIds",
             upperIds.any { it in setOf("m_decline_reverse_crunch", "m_hanging_leg_raise", "m_abs_mat") },
         )
+    }
+
+    @Test
+    fun auditWave2_templateBackExtensionNotDroppedAndStepUpGuardedAcrossRepBlocks() {
+        val now = 1_798_500_000_000L
+        val lifts = ScienceEngine.buildSeedLifts(now).toMutableMap()
+        // Set m_chest_press to step_up from a heavy 6-rep block (lastRepMax = 6)
+        lifts["m_chest_press"] = LiftRecord(
+            e1rm = 56.0,
+            lastWeight = 45.0,
+            lastWorkingKg = 45.0,
+            lastRepMax = 6,
+            progressionState = "step_up",
+            calibrated = true,
+            lastReps = listOf(6, 6, 6),
+            lastAt = now - 2 * 86_400_000L,
+        )
+
+        // 1. Lower split must include BOTH hip thrust AND back extension (both hinge), never duplicate squat
+        val baseAth = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull", "core"),
+            climberMode = true,
+            targetMinutes = 60,
+            mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+            lifts = lifts,
+        )
+        val lowerSess = PlannerEngine.createDynamicSession(WeightsState(athlete = baseAth), requestedSplitId = "finger_safe_lower", nowMs = now)
+        val lowerIds = lowerSess.steps.filter { it.type == "lift" }.map { it.stationId }
+        assertTrue("Lower split should keep back extension alongside hip thrust, got $lowerIds",
+            lowerIds.any { it in setOf("m_lower_back", "m_back_ext_45", "m_ghd") })
+        assertFalse("Lower split must not schedule both sled & seated leg press",
+            "m_leg_press" in lowerIds && "m_seated_leg_press" in lowerIds)
+
+        // 2. step_up from a 6-rep block moving into a 10-rep W2 block must NOT stack +1 step on top of higher reps
+        val upperSess = PlannerEngine.createDynamicSession(WeightsState(athlete = baseAth), requestedSplitId = "upper_push_pull", nowMs = now)
+        val chest = upperSess.steps.first { it.stationId == "m_chest_press" }
+        val chestWork = chest.sets.first { it.kind == "work" }
+        assertTrue("W2 chest press should have repMax >= 8, got ${chestWork.repMax}", chestWork.repMax >= 8)
+        assertFalse("Should not apply +1 step when transitioning from 6-rep block into higher-rep block: '${chest.rationale}'",
+            chest.rationale.contains("+1 step"))
+    }
+
+    @Test
+    fun auditWave2_repDropAddsRestDirectlyAndDeloadPreservesPreDeloadProgression() {
+        val now = 1_798_500_000_000L
+        val state = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("max_strength"),
+                climberMode = true,
+                mesocycle = MesocycleState(week = 2, sessionInWeek = 1, totalCompleted = 4),
+                lifts = ScienceEngine.buildSeedLifts(now),
+            ),
+        )
+        val sess = PlannerEngine.createDynamicSession(state, requestedSplitId = "upper_push_pull", nowMs = now)
+        val firstLiftIdx = sess.steps.indexOfFirst { it.type == "lift" }
+        val liftStep = sess.steps[firstLiftIdx]
+        val firstWorkIdx = liftStep.sets.indexOfFirst { it.kind == "work" }
+        val baseRest = liftStep.sets[firstWorkIdx].restSec
+        val repMin = liftStep.sets[firstWorkIdx].repMin
+
+        // Advance warmups if any, then log a severe rep drop (repMin - 3)
+        var s = sess.copy(currentStepIndex = firstLiftIdx, phase = "active")
+        repeat(firstWorkIdx) {
+            s = PlannerEngine.recordLiftSetAndAdapt(s, s.steps[firstLiftIdx].sets[it].targetReps).first
+        }
+        val (afterDrop, loggedSet) = PlannerEngine.recordLiftSetAndAdapt(s, (repMin - 3).coerceAtLeast(1))
+        assertNotNull("Logged set should be returned", loggedSet)
+        assertTrue("Severe rep drop should add +25s rest to logged set ($baseRest -> ${loggedSet!!.restSec})", loggedSet.restSec >= baseRest + 20)
+        assertEquals("Stored set restSec must match returned loggedSet.restSec", loggedSet.restSec, afterDrop.steps[firstLiftIdx].sets[firstWorkIdx].restSec)
+
+        // Deload session finalization must preserve pre-deload progressionState and exclude skipped cardio
+        val preDeloadLifts = ScienceEngine.buildSeedLifts(now).toMutableMap()
+        val preChest = preDeloadLifts["m_chest_press"]!!.copy(
+            e1rm = 60.0,
+            lastWorkingKg = 45.0,
+            progressionState = "step_up",
+            calibrated = true,
+        )
+        preDeloadLifts["m_chest_press"] = preChest
+        val deloadState = WeightsState(
+            athlete = state.athlete.copy(
+                mesocycle = MesocycleState(week = 4, sessionInWeek = 1, totalCompleted = 9),
+                lifts = preDeloadLifts,
+            ),
+        )
+        val deloadSess = PlannerEngine.createDynamicSession(deloadState, requestedSplitId = "upper_push_pull", nowMs = now)
+        val completedSteps = deloadSess.steps.map { st ->
+            when (st.type) {
+                "lift" -> st.copy(
+                    done = true,
+                    sets = st.sets.map { set -> set.copy(done = true, actualReps = set.targetReps) },
+                )
+                "cardio" -> st.copy(done = true, completedActualSec = 0) // Skipped cardio!
+                else -> st.copy(done = true, completedActualSec = st.durationSec)
+            }
+        }
+        val finalized = PlannerEngine.finalizeSessionToPlan(
+            deloadState.copy(activeSession = deloadSess.copy(steps = completedSteps, startedAt = now - 30 * 60_000L)),
+            nowMs = now,
+        )
+        val postChest = finalized.athlete.lifts["m_chest_press"]!!
+        assertEquals("Deload must preserve pre-deload step_up progressionState", "step_up", postChest.progressionState)
+        assertEquals("Deload must preserve pre-deload lastWorkingKg", 45.0, postChest.lastWorkingKg, 0.01)
+        val savedHist = finalized.history.first()
+        assertEquals("Skipped cardio (completedActualSec = 0) must log 0 cardioMin", 0, savedHist.cardioMin)
+    }
+
+    @Test
+    fun auditWave2_partnerSyncPreservesTelemetryAndSessionTweakGuardsPainPhrases() {
+        val now = 1_798_500_000_000L
+        val state = WeightsState(
+            athlete = AthleteProfile(onboarded = true, lifts = ScienceEngine.buildSeedLifts(now)),
+        )
+        val sess = PlannerEngine.createDynamicSession(state, requestedSplitId = "upper_push_pull", nowMs = now).copy(
+            bpmSamples = listOf(132, 140, 148),
+            hrSamples = listOf(com.tsuro.weights.model.TimedHrSample(now - 2000L, 140), com.tsuro.weights.model.TimedHrSample(now, 148)),
+            busyIds = listOf("m_chest_press"),
+            feedbackNote = "shoulder tight",
+            lastStepDoneAt = now - 10_000L,
+        )
+        val stateWithSess = state.copy(activeSession = sess)
+        val synced = PlannerEngine.buildSyncedPartnerSession(
+            state = stateWithSess,
+            partnerName = "Yoshimi",
+            pairSecret = "SECRET123456",
+            partnerSplitId = "upper_push_pull",
+            partnerSplitName = "Upper Pull & Push",
+            partnerStationIds = listOf("m_lat_pull", "m_low_row"),
+            partnerSetCounts = mapOf("m_lat_pull" to 3, "m_low_row" to 3),
+            nowMs = now,
+        )
+        assertEquals("Partner sync must preserve bpmSamples", listOf(132, 140, 148), synced.bpmSamples)
+        assertEquals("Partner sync must preserve hrSamples", 2, synced.hrSamples.size)
+        assertEquals("Partner sync must preserve busyIds", listOf("m_chest_press"), synced.busyIds)
+        assertEquals("Partner sync must preserve feedbackNote", "shoulder tight", synced.feedbackNote)
+        assertEquals("Partner sync must preserve lastStepDoneAt", now - 10_000L, synced.lastStepDoneAt)
+
+        // Offline SessionTweakEngine safety guards
+        val backPainPlan = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally(
+            "some lower back pain today", stateWithSess,
+        )
+        assertTrue("Lower back pain should protect lower_back", "lower_back" in backPainPlan.avoidJoints)
+        assertTrue("Pain phrase must NOT add a row station, got ${backPainPlan.addStations}", backPainPlan.addStations.isEmpty())
+
+        val negatedPain = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally(
+            "no knee pain anymore, feeling strong", stateWithSess,
+        )
+        assertFalse("Negated 'no knee pain' must not add knee to avoidJoints", "knee" in negatedPain.avoidJoints)
+        assertEquals("on", negatedPain.feelStrong)
+
+        val skipDeloadPlan = com.tsuro.weights.domain.SessionTweakEngine.parseFeedbackLocally(
+            "skip deload today", stateWithSess,
+        )
+        assertEquals("skip deload must NOT switch into recovery cardio_core split", "unchanged", skipDeloadPlan.split)
+    }
+
+    @Test
+    fun auditWave2_hangboardPainOverrideAnd14mmIsolationAndMeasuredStreak() {
+        val now = 1_798_500_000_000L
+        val injuredAth = AthleteProfile(
+            onboarded = true,
+            bodyweightKg = 70.0,
+            jointFlags = mapOf("fingers" to now - 3 * 86_400_000L), // 3 days ago (within 7-day window)
+            fingerTraining = FingerTrainingState(
+                preferredProtocol = "max_2hand",
+                mvc2Hand20mmKg = 80.0,
+                calibrated2Hand = true,
+            ),
+        )
+        val rec = HangboardEngine.recommendFingerProtocol(injuredAth, now)
+        assertEquals("Active finger pain within 7d must override preferred max_2hand with submax_daily", "submax_daily", rec.protocolId)
+
+        // 14mm max_2hand session must NOT overwrite 20mm MVC, and unmeasured reps (meanKg = null) must NOT advance streak
+        val unmeasuredIntervals = listOf(
+            com.tsuro.weights.domain.HangboardInterval(
+                index = 0, blockLabel = "Max 14mm", kind = "work", hand = "both",
+                gripLabel = "Half Crimp", edgeMm = 14, hangSec = 10, restSec = 120,
+                targetKg = 70.0, minKg = 66.0, maxKg = 76.0, cue = "Pull hard",
+                done = true, peakKg = 92.0, meanKg = null,
+            ),
+        )
+        val afterState = HangboardEngine.finalizeHangboardWorkout(
+            WeightsState(athlete = injuredAth.copy(jointFlags = emptyMap())),
+            "max_2hand",
+            unmeasuredIntervals,
+            nowMs = now,
+        )
+        val after14mm = afterState.athlete.fingerTraining
+        val log14mm = after14mm.recentLogs.first()
+        assertEquals("14mm peak must never overwrite 20mm MVC", 80.0, after14mm.mvc2Hand20mmKg, 0.01)
+        assertEquals("Unmeasured reps (meanKg = null) must not advance 2-hand streak", 0, after14mm.streak2Hand)
+        assertEquals("Unmeasured reps must not fabricate meanWorkKg", null, log14mm.meanWorkKg)
+    }
+
+    @Test
+    fun auditWave1And3_healthConnectMergeMotherboardCalibrationAndCloudTombstones() {
+        // 1. HealthConnectManager interval deduplication prevents multi-app double-counting
+        val t0 = 1_798_000_000_000L
+        val mergedMs = HealthConnectManager.mergeIntervalsDurationMs(
+            listOf(
+                t0 to (t0 + 60 * 60_000L),              // Garmin: 0..60m
+                (t0 + 15 * 60_000L) to (t0 + 75 * 60_000L), // Strava overlap: 15..75m
+                (t0 + 120 * 60_000L) to (t0 + 150 * 60_000L), // Separate 30m session
+            ),
+        )
+        assertEquals("Merged duration should be 75m + 30m = 105m", 105L * 60_000L, mergedMs)
+
+        // 2. MotherboardBleManager calibration mirrors around non-zero ADC zero offset & 24-bit signed boundary
+        val cal = listOf(
+            CalibrationRow(0.0, 0.0, 5000.0),
+            CalibrationRow(1.0, 50.0, 55000.0), // 1000 ADC counts per kg above 5000
+        )
+        assertEquals(+10.0, MotherboardBleManager.applySensorCalibration(15000, cal), 0.01)
+        assertEquals(-10.0, MotherboardBleManager.applySensorCalibration(-5000, cal), 0.01)
+        assertEquals(-1.0, MotherboardBleManager.applySensorCalibration(4000, cal), 0.01)
+
+        // 24-bit max positive (0x7FFFFF = +8,388,607) must NOT wrap negative!
+        val hexMaxPos = "0100" + "6400" + "ffff7f" + "000000" + "000000" + "000000"
+        val frameMaxPos = MotherboardBleManager.parseHexPacket(hexMaxPos)
+        assertNotNull(frameMaxPos)
+        assertTrue("0x7FFFFF must decode as positive force, got ${frameMaxPos!!.rawForces[0]}", frameMaxPos.rawForces[0] > 0.0)
+
+        // 3. GoogleCloudSyncClient OAuth CSRF state nonce & friend deletion tombstones
+        val (oauthUrl, nonce) = GoogleCloudSyncClient.buildCloudOAuthUrlWithState()
+        assertTrue("Nonce should be >= 20 chars", nonce.length >= 20)
+        assertTrue("OAuth URL must carry state=$nonce", oauthUrl.contains("state=$nonce"))
+
+        val fr = com.tsuro.weights.model.FriendEntry(id = "f1", name = "Alex", pairSecret = "SECRET_DEL_1")
+        val localState = WeightsState(
+            updatedAt = 2000L,
+            friends = emptyList(),
+            deletedFriendSecrets = listOf("SECRET_DEL_1"),
+        )
+        val remotePayload = CloudPayload(updatedAt = 1000L, friends = listOf(fr), deletedFriendSecrets = emptyList())
+        val merged = GoogleCloudSyncClient().mergeCloudAndLocalState(localState, remotePayload)
+        assertTrue("Deleted friend must not resurrect from remote payload", merged.friends.isEmpty())
+        assertTrue("Deletion tombstone must persist", "SECRET_DEL_1" in merged.deletedFriendSecrets)
     }
 }
 

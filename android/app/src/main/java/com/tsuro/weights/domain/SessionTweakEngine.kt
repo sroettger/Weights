@@ -316,8 +316,9 @@ object SessionTweakEngine {
                     }
                 }
             }
-            val addM = Regex("\\b(?:add|more|extra|include|plus|throw in|focus on|do some|some)\\b\\s+(?:some\\s+|a\\s+|an\\s+|the\\s+)?(.+)").find(c)
-            if (addM != null) {
+            val painOrSymptomRx = Regex("\\b(pain|hurts?|ache|aching|sore|soreness|tight|tweaked?|tweak|injured?|injury|stiff|strain|swollen|tendon|tender|avoid|protect|easy on|go easy)\\b")
+            val addM = Regex("\\b(?:add|more|extra|include|plus|throw in|focus on|do some)\\b\\s+(?:some\\s+|a\\s+|an\\s+|the\\s+)?(.+)").find(c)
+            if (addM != null && !painOrSymptomRx.containsMatchIn(c)) {
                 val frag = addM.groupValues[1]
                 when {
                     containsAny(frag, VO2_WORDS) -> {
@@ -344,7 +345,7 @@ object SessionTweakEngine {
                     }
                 }
             }
-            if (lastStationVerb != null && !nonStationCueRx.containsMatchIn(c) && c.split(Regex("\\s+")).size <= 4) {
+            if (lastStationVerb != null && !nonStationCueRx.containsMatchIn(c) && !painOrSymptomRx.containsMatchIn(c) && c.split(Regex("\\s+")).size <= 4) {
                 val ids = matchStations(c, includeAddOnly = lastStationVerb == "add")
                 if (ids.isNotEmpty()) {
                     if (lastStationVerb == "add") {
@@ -365,7 +366,7 @@ object SessionTweakEngine {
         // ---- Duration ----
         val current = session?.tweaks?.durationMin ?: session?.durationTargetMin ?: state.athlete.targetMinutes
         val minM = Regex("(\\d{2,3})\\s*(?:-?\\s*)(?:min|mins|minutes|m\\b|')").find(t)
-        val bareM = Regex("\\b(?:only|just|have|got|max|about)\\s+(\\d{2,3})\\b").find(t)
+        val bareM = Regex("\\b(?:only|just|have|got|max|about)\\s+(\\d{2,3})\\b(?!\\s*(?:reps?|sets?|kg|kgs?|lbs?|pounds?|km|%|sec|seconds?))").find(t)
         val hourM = Regex("(\\d(?:[.,]\\d)?)\\s*(?:h\\b|hr|hrs|hour|hours)").find(t)
         when {
             minM != null -> durationMin = minM.groupValues[1].toInt()
@@ -426,27 +427,41 @@ object SessionTweakEngine {
             }
         }
 
-        // ---- Joints ----
-        val fineRx = "(is |are |feels? )?(fine|better|ok|okay|good now|healed|no longer hurts)"
+        // ---- Joints (require pain/symptom/protection cues and respect explicit negation like "no knee pain") ----
+        val fineRx = "(is |are |feels? )?(fine|better|ok|okay|good now|strong|great|healed|no longer hurts?)"
+        val jointPainCue = "(pain|hurts?|ache|aching|sore|tight|tweak(?:ed)?|injur(?:ed|y)|stiff|strain|swollen|tender|issue|problem|bothering|avoid|protect|easy on|go easy|bad|soreness|fatigue|fatigued|tired|wrecked|fried|tweaky)"
         fun jointCheck(id: String, pattern: String) {
-            if (Regex("($pattern)\\s+$fineRx").containsMatchIn(t)) {
-                clear += id
-                avoid -= id
-            } else if (Regex(pattern).containsMatchIn(t)) {
-                avoid += id
+            val noPainRx = Regex("\\b(?:no|zero|without)\\s+(?:$pattern)\\s+(?:pain|issues?|soreness|problems?)\\b")
+            val okRx = Regex("\\b(?:$pattern)\\s+$fineRx\\b")
+            val hurtBefore = Regex("\\b$jointPainCue\\b[^,.]{0,24}\\b(?:$pattern)\\b")
+            val hurtAfter = Regex("\\b(?:$pattern)\\b[^,.]{0,24}\\b$jointPainCue\\b")
+            when {
+                noPainRx.containsMatchIn(t) || okRx.containsMatchIn(t) -> {
+                    clear += id
+                    avoid -= id
+                }
+                hurtBefore.containsMatchIn(t) || hurtAfter.containsMatchIn(t) -> {
+                    avoid += id
+                }
             }
         }
         jointCheck("knee", "knees?")
         jointCheck("shoulder", "shoulders?")
         jointCheck("fingers", "grip|fingers?|wrists?|forearms?|elbows?|pulleys?")
-        if (Regex("lower back|back (pain|hurts|is sore|sore|tight|is tight|tweak)|my back|sore back|tight back|bad back").containsMatchIn(t)) {
-            if (Regex("back\\s+$fineRx").containsMatchIn(t)) clear += "lower_back" else avoid += "lower_back"
+        val noBackPainRx = Regex("\\b(?:no|zero|without)\\s+(?:lower\\s+)?back\\s+(?:pain|issues?|soreness)\\b")
+        val backFineRx = Regex("\\b(?:lower\\s+)?back\\s+$fineRx\\b")
+        val backHurtRx = Regex("\\b(?:lower back|back\\s+(?:pain|hurts?|is sore|sore|tight|is tight|tweak(?:ed)?|ache|aching|stiff)|sore back|tight back|bad back|pain in (?:my )?(?:lower )?back)\\b")
+        when {
+            noBackPainRx.containsMatchIn(t) || backFineRx.containsMatchIn(t) -> clear += "lower_back"
+            backHurtRx.containsMatchIn(t) -> avoid += "lower_back"
         }
         if (avoid.isNotEmpty()) notes += "Protecting ${avoid.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }}"
         if (clear.isNotEmpty()) notes += "Cleared ${clear.joinToString(", ") { PlannerEngine.JOINT_LABELS[it] ?: it }} protection"
 
         // ---- Split ----
+        val skipDeloadRx = Regex("\\b(?:skip|no|cancel|end|stop)\\s+(?:the\\s+)?deload\\b")
         val splitKind = when {
+            skipDeloadRx.containsMatchIn(t) -> null
             Regex("\\b(auto|normal) (split|plan)\\b|\\bwhatever'?s next\\b").containsMatchIn(t) -> "auto"
             Regex("full[ -]?body").containsMatchIn(t) -> "full"
             Regex("recovery|easy day|rest day|light day|deload").containsMatchIn(t) -> "recovery"
@@ -531,9 +546,11 @@ object SessionTweakEngine {
         for (id in plan.removeStations.filter { isLiftId(it) }) {
             added = added - id
             removed = (removed + id).distinct()
+            swaps = swaps.filterValues { it != id }
         }
         for (id in plan.addStations.filter { isLiftId(it) }) {
             removed = removed - id
+            swaps = swaps - id
             added = (added + id).distinct()
         }
         for (s in plan.swaps) {
@@ -573,8 +590,8 @@ object SessionTweakEngine {
         val dropped = bIds.filter { it !in aIds }
         if (added.isNotEmpty()) parts += "+" + added.joinToString(", ") { shortName(it) }
         if (dropped.isNotEmpty()) parts += "−" + dropped.joinToString(", ") { shortName(it) }
-        val bSets = before.steps.sumOf { st -> st.sets.count { it.kind == "work" } }
-        val aSets = after.steps.sumOf { st -> st.sets.count { it.kind == "work" } }
+        val bSets = before.steps.filter { it.type == "lift" }.sumOf { PlannerEngine.countWorkRounds(it) }
+        val aSets = after.steps.filter { it.type == "lift" }.sumOf { PlannerEngine.countWorkRounds(it) }
         if (added.isEmpty() && dropped.isEmpty() && bSets != aSets) parts += "$bSets→$aSets sets"
         val bc = cardioLabel(before)
         val ac = cardioLabel(after)
@@ -600,7 +617,8 @@ object SessionTweakEngine {
                 for (st in s.steps) {
                     val desc = if (st.type == "lift") {
                         val w = st.sets.filter { it.kind == "work" }
-                        "${w.size} work sets ${w.firstOrNull()?.repMin ?: 0}-${w.firstOrNull()?.repMax ?: 0} reps"
+                        val rounds = PlannerEngine.countWorkRounds(st)
+                        "$rounds work sets ${w.firstOrNull()?.repMin ?: 0}-${w.firstOrNull()?.repMax ?: 0} reps"
                     } else {
                         "${st.durationSec / 60} min ${st.cardioMode}"
                     }

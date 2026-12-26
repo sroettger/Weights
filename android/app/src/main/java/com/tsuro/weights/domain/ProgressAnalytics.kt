@@ -179,8 +179,8 @@ object ProgressAnalytics {
     private val shortDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 
     fun mapMovementToArea(movement: String): String = when (movement) {
-        "vert_pull", "horiz_pull", "elbow_flex", "rear_delt" -> "pull"
-        "horiz_push", "vert_push", "elbow_ext", "lat_delt" -> "push"
+        "vert_pull", "horiz_pull", "elbow_flex", "rear_delt", "scapular" -> "pull"
+        "horiz_push", "vert_push", "elbow_ext", "lat_delt", "pec_fly", "lateral_raise" -> "push"
         "squat", "knee_ext", "calf", "hip_abd", "hip_add" -> "legs"
         "hinge", "knee_flex" -> "posterior"
         "core" -> "core"
@@ -361,7 +361,7 @@ object ProgressAnalytics {
             val startMs = monday.atStartOfDay(zone).toInstant().toEpochMilli()
             val endMs = monday.plusWeeks(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val inWeek = logs.filter { it.date in startMs until endMs }
-            val maxCount = inWeek.count { it.protocolId.startsWith("max") }
+            val maxCount = inWeek.count { HangboardEngine.PROTOCOLS[it.protocolId]?.isMax == true || it.protocolId.startsWith("max") }
             val submaxCount = inWeek.size - maxCount
             FingerWeekBucket(
                 weekStartMs = startMs,
@@ -384,11 +384,18 @@ object ProgressAnalytics {
             if (rev[i].totalSessions > 0) streak++ else break
         }
 
-        val forceLogs = logs
-            .filter { (it.peak2HandKg ?: it.meanWorkKg ?: 0.0) > 1.0 }
+        // Plot comparable protocols only (prefer 2-hand max/peak tests with real measured peak2HandKg;
+        // fall back to submax_daily measured peaks ONLY when no max/peak 2H logs exist yet so 45% submax never drops a 100% peak chart).
+        val max2HandLogs = logs
+            .filter { (it.protocolId == "peak_test" || it.protocolId == "max_2hand") && (it.peak2HandKg ?: 0.0) > 1.0 }
             .sortedBy { it.date }
+        val forceLogs = if (max2HandLogs.isNotEmpty()) {
+            max2HandLogs
+        } else {
+            logs.filter { it.protocolId == "submax_daily" && (it.peak2HandKg ?: 0.0) > 1.0 }.sortedBy { it.date }
+        }
         val peakPoints = forceLogs.map { log ->
-            val peak = round((log.peak2HandKg ?: log.meanWorkKg ?: 0.0) * 10.0) / 10.0
+            val peak = round((log.peak2HandKg ?: 0.0) * 10.0) / 10.0
             TrendPoint(
                 dateMs = log.date,
                 value = peak,
@@ -402,7 +409,7 @@ object ProgressAnalytics {
         } else {
             null
         }
-        val maxTotal = logs.count { it.protocolId.startsWith("max") }
+        val maxTotal = logs.count { HangboardEngine.PROTOCOLS[it.protocolId]?.isMax == true || it.protocolId.startsWith("max") }
         val submaxTotal = logs.size - maxTotal
 
         return FingerProgressSummary(
@@ -429,6 +436,7 @@ object ProgressAnalytics {
         zone: ZoneId = ZoneId.systemDefault(),
     ): List<AreaProgressSummary> {
         val unit = state.settings.unit
+        val unitMult = if (unit == "lb") 2.20462 else 1.0
         val allSeries = mutableListOf<LiftProgressSeries>()
 
         for ((stationId, record) in state.athlete.lifts) {
@@ -439,8 +447,8 @@ object ProgressAnalytics {
             val points = clean.map { pt ->
                 TrendPoint(
                     dateMs = pt.date,
-                    value = round(pt.e1rm * 10.0) / 10.0,
-                    secondaryValue = pt.weightKg,
+                    value = round(pt.e1rm * unitMult * 10.0) / 10.0,
+                    secondaryValue = round(pt.weightKg * unitMult * 10.0) / 10.0,
                     label = Instant.ofEpochMilli(pt.date).atZone(zone).toLocalDate().format(shortDateFmt),
                 )
             }
@@ -455,7 +463,7 @@ object ProgressAnalytics {
                 name = machine.name,
                 shortName = machine.shortName,
                 areaId = mapMovementToArea(machine.movement),
-                unitLabel = "e1RM kg",
+                unitLabel = "e1RM $unit",
                 points = points,
                 firstValue = first,
                 latestValue = latest,
@@ -479,6 +487,10 @@ object ProgressAnalytics {
             val avgDeltaPct = multiPoint.takeIf { it.isNotEmpty() }?.let { list ->
                 round(list.map { it.deltaPct }.average() * 10.0) / 10.0
             }
+            val stalling = multiPoint.count { it.progressionState == "step_down" || it.deltaPct <= -1.0 }
+            val improving = multiPoint.count {
+                it.progressionState != "step_down" && it.deltaPct > -1.0 && (it.deltaPct >= 1.5 || it.progressionState == "step_up")
+            }
             AreaProgressSummary(
                 areaId = areaId,
                 label = label,
@@ -486,8 +498,8 @@ object ProgressAnalytics {
                 compositePoints = composite,
                 avgDeltaPct = avgDeltaPct,
                 liftsTracked = sortedLifts.size,
-                liftsImproving = multiPoint.count { it.deltaPct >= 1.5 || it.progressionState == "step_up" },
-                liftsStalling = multiPoint.count { it.deltaPct <= -1.0 || it.progressionState == "step_down" },
+                liftsImproving = improving,
+                liftsStalling = stalling,
             )
         }
     }
@@ -547,7 +559,7 @@ object ProgressAnalytics {
         val hcSummary = state.wearable.googleHealthSummary
         val effectiveRhr = ath.todayRhr.takeIf { it in 38..110 } ?: ath.baselineRhr.coerceIn(40, 105)
         val baselineRhr = ath.baselineRhr.coerceIn(40, 105)
-        val maxHr = ath.maxHr.takeIf { it in 140..220 } ?: (220 - ath.age).coerceIn(155, 205)
+        val maxHr = ath.maxHr.takeIf { it in 140..220 } ?: ScienceEngine.estimateMaxHrFromAge(ath.age)
 
         val mergedVo2 = mergeMetricHistory(
             ath.vo2History,
@@ -558,22 +570,25 @@ object ProgressAnalytics {
             hcSummary?.rhrHistory.orEmpty(),
         )
 
-        val hcVo2 = mergedVo2.lastOrNull { it.source == "hc" }?.value
-            ?: hcSummary?.vo2Max?.takeIf { it in 18.0..95.0 }
-        val manualVo2 = mergedVo2.lastOrNull { it.source == "manual" }?.value
-            ?: ath.vo2Max?.takeIf { it in 18.0..95.0 && hcVo2 == null }
+        val directPts = mergedVo2.filter { it.source == "hc" || it.source == "manual" }
+        val latestDirect = directPts.lastOrNull()
+        val hcFallback = hcSummary?.vo2Max?.takeIf { it in 18.0..95.0 }
+        val manualFallback = ath.vo2Max?.takeIf { it in 18.0..95.0 }
         val paceVo2 = computeTreadmillPaceVo2Max(ath.vo2TreadmillKmh)
         val uthVo2 = computeUthVo2Max(maxHr, effectiveRhr)
 
         val (headline, sourceLabel, sourceCode) = when {
-            hcVo2 != null -> Triple(hcVo2, "Health Connect", "hc")
-            manualVo2 != null -> Triple(manualVo2, "Watch (logged)", "manual")
+            latestDirect != null -> Triple(
+                latestDirect.value,
+                if (latestDirect.source == "hc") "Health Connect" else "Watch (logged)",
+                latestDirect.source,
+            )
+            hcFallback != null -> Triple(hcFallback, "Health Connect", "hc")
+            manualFallback != null -> Triple(manualFallback, "Watch (logged)", "manual")
             paceVo2 != null -> Triple(paceVo2, "VO₂ treadmill pace", "pace")
             uthVo2 != null -> Triple(uthVo2, "RHR / MaxHR est.", "rhr")
             else -> Triple(null, "Not measured", "none")
         }
-
-        val directPts = mergedVo2.filter { it.source == "hc" || it.source == "manual" }
         val (trendPoints, trendSourceNote) = when {
             directPts.size >= 2 -> {
                 directPts.map { pt ->
@@ -638,8 +653,8 @@ object ProgressAnalytics {
             deltaVo2 = deltaVo2,
             trendPoints = trendPoints,
             trendSourceNote = trendSourceNote,
-            hcVo2Max = hcVo2,
-            manualVo2Max = manualVo2,
+            hcVo2Max = directPts.lastOrNull { it.source == "hc" }?.value ?: hcFallback,
+            manualVo2Max = directPts.lastOrNull { it.source == "manual" }?.value ?: manualFallback,
             paceImpliedVo2Max = paceVo2,
             uthHrRatioVo2Max = uthVo2,
             rhrCurrent = effectiveRhr,
@@ -745,7 +760,7 @@ object ProgressAnalytics {
             }
 
             appendLine("CARDIO & RECOVERY: VO2max ${vo2.headlineVo2Max ?: "n/a"} (${vo2.sourceLabel}, ${vo2.fitnessTier}, d ${vo2.deltaVo2 ?: "n/a"}) | RHR ${vo2.rhrCurrent}/${vo2.rhrBaseline} | HRV ${vo2.hrvCurrent ?: "n/a"}/${vo2.hrvBaseline} | Sleep7d ${ath.sleepAvg7d ?: ath.sleepHours ?: "n/a"}h | 30d cardio ${vo2.cardioMin30d}m (${vo2.vo2Sessions30d} VO2) | Pace VO2=${vo2.vo2TreadmillKmh} Z2=${vo2.zone2TreadmillKmh} km/h | Climb72h ${ath.climbingMin72h}m | Joints: ${ath.jointFlags.keys.joinToString(",").ifBlank { "none" }}")
-            appendLine("VALID IDS: goals=[max_strength,hypertrophy,body_focus,fat_loss,endurance] focus=[pull,push,legs,glutes,core,arms,posture] cardio=[cardio_health,fat_burn,minimal] stations=[$catalogHint]")
+            appendLine("VALID IDS: goals=[max_strength,hypertrophy,body_focus,fat_loss,endurance] focus=[pull,push,legs,glutes,core] cardio=[cardio_health,fat_burn,minimal] stations=[$catalogHint]")
         }
     }
 
@@ -868,12 +883,17 @@ object ProgressAnalytics {
         if (sleepAvg != null && sleepAvg < 6.2) {
             watchouts += "7-day sleep average is low (${ScienceEngine.formatKgNumber(sleepAvg)}h) — watch cumulative fatigue."
             if (!curMeso.deload && ath.mesocycle.week >= 3 && (pullArea?.liftsStalling ?: 0) + (pushArea?.liftsStalling ?: 0) >= 2) {
+                val targetDeloadWeek = when {
+                    curMeso.totalWeeks == 8 && curMeso.week >= 5 -> 8
+                    curMeso.totalWeeks == 8 -> 4
+                    else -> 5
+                }
                 proposals += PlanChangeProposal(
                     id = "prop_deload_now",
                     title = "Take a 1-week Recovery Deload",
                     reason = "Low sleep (${ScienceEngine.formatKgNumber(sleepAvg)}h) plus stalling lifts point to accumulated fatigue.",
                     category = "recovery",
-                    diffLabel = "W${ath.mesocycle.week} → Deload W4",
+                    diffLabel = "W${ath.mesocycle.week} → Deload W$targetDeloadWeek",
                     triggerDeload = true,
                 )
             }
@@ -959,7 +979,7 @@ object ProgressAnalytics {
                     appliedNotes += "${m} min"
                 }
             }
-            p.focusAreas?.map { it.trim().lowercase() }?.filter { it in validFocusIds }?.distinct()?.take(3)?.let { f ->
+            p.focusAreas?.map { it.trim().lowercase() }?.filter { it in validFocusIds }?.distinct()?.take(3)?.takeIf { it.isNotEmpty() }?.let { f ->
                 if (f != ath.focusAreas) {
                     ath = ath.copy(focusAreas = f)
                     appliedNotes += "Focus: ${f.joinToString(", ")}"
@@ -1008,7 +1028,11 @@ object ProgressAnalytics {
             } else if (p.triggerDeload) {
                 val curMeso = ScienceEngine.getMesocyclePhase(ath)
                 if (!curMeso.deload) {
-                    val deloadWeek = if (curMeso.totalWeeks == 8) 4 else 5
+                    val deloadWeek = when {
+                        curMeso.totalWeeks == 8 && curMeso.week >= 5 -> 8
+                        curMeso.totalWeeks == 8 -> 4
+                        else -> 5
+                    }
                     ath = ath.copy(mesocycle = ath.mesocycle.copy(week = deloadWeek, sessionInWeek = 1))
                     appliedNotes += "Switched to Deload W$deloadWeek"
                 }

@@ -2,7 +2,6 @@ package com.tsuro.weights.ui.screens
 
 import android.app.Activity
 import android.content.res.Configuration
-import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -30,12 +29,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +44,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,6 +88,14 @@ private fun gripAccentColor(gripType: String, c: StationDeckColors): Color = whe
     else -> if (c.isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
 }
 
+private fun formatForceVal(kg: Double, unit: String): String {
+    val value = if (unit == "lb") kg * 2.20462 else kg
+    return ScienceEngine.formatKgNumber(value)
+}
+
+private fun formatForceWithUnit(kg: Double, unit: String): String =
+    "${formatForceVal(kg, unit)} ${if (unit == "lb") "lb" else "kg"}"
+
 @Composable
 fun HangboardCoachScreen(
     fromSettings: Boolean,
@@ -96,6 +104,7 @@ fun HangboardCoachScreen(
     onRequestBlePermissionAndConnect: () -> Unit,
 ) {
     val c = LocalDeckColors.current
+    val unit = state.settings.unit
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -130,6 +139,7 @@ fun HangboardCoachScreen(
     val mb by viewModel.motherboard.collectAsState()
     val rec = remember(state.athlete) { HangboardEngine.recommendFingerProtocol(state.athlete) }
     var selectedProtoId by rememberSaveable { mutableStateOf(rec.protocolId) }
+    var pendingProtoSwitchId by remember { mutableStateOf<String?>(null) }
     var showDemoSlider by rememberSaveable { mutableStateOf(false) }
 
     val (proto, basePlan) = remember(state.athlete, selectedProtoId) {
@@ -141,10 +151,11 @@ fun HangboardCoachScreen(
     var stepIdx by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
     var phase by rememberSaveable(selectedProtoId) { mutableStateOf("idle") } // "idle" | "prep" | "hang" | "rest" | "done"
     var remainingSec by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
+    var pausedPhase by rememberSaveable(selectedProtoId) { mutableStateOf<String?>(null) }
+    var pausedRemainingSec by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
     var repPeakKg by remember { mutableDoubleStateOf(0.0) }
     var repSamplesSum by remember { mutableDoubleStateOf(0.0) }
     var repSamplesCount by remember { mutableIntStateOf(0) }
-    var aboveThresholdSinceMs by remember { mutableLongStateOf(0L) }
 
     // Preserve completed reps when nudging -1kg / +1kg mid-session
     LaunchedEffect(basePlan) {
@@ -185,39 +196,29 @@ fun HangboardCoachScreen(
         }
     }
 
-    // Auto-start hang on sustained pull (>= 180ms debounce so chalking/brushing doesn't false-trigger)
-    LaunchedEffect(mb.totalKg, phase, currentStep, mb.status) {
-        if ((phase == "idle" || phase == "prep") && currentStep != null && mb.status != "disconnected") {
-            val trigger = max(7.0, currentStep.minKg * 0.55)
-            if (mb.totalKg >= trigger) {
-                val nowElapsed = SystemClock.elapsedRealtime()
-                if (aboveThresholdSinceMs == 0L) {
-                    aboveThresholdSinceMs = nowElapsed
-                    delay(185L)
-                    if ((phase == "idle" || phase == "prep") && viewModel.motherboard.value.totalKg >= trigger) {
-                        val liveForce = viewModel.motherboard.value.totalKg
-                        aboveThresholdSinceMs = 0L
-                        repPeakKg = liveForce
-                        repSamplesSum = liveForce
-                        repSamplesCount = 1
-                        viewModel.soundAndHaptics.playSetLogged(state.settings.sound)
-                        phase = "hang"
-                        remainingSec = currentStep.hangSec
-                    }
-                } else if (nowElapsed - aboveThresholdSinceMs >= 180L) {
-                    aboveThresholdSinceMs = 0L
-                    repPeakKg = mb.totalKg
-                    repSamplesSum = mb.totalKg
-                    repSamplesCount = 1
-                    viewModel.soundAndHaptics.playSetLogged(state.settings.sound)
-                    phase = "hang"
-                    remainingSec = currentStep.hangSec
-                }
-            } else {
-                aboveThresholdSinceMs = 0L
+    // Auto-start hang on sustained pull (>= 180ms debounce so chalking/brushing doesn't false-trigger).
+    // Keyed on the boolean `isAboveTrigger` (NOT raw 30 Hz `mb.totalKg`) so continuous force jitter
+    // never cancels the 180ms debounce timer!
+    val autoTriggerKg = currentStep?.let { max(7.0, it.minKg * 0.55) } ?: Double.MAX_VALUE
+    val isAboveTrigger = (phase == "idle" || phase == "prep") &&
+        currentStep != null &&
+        mb.status != "disconnected" &&
+        mb.totalKg >= autoTriggerKg
+
+    LaunchedEffect(isAboveTrigger, phase, currentStep?.index, mb.status) {
+        if (isAboveTrigger && currentStep != null) {
+            delay(180L)
+            val liveForce = viewModel.motherboard.value.totalKg
+            if ((phase == "idle" || phase == "prep") && liveForce >= autoTriggerKg) {
+                pausedPhase = null
+                pausedRemainingSec = 0
+                repPeakKg = liveForce
+                repSamplesSum = liveForce
+                repSamplesCount = 1
+                viewModel.soundAndHaptics.playSetLogged(state.settings.sound)
+                phase = "hang"
+                remainingSec = currentStep.hangSec
             }
-        } else {
-            aboveThresholdSinceMs = 0L
         }
     }
 
@@ -248,8 +249,9 @@ fun HangboardCoachScreen(
                     "hang" -> {
                         val st = intervals.getOrNull(stepIdx) ?: break
                         viewModel.motherboardBle.setLed("off")
-                        val mean = if (repSamplesCount > 0) repSamplesSum / repSamplesCount else st.targetKg
-                        val peak = if (repPeakKg > 0.0) repPeakKg else st.targetKg
+                        // Only persist actual measured load-cell force (null when running timer-only without Motherboard)
+                        val mean = if (repSamplesCount > 0) repSamplesSum / repSamplesCount else null
+                        val peak = if (repPeakKg > 0.0) repPeakKg else null
                         val updated = intervals.toMutableList().also {
                             it[stepIdx] = st.copy(done = true, peakKg = peak, meanKg = mean)
                         }
@@ -327,36 +329,91 @@ fun HangboardCoachScreen(
         }
     }
 
-    val onStartPrep: () -> Unit = {
-        phase = "prep"
-        remainingSec = 3
+    val onRequestSelectProto: (String) -> Unit = { protoId ->
+        if (protoId != selectedProtoId) {
+            if (intervals.any { it.done } && phase != "done") {
+                pendingProtoSwitchId = protoId
+            } else {
+                selectedProtoId = protoId
+            }
+        }
+    }
+    val onStartOrResume: () -> Unit = {
+        val resumePhase = pausedPhase
+        val resumeSec = pausedRemainingSec
+        if (phase == "idle" && resumePhase != null && resumeSec > 0) {
+            pausedPhase = null
+            pausedRemainingSec = 0
+            phase = resumePhase
+            remainingSec = resumeSec
+        } else {
+            pausedPhase = null
+            pausedRemainingSec = 0
+            phase = "prep"
+            remainingSec = 3
+        }
     }
     val onPause: () -> Unit = {
         viewModel.motherboardBle.setLed("off")
+        if (phase == "rest" || phase == "hang" || phase == "prep") {
+            pausedPhase = phase
+            pausedRemainingSec = remainingSec.coerceAtLeast(1)
+        }
         phase = "idle"
     }
     val onSkipCurrentRep: () -> Unit = {
         viewModel.motherboardBle.setLed("off")
-        val st = intervals.getOrNull(stepIdx)
-        if (st != null) {
-            intervals = intervals.toMutableList().also {
-                it[stepIdx] = st.copy(done = true, peakKg = st.targetKg, meanKg = st.targetKg)
-            }
-            if (stepIdx < intervals.lastIndex) {
-                stepIdx += 1
-                phase = if (phase == "idle") "idle" else "prep"
-                remainingSec = if (phase == "prep") 3 else 0
-            } else {
-                phase = "done"
-                remainingSec = 0
-            }
+        pausedPhase = null
+        pausedRemainingSec = 0
+        // Leave skipped rep unlogged (done = false, no fabricated targetKg) and advance cleanly
+        if (stepIdx < intervals.lastIndex) {
+            stepIdx += 1
+            phase = if (phase == "idle") "idle" else "prep"
+            remainingSec = if (phase == "prep") 3 else 0
+        } else {
+            phase = "done"
+            remainingSec = 0
         }
     }
     val onSelectStep: (Int) -> Unit = { idx ->
         viewModel.motherboardBle.setLed("off")
+        pausedPhase = null
+        pausedRemainingSec = 0
         stepIdx = idx
         phase = "idle"
         remainingSec = 0
+    }
+
+    if (pendingProtoSwitchId != null) {
+        val targetProto = HangboardEngine.PROTOCOLS[pendingProtoSwitchId]
+        AlertDialog(
+            onDismissRequest = { pendingProtoSwitchId = null },
+            containerColor = c.surface1,
+            title = { Text("Switch protocol?", color = c.text, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    text = "Switching to ${targetProto?.shortLabel ?: "another protocol"} will discard your ${intervals.count { it.done }} unsaved intervals from ${proto.shortLabel}.",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val nextId = pendingProtoSwitchId
+                        pendingProtoSwitchId = null
+                        if (nextId != null) selectedProtoId = nextId
+                    },
+                ) {
+                    Text("Switch", color = c.danger, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingProtoSwitchId = null }) {
+                    Text("Keep Session", color = c.textSecondary)
+                }
+            },
+        )
     }
 
     Surface(
@@ -367,14 +424,17 @@ fun HangboardCoachScreen(
         if (isLandscape) {
             HangboardLandscapeCockpit(
                 fromSettings = fromSettings,
+                unit = unit,
                 proto = proto,
                 rec = rec,
                 selectedProtoId = selectedProtoId,
-                onSelectProto = { selectedProtoId = it },
+                onSelectProto = onRequestSelectProto,
                 intervals = intervals,
                 stepIdx = stepIdx,
                 currentStep = currentStep,
                 phase = phase,
+                pausedPhase = pausedPhase,
+                pausedRemainingSec = pausedRemainingSec,
                 remainingSec = remainingSec,
                 switchBanner = switchBanner,
                 mb = mb,
@@ -397,7 +457,7 @@ fun HangboardCoachScreen(
                 onZeroTare = { viewModel.motherboardBle.zeroTare() },
                 onNudgeOffset = { viewModel.nudgeHangboardTargetOffset(it) },
                 onSelectStep = onSelectStep,
-                onStartPrep = onStartPrep,
+                onStartPrep = onStartOrResume,
                 onPause = onPause,
                 onSkipCurrentRep = onSkipCurrentRep,
                 onSaveSession = { viewModel.saveHangboardSession(proto.id, intervals) },
@@ -406,14 +466,17 @@ fun HangboardCoachScreen(
         } else {
             HangboardPortraitFullScreen(
                 fromSettings = fromSettings,
+                unit = unit,
                 proto = proto,
                 rec = rec,
                 selectedProtoId = selectedProtoId,
-                onSelectProto = { selectedProtoId = it },
+                onSelectProto = onRequestSelectProto,
                 intervals = intervals,
                 stepIdx = stepIdx,
                 currentStep = currentStep,
                 phase = phase,
+                pausedPhase = pausedPhase,
+                pausedRemainingSec = pausedRemainingSec,
                 remainingSec = remainingSec,
                 switchBanner = switchBanner,
                 mb = mb,
@@ -436,7 +499,7 @@ fun HangboardCoachScreen(
                 onZeroTare = { viewModel.motherboardBle.zeroTare() },
                 onNudgeOffset = { viewModel.nudgeHangboardTargetOffset(it) },
                 onSelectStep = onSelectStep,
-                onStartPrep = onStartPrep,
+                onStartPrep = onStartOrResume,
                 onPause = onPause,
                 onSkipCurrentRep = onSkipCurrentRep,
                 onSaveSession = { viewModel.saveHangboardSession(proto.id, intervals) },
@@ -453,6 +516,7 @@ fun HangboardCoachScreen(
 @Composable
 private fun HangboardLandscapeCockpit(
     fromSettings: Boolean,
+    unit: String,
     proto: HangboardProtocolSpec,
     rec: FingerRecommendation,
     selectedProtoId: String,
@@ -461,6 +525,8 @@ private fun HangboardLandscapeCockpit(
     stepIdx: Int,
     currentStep: HangboardInterval?,
     phase: String,
+    pausedPhase: String?,
+    pausedRemainingSec: Int,
     remainingSec: Int,
     switchBanner: String?,
     mb: MotherboardSnapshot,
@@ -536,11 +602,22 @@ private fun HangboardLandscapeCockpit(
             }
 
             MotherboardCompactControls(
+                unit = unit,
                 mb = mb,
                 showDemoSlider = showDemoSlider,
                 onToggleDemoSlider = onToggleDemoSlider,
                 onZeroTare = onZeroTare,
                 onConnectOrDisconnectBle = onConnectOrDisconnectBle,
+            )
+        }
+
+        if (mb.errorMessage.isNotBlank()) {
+            Text(
+                text = mb.errorMessage,
+                fontSize = 11.sp,
+                color = c.warning,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -576,7 +653,7 @@ private fun HangboardLandscapeCockpit(
                         compact = true,
                     )
                 } else {
-                    SessionCompleteSummaryCard(proto = proto, intervals = intervals)
+                    SessionCompleteSummaryCard(proto = proto, intervals = intervals, unit = unit)
                 }
             }
 
@@ -599,8 +676,11 @@ private fun HangboardLandscapeCockpit(
 
                 if (currentStep != null && phase != "done") {
                     TimerAndForceCockpitCard(
+                        unit = unit,
                         step = currentStep,
                         phase = phase,
+                        pausedPhase = pausedPhase,
+                        pausedRemainingSec = pausedRemainingSec,
                         remainingSec = remainingSec,
                         mb = mb,
                         gripColor = gripColor,
@@ -616,6 +696,8 @@ private fun HangboardLandscapeCockpit(
 
                 HangboardActionButtonsRow(
                     phase = phase,
+                    pausedPhase = pausedPhase,
+                    pausedRemainingSec = pausedRemainingSec,
                     intervals = intervals,
                     onStartPrep = onStartPrep,
                     onPause = onPause,
@@ -634,6 +716,7 @@ private fun HangboardLandscapeCockpit(
 @Composable
 private fun HangboardPortraitFullScreen(
     fromSettings: Boolean,
+    unit: String,
     proto: HangboardProtocolSpec,
     rec: FingerRecommendation,
     selectedProtoId: String,
@@ -642,6 +725,8 @@ private fun HangboardPortraitFullScreen(
     stepIdx: Int,
     currentStep: HangboardInterval?,
     phase: String,
+    pausedPhase: String?,
+    pausedRemainingSec: Int,
     remainingSec: Int,
     switchBanner: String?,
     mb: MotherboardSnapshot,
@@ -697,6 +782,7 @@ private fun HangboardPortraitFullScreen(
             }
 
             MotherboardCompactControls(
+                unit = unit,
                 mb = mb,
                 showDemoSlider = showDemoSlider,
                 onToggleDemoSlider = onToggleDemoSlider,
@@ -781,8 +867,11 @@ private fun HangboardPortraitFullScreen(
                 )
 
                 TimerAndForceCockpitCard(
+                    unit = unit,
                     step = currentStep,
                     phase = phase,
+                    pausedPhase = pausedPhase,
+                    pausedRemainingSec = pausedRemainingSec,
                     remainingSec = remainingSec,
                     mb = mb,
                     gripColor = gripColor,
@@ -793,7 +882,7 @@ private fun HangboardPortraitFullScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                SessionCompleteSummaryCard(proto = proto, intervals = intervals)
+                SessionCompleteSummaryCard(proto = proto, intervals = intervals, unit = unit)
             }
 
             if (mb.errorMessage.isNotBlank()) {
@@ -804,6 +893,8 @@ private fun HangboardPortraitFullScreen(
         // Pinned Portrait Bottom Controls
         HangboardActionButtonsRow(
             phase = phase,
+            pausedPhase = pausedPhase,
+            pausedRemainingSec = pausedRemainingSec,
             intervals = intervals,
             onStartPrep = onStartPrep,
             onPause = onPause,
@@ -819,6 +910,7 @@ private fun HangboardPortraitFullScreen(
 
 @Composable
 private fun MotherboardCompactControls(
+    unit: String,
     mb: MotherboardSnapshot,
     showDemoSlider: Boolean,
     onToggleDemoSlider: () -> Unit,
@@ -862,10 +954,11 @@ private fun MotherboardCompactControls(
         val connected = mb.status == "connected"
         val connecting = mb.status == "connecting"
         val batt = mb.batteryPct?.let { " $it%" }.orEmpty()
+        val unitLbl = if (unit == "lb") "lb" else "kg"
         val label = when {
-            connected -> "● BLE ${ScienceEngine.formatKgNumber(mb.totalKg)}kg$batt"
+            connected -> "● BLE ${formatForceVal(mb.totalKg, unit)}$unitLbl$batt"
             connecting -> "◌ Scanning…"
-            mb.status == "simulating" -> "● Sim ${ScienceEngine.formatKgNumber(mb.totalKg)}kg"
+            mb.status == "simulating" -> "● Sim ${formatForceVal(mb.totalKg, unit)}$unitLbl"
             else -> "Pair Motherboard"
         }
         Surface(
@@ -1329,10 +1422,11 @@ private fun StepProgressHeaderRow(
             }
         }
 
-        // Segmented Step Bars (color-coded by completed vs active grip type, tappable to jump)
+        // Segmented Step Bars (wrapped in tall 28dp hit target for chalky fingers)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             intervals.forEachIndexed { idx, item ->
                 val itemAccent = gripAccentColor(item.gripType, c)
@@ -1344,11 +1438,18 @@ private fun StepProgressHeaderRow(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(7.dp)
-                        .clip(CircleShape)
-                        .background(segColor)
+                        .height(28.dp)
                         .clickable { onSelectStep(idx) },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(CircleShape)
+                            .background(segColor),
+                    )
+                }
             }
         }
     }
@@ -1356,8 +1457,11 @@ private fun StepProgressHeaderRow(
 
 @Composable
 private fun TimerAndForceCockpitCard(
+    unit: String,
     step: HangboardInterval,
     phase: String,
+    pausedPhase: String?,
+    pausedRemainingSec: Int,
     remainingSec: Int,
     mb: MotherboardSnapshot,
     gripColor: Color,
@@ -1368,6 +1472,7 @@ private fun TimerAndForceCockpitCard(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDeckColors.current
+    val unitLbl = if (unit == "lb") "lb" else "kg"
     val inZone = mb.totalKg >= step.minKg && (step.uncappedTop || mb.totalKg <= step.maxKg)
     val overZone = !step.uncappedTop && mb.totalKg > step.maxKg
     val cardBorder = when {
@@ -1377,20 +1482,26 @@ private fun TimerAndForceCockpitCard(
         else -> c.borderStrong
     }
 
-    val phaseBadgeText = when (phase) {
-        "prep" -> "GET SET"
-        "hang" -> "PULL / HOLD"
-        "rest" -> "REST · UP NEXT"
+    val isPaused = phase == "idle" && pausedPhase != null && pausedRemainingSec > 0
+    val phaseBadgeText = when {
+        isPaused && pausedPhase == "rest" -> "PAUSED REST"
+        isPaused && pausedPhase == "hang" -> "PAUSED PULL"
+        isPaused -> "PAUSED"
+        phase == "prep" -> "GET SET"
+        phase == "hang" -> "PULL / HOLD"
+        phase == "rest" -> "REST · UP NEXT"
         else -> "READY"
     }
-    val phaseColor = when (phase) {
-        "hang" -> c.success
-        "prep" -> c.warning
-        "rest" -> gripColor
+    val phaseColor = when {
+        isPaused -> c.warning
+        phase == "hang" -> c.success
+        phase == "prep" -> c.warning
+        phase == "rest" -> gripColor
         else -> c.textSecondary
     }
-    val timerDisplay = when (phase) {
-        "prep", "hang", "rest" -> "${remainingSec}s"
+    val timerDisplay = when {
+        isPaused -> "${pausedRemainingSec}s"
+        phase == "prep" || phase == "hang" || phase == "rest" -> "${remainingSec}s"
         else -> "${step.hangSec}s"
     }
 
@@ -1447,9 +1558,9 @@ private fun TimerAndForceCockpitCard(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val maxStr = if (step.uncappedTop) "MAX" else ScienceEngine.formatKgNumber(step.maxKg)
+                    val maxStr = if (step.uncappedTop) "MAX" else formatForceVal(step.maxKg, unit)
                     Text(
-                        text = "Target ${ScienceEngine.formatKgNumber(step.minKg)}–$maxStr kg",
+                        text = "Target ${formatForceVal(step.minKg, unit)}–$maxStr $unitLbl",
                         style = TabularMonoStyle,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -1463,7 +1574,7 @@ private fun TimerAndForceCockpitCard(
                             else -> c.text
                         }
                         Text(
-                            text = "${ScienceEngine.formatKgNumber(mb.totalKg)} kg",
+                            text = formatForceWithUnit(mb.totalKg, unit),
                             style = TabularMonoStyle,
                             fontSize = if (landscape) 26.sp else 28.sp,
                             fontWeight = FontWeight.Black,
@@ -1478,7 +1589,7 @@ private fun TimerAndForceCockpitCard(
                         )
                     } else {
                         Text(
-                            text = "~${ScienceEngine.formatKgNumber(step.targetKg)} kg",
+                            text = "~${formatForceWithUnit(step.targetKg, unit)}",
                             style = TabularMonoStyle,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
@@ -1486,22 +1597,22 @@ private fun TimerAndForceCockpitCard(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = { onNudgeOffset(-1.0) },
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
                         ) {
-                            Text("-1kg", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(if (unit == "lb") "-2 lb" else "-1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = { onNudgeOffset(+1.0) },
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(38.dp),
                         ) {
-                            Text("+1kg", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(if (unit == "lb") "+2 lb" else "+1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1625,6 +1736,7 @@ private fun TargetZoneForceBar(
 private fun SessionCompleteSummaryCard(
     proto: HangboardProtocolSpec,
     intervals: List<HangboardInterval>,
+    unit: String = "kg",
 ) {
     val c = LocalDeckColors.current
     val doneCount = intervals.count { it.done }
@@ -1642,7 +1754,7 @@ private fun SessionCompleteSummaryCard(
         ) {
             Text("SESSION COMPLETE", fontSize = 11.sp, fontWeight = FontWeight.Black, color = c.success)
             Text(proto.name, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = c.text, textAlign = TextAlign.Center)
-            val peakSuffix = peak?.let { " · Peak ${ScienceEngine.formatKgNumber(it)} kg" }.orEmpty()
+            val peakSuffix = peak?.let { " · Peak ${formatForceWithUnit(it, unit)}" }.orEmpty()
             Text(
                 text = "$doneCount/${intervals.size} intervals logged$peakSuffix",
                 style = TabularMonoStyle,
@@ -1656,6 +1768,8 @@ private fun SessionCompleteSummaryCard(
 @Composable
 private fun HangboardActionButtonsRow(
     phase: String,
+    pausedPhase: String?,
+    pausedRemainingSec: Int,
     intervals: List<HangboardInterval>,
     onStartPrep: () -> Unit,
     onPause: () -> Unit,
@@ -1664,6 +1778,7 @@ private fun HangboardActionButtonsRow(
 ) {
     val c = LocalDeckColors.current
     val doneCount = intervals.count { it.done }
+    val hasPausedTimer = phase == "idle" && pausedPhase != null && pausedRemainingSec > 0
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1687,6 +1802,13 @@ private fun HangboardActionButtonsRow(
                 }
             }
             "idle" -> {
+                val idleBtnText = when {
+                    hasPausedTimer && pausedPhase == "rest" -> "Resume Rest (${pausedRemainingSec}s) →"
+                    hasPausedTimer && pausedPhase == "hang" -> "Resume Pull (${pausedRemainingSec}s) →"
+                    hasPausedTimer -> "Resume (${pausedRemainingSec}s) →"
+                    doneCount == 0 -> "Start Guided Timer →"
+                    else -> "Next Rep (3s Prep) →"
+                }
                 Button(
                     onClick = onStartPrep,
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
@@ -1696,7 +1818,7 @@ private fun HangboardActionButtonsRow(
                         .height(44.dp),
                 ) {
                     Text(
-                        text = if (doneCount == 0) "Start Guided Timer →" else "Resume Timer (3s Prep) →",
+                        text = idleBtnText,
                         fontWeight = FontWeight.ExtraBold,
                     )
                 }

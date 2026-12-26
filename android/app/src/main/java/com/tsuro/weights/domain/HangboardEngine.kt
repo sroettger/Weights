@@ -144,19 +144,21 @@ object HangboardEngine {
     fun recommendFingerProtocol(athlete: AthleteProfile, nowMs: Long = System.currentTimeMillis()): FingerRecommendation {
         val ft = normalizeFingerTraining(athlete.fingerTraining, athlete.bodyweightKg)
         val meso = ScienceEngine.getMesocyclePhase(athlete)
-        val fingerPain = athlete.jointFlags["fingers"]?.let { nowMs - it < 48 * 3_600_000L } == true
+        // Align finger-injury protection window (7 days) with PlannerEngine.activePainJoints
+        val fingerPain = athlete.jointFlags["fingers"]?.let { nowMs - it < 7 * 86_400_000L } == true
         val climbed18h = athlete.recentClimbingAt?.let { nowMs in it..(it + 18 * 3_600_000L) } == true
         val daysSinceMax = ft.lastMaxAt?.let { (nowMs - it) / 86_400_000.0 } ?: 99.0
         val collagen = getCollagenWindowStatus(athlete, nowMs)
 
-        if (ft.preferredProtocol != "auto" && PROTOCOLS.containsKey(ft.preferredProtocol)) {
-            return FingerRecommendation(ft.preferredProtocol, "Pinned protocol preference", collagen, meso.deload)
-        }
+        // Safety gates (finger pain & deload) ALWAYS take priority over a pinned max protocol
         if (fingerPain) {
             return FingerRecommendation("submax_daily", "Finger protection active · gentle 40–45% collagen pulse", collagen, meso.deload)
         }
         if (meso.deload) {
             return FingerRecommendation("submax_daily", "${meso.name} deload · submax tendon nourishment only", collagen, true)
+        }
+        if (ft.preferredProtocol != "auto" && PROTOCOLS.containsKey(ft.preferredProtocol)) {
+            return FingerRecommendation(ft.preferredProtocol, "Pinned protocol preference", collagen, false)
         }
         if (!climbed18h && daysSinceMax >= 5.5) {
             val maxId = if (ft.lastMaxVariant == "max_1arm") "max_2hand" else "max_1arm"
@@ -215,7 +217,13 @@ object HangboardEngine {
             uncappedTop: Boolean = false,
             cue: String,
         ) {
-            val tKg = max(6.0, roundHalf(rawTargetKg + offset))
+            // Do not shift peak_test reference lines, and apply half-scale offset on single-arm pulls
+            val appliedOffset = when {
+                kind == "test" -> 0.0
+                hand == "left" || hand == "right" -> offset * 0.5
+                else -> offset
+            }
+            val tKg = max(6.0, roundHalf(rawTargetKg + appliedOffset))
             val half = bandHalfKg ?: max(2.5, roundHalf(tKg * 0.08))
             val holdLbl = holdLabelFor(edgeMm, hand)
             val (gripTitle, fingersSubtitle, activeFingers) = when (gripType) {
@@ -335,8 +343,11 @@ object HangboardEngine {
             }
             "max_2hand" -> {
                 val mvc2 = ft.mvc2Hand20mmKg
-                val workTarget = mvc2 * (if (meso.deload) 0.78 else 0.88)
-                val edge = if (workTarget >= athlete.bodyweightKg * 0.96) 14 else 20
+                val baseWorkTarget = mvc2 * (if (meso.deload) 0.78 else 0.88)
+                // Only step down to 14 mm when 2-hand 20 mm MVC is genuinely calibrated above BW, and scale 14 mm target by 0.85×
+                val use14mm = ft.calibrated2Hand && baseWorkTarget >= athlete.bodyweightKg * 0.96
+                val edge = if (use14mm) 14 else 20
+                val workTarget = if (use14mm) baseWorkTarget * 0.85 else baseWorkTarget
                 addStep("warmup", "Warm-up 1/3", "jug_warmup", 35, "both", 10, 30, mvc2 * 0.50, 3.5, false, "Easy scapular engagement & blood flow on top jugs")
                 addStep("warmup", "Warm-up 2/3", "half_crimp", 20, "both", 7, 45, mvc2 * 0.70, 3.0, false, "4-finger half-crimp check on 20mm inlay side pockets")
                 addStep("warmup", "Warm-up 3/3", "half_crimp", edge, "both", 5, 60, workTarget * 0.90, 2.5, false, "5s neural primer pull before working sets")
@@ -353,7 +364,7 @@ object HangboardEngine {
                         rawTargetKg = workTarget,
                         bandHalfKg = 2.5,
                         cue = if (edge == 14) {
-                            "Lower outer 14mm edge · strict 90° PIP half-crimp"
+                            "Lower outer 14mm edge · strict 90° PIP half-crimp (scaled 14mm load)"
                         } else {
                             "20mm inlay side pockets · strict 90° PIP half-crimp, shoulders down"
                         },
@@ -398,17 +409,24 @@ object HangboardEngine {
             if (rPeak != null && rPeak > 8.0) ft = ft.copy(mvcRight20mmKg = roundHalf(rPeak), calibrated1Arm = true)
             ft = ft.copy(lastMaxAt = nowMs)
         } else if (protocolId == "max_1arm") {
-            workDone.filter { it.hand == "left" }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvcLeft20mmKg }?.let {
+            var bumpedByPr = false
+            workDone.filter { it.hand == "left" && it.edgeMm == 20 }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvcLeft20mmKg }?.let {
                 ft = ft.copy(mvcLeft20mmKg = roundHalf(it), calibrated1Arm = true)
+                bumpedByPr = true
             }
-            workDone.filter { it.hand == "right" }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvcRight20mmKg }?.let {
+            workDone.filter { it.hand == "right" && it.edgeMm == 20 }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvcRight20mmKg }?.let {
                 ft = ft.copy(mvcRight20mmKg = roundHalf(it), calibrated1Arm = true)
+                bumpedByPr = true
             }
             if (!meso.deload) {
                 val expectedWork = completedSteps.count { it.kind == "work" }
-                val hitZone = workDone.size >= expectedWork && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
-                val nextStreak = if (hitZone) ft.streak1Arm + 1 else ft.streak1Arm
-                if (nextStreak >= 3) {
+                val hasMeasuredSensor = workDone.isNotEmpty() && workDone.all { it.meanKg != null }
+                val hitZone = expectedWork > 0 &&
+                    workDone.size >= expectedWork &&
+                    hasMeasuredSensor &&
+                    workDone.all { (it.meanKg ?: 0.0) >= it.targetKg * 0.93 }
+                val nextStreak = if (hitZone) ft.streak1Arm + 1 else 0
+                if (nextStreak >= 3 && !bumpedByPr) {
                     val diff = abs(ft.mvcLeft20mmKg - ft.mvcRight20mmKg)
                     val lGain = if (diff >= 4.0 && ft.mvcLeft20mmKg > ft.mvcRight20mmKg) 0.5 else 1.5
                     val rGain = if (diff >= 4.0 && ft.mvcRight20mmKg > ft.mvcLeft20mmKg) 0.5 else 1.5
@@ -419,23 +437,30 @@ object HangboardEngine {
                     )
                     steppedUp = true
                 } else {
-                    ft = ft.copy(streak1Arm = nextStreak)
+                    ft = ft.copy(streak1Arm = if (bumpedByPr) 0 else nextStreak)
                 }
             }
             ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_1arm")
         } else if (protocolId == "max_2hand") {
-            workDone.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvc2Hand20mmKg }?.let {
+            var bumpedByPr = false
+            // Only record 20 mm peaks into mvc2Hand20mmKg (never mix 14 mm pulls into the 20 mm benchmark)
+            workDone.filter { it.edgeMm == 20 }.mapNotNull { it.peakKg }.maxOrNull()?.takeIf { it > ft.mvc2Hand20mmKg }?.let {
                 ft = ft.copy(mvc2Hand20mmKg = roundHalf(it), calibrated2Hand = true)
+                bumpedByPr = true
             }
             if (!meso.deload) {
                 val expectedWork = completedSteps.count { it.kind == "work" }
-                val hitZone = workDone.size >= expectedWork && workDone.all { (it.meanKg ?: it.targetKg) >= it.targetKg * 0.93 }
-                val nextStreak = if (hitZone) ft.streak2Hand + 1 else ft.streak2Hand
-                if (nextStreak >= 3) {
+                val hasMeasuredSensor = workDone.isNotEmpty() && workDone.all { it.meanKg != null }
+                val hitZone = expectedWork > 0 &&
+                    workDone.size >= expectedWork &&
+                    hasMeasuredSensor &&
+                    workDone.all { (it.meanKg ?: 0.0) >= it.targetKg * 0.93 }
+                val nextStreak = if (hitZone) ft.streak2Hand + 1 else 0
+                if (nextStreak >= 3 && !bumpedByPr) {
                     ft = ft.copy(mvc2Hand20mmKg = roundHalf(ft.mvc2Hand20mmKg + 2.5), streak2Hand = 0)
                     steppedUp = true
                 } else {
-                    ft = ft.copy(streak2Hand = nextStreak)
+                    ft = ft.copy(streak2Hand = if (bumpedByPr) 0 else nextStreak)
                 }
             }
             ft = ft.copy(lastMaxAt = nowMs, lastMaxVariant = "max_2hand")
@@ -452,7 +477,7 @@ object HangboardEngine {
             peak2HandKg = done.filter { it.hand == "both" }.mapNotNull { it.peakKg }.maxOrNull(),
             peakLeftKg = done.filter { it.hand == "left" }.mapNotNull { it.peakKg }.maxOrNull(),
             peakRightKg = done.filter { it.hand == "right" }.mapNotNull { it.peakKg }.maxOrNull(),
-            meanWorkKg = workDone.mapNotNull { it.meanKg ?: it.targetKg }.takeIf { it.isNotEmpty() }?.average(),
+            meanWorkKg = workDone.mapNotNull { it.meanKg }.takeIf { it.isNotEmpty() }?.average(),
             steppedUp = steppedUp,
         )
 
