@@ -2376,4 +2376,213 @@ class ScienceAndPlannerTest {
         assertFalse(calf.name.contains("Seated Leg Press", ignoreCase = true))
         assertTrue(calf.name.contains("Calf", ignoreCase = true))
     }
+
+    @Test
+    fun editRecordedSetsAndHistoryWorkoutTest() {
+        val now = 1_798_300_000_000L
+        val machine = FloorCatalog.getMachineById("m_ultra_row")!!
+
+        // 1. Live editing a logged set updates weight, reps, hitFailureEarly, and optionally remaining undone work sets
+        val step = WorkoutStep(
+            id = "step_edit_row",
+            type = "lift",
+            stationId = machine.id,
+            stationName = machine.name,
+            sets = listOf(
+                LiftSet(kind = "warmup", warmupIndex = 1, warmupTotal = 1, setIndex = 0, targetReps = 8, repMin = 8, repMax = 8, weightKg = 36.0, done = true, actualReps = 8),
+                LiftSet(kind = "work", setIndex = 1, targetReps = 7, repMin = 6, repMax = 8, weightKg = 65.3, rir = 2, done = true, actualReps = 9),
+                LiftSet(kind = "work", setIndex = 2, targetReps = 7, repMin = 6, repMax = 8, weightKg = 65.3, rir = 2, done = false),
+                LiftSet(kind = "work", setIndex = 3, targetReps = 7, repMin = 6, repMax = 8, weightKg = 65.3, rir = 2, done = false),
+            ),
+        )
+        val sess = com.tsuro.weights.model.WorkoutSession(
+            id = "sess_edit_live",
+            createdAt = now,
+            startedAt = now - 600_000L,
+            phase = "resting",
+            currentStepIndex = 0,
+            steps = listOf(step),
+        )
+
+        val edited = PlannerEngine.editLoggedSet(
+            session = sess,
+            stepIndex = 0,
+            setIndex = 1,
+            newWeightKg = 70.0,
+            newActualReps = 5,
+            applyWeightToRemaining = true,
+        )
+        val editedSets = edited.steps[0].sets
+        assertEquals(36.0, editedSets[0].weightKg, 0.01) // warm-up untouched
+        assertEquals(70.0, editedSets[1].weightKg, 0.01)
+        assertEquals(5, editedSets[1].actualReps)
+        assertTrue("5 reps < repMin 6 should set hitFailureEarly", editedSets[1].hitFailureEarly)
+        assertEquals(70.0, editedSets[2].weightKg, 0.01)
+        assertEquals(70.0, editedSets[3].weightKg, 0.01)
+
+        // 2. Un-logging a set on a completed step re-opens the step and returns session to active at that step
+        val completedSess = edited.copy(
+            phase = "summary",
+            completedAt = now,
+            steps = listOf(
+                edited.steps[0].copy(
+                    done = true,
+                    sets = editedSets.map { s -> if (s.done) s else s.copy(done = true, actualReps = 7) },
+                ),
+            ),
+        )
+        val unlogged = PlannerEngine.unlogSet(completedSess, stepIndex = 0, setIndex = 3)
+        assertEquals("active", unlogged.phase)
+        assertEquals(0, unlogged.currentStepIndex)
+        assertEquals(null, unlogged.completedAt)
+        assertFalse(unlogged.steps[0].done)
+        assertFalse(unlogged.steps[0].sets[3].done)
+        assertEquals(null, unlogged.steps[0].sets[3].actualReps)
+        assertTrue(unlogged.steps[0].sets[2].done)
+
+        // 3. Parsing both legacy summary strings and structured highlights
+        val legacyRow = PlannerEngine.parseHighlightForEdit(
+            com.tsuro.weights.model.WorkoutHighlight(name = "Ultra Diverging Seated Row", summary = "3×[9,7,7] @ 65.3 kg", e1rmGain = 14.6),
+        )
+        assertEquals("m_ultra_row", legacyRow.stationId)
+        assertEquals(65.3, legacyRow.weightKg, 0.01)
+        assertEquals(listOf(9, 7, 7), legacyRow.reps)
+        assertFalse(legacyRow.isBodyweight)
+
+        val legacyMicro = PlannerEngine.parseHighlightForEdit(
+            com.tsuro.weights.model.WorkoutHighlight(name = "Lat Pulldown · Wide Bar", summary = "3×9 @ 52 + 2×2.3 kg", e1rmGain = 0.0),
+        )
+        assertEquals("m_lat_pull", legacyMicro.stationId)
+        assertEquals(56.6, legacyMicro.weightKg, 0.01)
+        assertEquals(listOf(9, 9, 9), legacyMicro.reps)
+
+        val legacySmith = PlannerEngine.parseHighlightForEdit(
+            com.tsuro.weights.model.WorkoutHighlight(name = "Smith Incline Press", summary = "3×[9,5,5] @ 12.5 kg/side", e1rmGain = 5.1),
+        )
+        assertEquals("m_smith_incline", legacySmith.stationId)
+        assertEquals(12.5, legacySmith.weightKg, 0.01)
+        assertEquals(listOf(9, 5, 5), legacySmith.reps)
+
+        val legacyGhd = PlannerEngine.parseHighlightForEdit(
+            com.tsuro.weights.model.WorkoutHighlight(name = "GHD Hip & Back Extension", summary = "3×10/10/9 BW", e1rmGain = 0.0),
+        )
+        assertEquals("m_ghd", legacyGhd.stationId)
+        assertEquals(0.0, legacyGhd.weightKg, 0.01)
+        assertEquals(listOf(10, 10, 9), legacyGhd.reps)
+        assertFalse("m_ghd supports chest plates (plate_held) so weight can be edited", legacyGhd.isBodyweight)
+
+        val legacyAbs = PlannerEngine.parseHighlightForEdit(
+            com.tsuro.weights.model.WorkoutHighlight(name = "Floor Mat · Hollow Leg Lowers", summary = "3×15/12/12 BW", e1rmGain = 0.0),
+        )
+        assertEquals("m_abs_mat", legacyAbs.stationId)
+        assertEquals(0.0, legacyAbs.weightKg, 0.01)
+        assertEquals(listOf(15, 12, 12), legacyAbs.reps)
+        assertTrue(legacyAbs.isBodyweight)
+
+        val legacyAsym = PlannerEngine.parseHighlightForEdit(
+            com.tsuro.weights.model.WorkoutHighlight(name = "Smith Incline Press", summary = "2×[8,8] @ 2.5 kg (1 side)", e1rmGain = 0.0),
+        )
+        assertEquals(1.25, legacyAsym.weightKg, 0.01)
+        assertEquals(listOf(8, 8), legacyAsym.reps)
+
+        // 4. Editing a saved workout in History updates the history entry, recalculates LiftRecord (e1RM, progression,
+        //    history point), AND refreshes an unstarted briefing's prescribed loads!
+        val histDate = now - 86_400_000L
+        val priorDate = now - 6 * 86_400_000L
+        val initialRowRec = LiftRecord(
+            e1rm = 83.33,
+            lastWeight = 65.3,
+            lastWorkingKg = 65.3,
+            lastRepMax = 8,
+            progressionState = "hold",
+            calibrated = true,
+            lastReps = listOf(7, 7, 6),
+            lastAt = histDate,
+            history = listOf(
+                com.tsuro.weights.model.LiftHistoryPoint(date = priorDate, e1rm = 68.76, weightKg = 50.0),
+                com.tsuro.weights.model.LiftHistoryPoint(date = histDate, e1rm = 83.33, weightKg = 65.3),
+            ),
+        )
+        val histEntry = com.tsuro.weights.model.WorkoutHistoryEntry(
+            id = "sess_hist_edit",
+            date = histDate,
+            splitName = "Upper Pull, Push & Core",
+            mesoWeek = 6,
+            mesoName = "Force W6",
+            durationMin = 56,
+            totalSets = 3,
+            highlights = listOf(
+                com.tsuro.weights.model.WorkoutHighlight(
+                    name = machine.name,
+                    summary = "3×[7,7,6] @ 65.3 kg",
+                    e1rmGain = 14.6,
+                    stationId = machine.id,
+                    weightKg = 65.3,
+                    reps = listOf(7, 7, 6),
+                    repMin = 6,
+                    repMax = 8,
+                    rir = 2,
+                ),
+            ),
+        )
+        val athlete = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull"),
+            mesocycle = MesocycleState(week = 6, sessionInWeek = 1, totalCompleted = 14),
+            lifts = ScienceEngine.buildSeedLifts(now) + (machine.id to initialRowRec),
+        )
+        val briefing = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = athlete, history = listOf(histEntry)),
+            requestedSplitId = "upper_push_pull",
+            nowMs = now,
+        )
+        assertEquals("briefing", briefing.phase)
+        assertEquals(null, briefing.startedAt)
+        val stateBefore = WeightsState(athlete = athlete, history = listOf(histEntry), activeSession = briefing)
+
+        // User corrects the saved workout: actually lifted 72.5 kg for 4 sets of [8, 8, 8, 8]
+        val stateAfter = PlannerEngine.editHistoryWorkout(
+            state = stateBefore,
+            historyId = histEntry.id,
+            editedLifts = listOf(
+                PlannerEngine.EditableHistoryLift(
+                    stationId = machine.id,
+                    name = machine.name,
+                    weightKg = 72.5,
+                    reps = listOf(8, 8, 8, 8),
+                    repMin = 6,
+                    repMax = 8,
+                    rir = 2,
+                    isBodyweight = false,
+                ),
+            ),
+        )
+
+        val updatedEntry = stateAfter.history.first()
+        assertEquals(4, updatedEntry.totalSets)
+        assertEquals(72.5, updatedEntry.highlights.first().weightKg!!, 0.01)
+        assertEquals(listOf(8, 8, 8, 8), updatedEntry.highlights.first().reps)
+        assertTrue(updatedEntry.highlights.first().summary.contains("4×[8,8,8,8]"))
+        assertTrue(updatedEntry.highlights.first().summary.contains("72.5"))
+
+        val updatedRec = stateAfter.athlete.lifts[machine.id]!!
+        assertEquals(72.5, updatedRec.lastWeight, 0.01)
+        assertEquals(72.5, updatedRec.lastWorkingKg, 0.01)
+        assertEquals(listOf(8, 8, 8, 8), updatedRec.lastReps)
+        assertEquals("step_up", updatedRec.progressionState)
+        assertTrue("Expected higher e1RM (${updatedRec.e1rm}) > 83.33", updatedRec.e1rm > 83.33)
+        assertEquals(72.5, updatedRec.history.last().weightKg, 0.01)
+        assertEquals(updatedRec.e1rm, updatedRec.history.last().e1rm, 0.01)
+
+        // Unstarted briefing should reflect the bumped weight automatically!
+        val beforeBriefingRow = stateBefore.activeSession?.steps?.firstOrNull { it.stationId == machine.id }
+            ?.sets?.firstOrNull { it.kind == "work" }?.weightKg
+        val afterBriefingRow = stateAfter.activeSession?.steps?.firstOrNull { it.stationId == machine.id }
+            ?.sets?.firstOrNull { it.kind == "work" }?.weightKg
+        if (beforeBriefingRow != null && afterBriefingRow != null) {
+            assertTrue("Expected briefing load ($afterBriefingRow) > before ($beforeBriefingRow)", afterBriefingRow > beforeBriefingRow)
+        }
+    }
 }
+

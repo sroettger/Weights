@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -2536,6 +2537,7 @@ private fun ProgramAndProfileSheet(state: WeightsState, viewModel: WeightsViewMo
 private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewModel) {
     val c = LocalDeckColors.current
     val fmt = remember { SimpleDateFormat("MMM d · HH:mm", Locale.US) }
+    var editingHistoryEntry by remember { mutableStateOf<com.tsuro.weights.model.WorkoutHistoryEntry?>(null) }
 
     Column(
         modifier = Modifier
@@ -2572,7 +2574,12 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                         modifier = Modifier.weight(1f),
                     )
                     if (st.done) {
-                        Text("✓ Done", fontSize = 12.sp, color = c.success)
+                        Text(
+                            text = if (st.type == "lift") "✓ Done · Edit" else "✓ Done",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.success,
+                        )
                     } else {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2661,14 +2668,35 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                 gymHistory.take(30).forEach { h ->
                     Surface(shape = RoundedCornerShape(12.dp), color = c.surface1, border = BorderStroke(1.dp, c.borderStrong), modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(h.splitName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
-                                Text(
-                                    text = "×",
-                                    fontSize = 16.sp,
-                                    color = c.textMuted,
-                                    modifier = Modifier.clickable { viewModel.deleteHistoryItem(h.id) },
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (h.highlights.isNotEmpty()) {
+                                        Text(
+                                            text = "✎ Edit",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.accent,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { editingHistoryEntry = h }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "×",
+                                        fontSize = 16.sp,
+                                        color = c.textMuted,
+                                        modifier = Modifier.clickable { viewModel.deleteHistoryItem(h.id) },
+                                    )
+                                }
                             }
                             Text(
                                 text = "${fmt.format(Date(h.date))} · ${h.mesoName} · ${h.durationMin}m · ${h.totalSets} sets",
@@ -2676,7 +2704,7 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
                                 fontSize = 11.sp,
                                 color = c.textSecondary,
                             )
-                            h.highlights.take(3).forEach { hl ->
+                            h.highlights.forEach { hl ->
                                 Text("• ${hl.name}: ${hl.summary}", fontSize = 12.sp, color = c.textSecondary)
                             }
                         }
@@ -2724,6 +2752,251 @@ private fun QueueAndHistorySheet(state: WeightsState, viewModel: WeightsViewMode
             }
         }
     }
+
+    val editEntry = editingHistoryEntry
+    if (editEntry != null) {
+        EditHistoryWorkoutDialog(
+            entry = editEntry,
+            state = state,
+            onDismiss = { editingHistoryEntry = null },
+            onSave = { edits ->
+                editingHistoryEntry = null
+                viewModel.editHistoryWorkout(editEntry.id, edits)
+            },
+        )
+    }
+}
+
+@Composable
+private fun EditHistoryWorkoutDialog(
+    entry: com.tsuro.weights.model.WorkoutHistoryEntry,
+    state: WeightsState,
+    onDismiss: () -> Unit,
+    onSave: (List<PlannerEngine.EditableHistoryLift>) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val unit = state.settings.unit
+    val editableList = remember(entry.id) {
+        mutableStateListOf<PlannerEngine.EditableHistoryLift>().apply {
+            entry.highlights.forEach { hl ->
+                add(PlannerEngine.parseHighlightForEdit(hl, state.athlete.lifts))
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface1,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("EDIT RECORDED WORKOUT", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accent)
+                Text(entry.splitName, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = c.text)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Adjust any weight or set reps below. Lift progression, Progress charts, and upcoming weights recalculate automatically.",
+                    fontSize = 11.sp,
+                    color = c.textSecondary,
+                )
+                editableList.forEachIndexed { idx, item ->
+                    val machine = item.stationId.takeIf { it.isNotBlank() }?.let { FloorCatalog.getMachineById(it) }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.surface2,
+                        border = BorderStroke(1.dp, c.borderStrong),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(item.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.text)
+
+                            if (!item.isBodyweight) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nextW = if (machine != null) {
+                                                ScienceEngine.nudgeWeightKg(machine, item.weightKg, -1)
+                                            } else {
+                                                (item.weightKg - 2.5).coerceAtLeast(0.0)
+                                            }
+                                            editableList[idx] = item.copy(weightKg = nextW)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("−", fontWeight = FontWeight.Black, color = c.text)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = c.surface1,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = ScienceEngine.formatSetLoadDisplay(machine, item.weightKg, unit),
+                                            style = TabularMonoStyle,
+                                            fontSize = 13.sp,
+                                            color = c.accent,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nextW = if (machine != null) {
+                                                ScienceEngine.nudgeWeightKg(machine, item.weightKg, +1)
+                                            } else {
+                                                item.weightKg + 2.5
+                                            }
+                                            editableList[idx] = item.copy(weightKg = nextW)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("+", fontWeight = FontWeight.Black, color = c.text)
+                                    }
+                                }
+                            }
+
+                            // Per-set reps rows
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                item.reps.forEachIndexed { sIdx, repVal ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Set ${sIdx + 1}",
+                                            style = TabularMonoStyle,
+                                            fontSize = 12.sp,
+                                            color = c.textSecondary,
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = c.surface1,
+                                                border = BorderStroke(1.dp, c.borderStrong),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .clickable {
+                                                        val nextReps = item.reps.toMutableList().also {
+                                                            it[sIdx] = (repVal - 1).coerceAtLeast(0)
+                                                        }
+                                                        editableList[idx] = item.copy(reps = nextReps)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    "−",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = c.text,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = "$repVal reps",
+                                                style = TabularMonoStyle,
+                                                fontSize = 13.sp,
+                                                color = c.text,
+                                                modifier = Modifier.width(62.dp),
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(7.dp),
+                                                color = c.surface1,
+                                                border = BorderStroke(1.dp, c.borderStrong),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .clickable {
+                                                        val nextReps = item.reps.toMutableList().also {
+                                                            it[sIdx] = (repVal + 1).coerceAtMost(100)
+                                                        }
+                                                        editableList[idx] = item.copy(reps = nextReps)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    "+",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = c.text,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (item.reps.size < 8) {
+                                        Text(
+                                            text = "+ Add set",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.teal,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    val lastR = item.reps.lastOrNull() ?: item.repMax
+                                                    editableList[idx] = item.copy(reps = item.reps + lastR)
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    if (item.reps.size > 1) {
+                                        Text(
+                                            text = "− Remove set",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.textMuted,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    editableList[idx] = item.copy(reps = item.reps.dropLast(1))
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(editableList.toList()) },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Save Changes", fontWeight = FontWeight.ExtraBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = c.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable

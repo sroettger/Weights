@@ -1529,6 +1529,7 @@ fun ActiveDeckStage(
                 }
 
                 // Sets Checklist or Live Cardio / VO₂max Telemetry Cockpit
+                var editingSetIdx by remember(step.id) { mutableStateOf<Int?>(null) }
                 if (step.type == "lift") {
                     val workRounds = PlannerEngine.countWorkRounds(step)
                     val removableRounds = PlannerEngine.countRemovableWorkRounds(step)
@@ -1545,6 +1546,11 @@ fun ActiveDeckStage(
                                 isCurrent = sIdx == nextSetIndex,
                                 machine = machine,
                                 unit = state.settings.unit,
+                                onClick = if (set.done) {
+                                    { editingSetIdx = sIdx }
+                                } else {
+                                    null
+                                },
                             )
                         }
                         item(key = "add_set_row") {
@@ -1620,6 +1626,35 @@ fun ActiveDeckStage(
                         timerRemainingSec = timerRemainingSec,
                         viewModel = viewModel,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+
+                val editTargetIdx = editingSetIdx
+                val editTargetSet = editTargetIdx?.let { step.sets.getOrNull(it) }
+                if (editTargetIdx != null && editTargetSet != null) {
+                    val hasRemainingUndoneWork = editTargetSet.kind == "work" &&
+                        step.sets.drop(editTargetIdx + 1).any { it.kind == "work" && !it.done }
+                    EditRecordedSetDialog(
+                        stationName = step.stationName,
+                        set = editTargetSet,
+                        machine = machine,
+                        unit = state.settings.unit,
+                        hasRemainingWorkSets = hasRemainingUndoneWork,
+                        onDismiss = { editingSetIdx = null },
+                        onSave = { newWeightKg, newReps, applyRemaining ->
+                            editingSetIdx = null
+                            viewModel.editRecordedSet(
+                                stepIndex = sess.currentStepIndex,
+                                setIndex = editTargetIdx,
+                                newWeightKg = newWeightKg,
+                                newActualReps = newReps,
+                                applyWeightToRemaining = applyRemaining,
+                            )
+                        },
+                        onUnlog = {
+                            editingSetIdx = null
+                            viewModel.unlogRecordedSet(sess.currentStepIndex, editTargetIdx)
+                        },
                     )
                 }
 
@@ -1709,6 +1744,30 @@ fun ActiveDeckStage(
                         onPickReps = { reps -> viewModel.logSetReps(reps) },
                     )
                 }
+                else -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "✓ All sets logged · Tap any set above to edit weight or reps",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                        )
+                        Button(
+                            onClick = { viewModel.resumeNextUndoneStep() },
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                        ) {
+                            Text("Continue Workout →", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1720,6 +1779,7 @@ private fun DeckSetRow(
     isCurrent: Boolean,
     machine: com.tsuro.weights.domain.GymMachine?,
     unit: String,
+    onClick: (() -> Unit)? = null,
 ) {
     val c = LocalDeckColors.current
     val bg = when {
@@ -1738,6 +1798,7 @@ private fun DeckSetRow(
             .clip(RoundedCornerShape(11.dp))
             .background(bg)
             .border(1.dp, borderColor, RoundedCornerShape(11.dp))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 11.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1774,7 +1835,7 @@ private fun DeckSetRow(
         }
 
         val rightLabel = when {
-            set.done -> "✓ ${set.actualReps ?: set.targetReps} reps"
+            set.done -> "✓ ${set.actualReps ?: set.targetReps} reps  ✎"
             set.kind == "warmup" -> "${set.targetReps} reps"
             set.repMin != set.repMax -> "${set.repMin}–${set.repMax} reps · RIR ${set.rir}"
             else -> "${set.targetReps} reps · RIR ${set.rir}"
@@ -1786,6 +1847,239 @@ private fun DeckSetRow(
         }
         Text(rightLabel, style = TabularMonoStyle, fontSize = 12.sp, color = rightColor)
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EditRecordedSetDialog(
+    stationName: String,
+    set: LiftSet,
+    machine: com.tsuro.weights.domain.GymMachine?,
+    unit: String,
+    hasRemainingWorkSets: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (newWeightKg: Double, newReps: Int, applyWeightToRemaining: Boolean) -> Unit,
+    onUnlog: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val isBw = machine?.loadType == "bodyweight"
+    var weightKg by remember(set) { mutableStateOf(set.weightKg) }
+    var reps by remember(set) { mutableIntStateOf(set.actualReps ?: set.targetReps) }
+    var applyRemaining by remember(set) { mutableStateOf(hasRemainingWorkSets) }
+    var manualWeightMode by remember(set) { mutableStateOf(false) }
+    var manualWeightText by remember(set) { mutableStateOf(ScienceEngine.formatKgNumber(set.weightKg)) }
+
+    val baseBadge = if (set.kind == "warmup") "Warm-up ${set.warmupIndex}" else "Set ${set.setIndex}"
+    val setLabel = if (set.side.isNotBlank()) "$baseBadge (${set.side})" else baseBadge
+    val weightChanged = abs(weightKg - set.weightKg) > 0.01
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface1,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("EDIT $setLabel".uppercase(), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accent)
+                Text(stationName, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = c.text)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (!isBw) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("WEIGHT", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                            Text(
+                                text = if (manualWeightMode) "Use stepper" else "Type exact",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.teal,
+                                modifier = Modifier.clickable {
+                                    manualWeightMode = !manualWeightMode
+                                    manualWeightText = ScienceEngine.formatKgNumber(weightKg)
+                                },
+                            )
+                        }
+                        if (manualWeightMode) {
+                            OutlinedTextField(
+                                value = manualWeightText,
+                                onValueChange = { raw ->
+                                    manualWeightText = raw
+                                    raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0.0 }?.let {
+                                        weightKg = it
+                                    }
+                                },
+                                label = { Text("Weight ($unit${ScienceEngine.loadUnitSuffix(machine)})") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        weightKg = if (machine != null) {
+                                            ScienceEngine.nudgeWeightKg(machine, weightKg, -1)
+                                        } else {
+                                            (weightKg - 2.5).coerceAtLeast(0.0)
+                                        }
+                                        manualWeightText = ScienceEngine.formatKgNumber(weightKg)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Text("−", fontSize = 18.sp, fontWeight = FontWeight.Black, color = c.text)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = c.surface2,
+                                    border = BorderStroke(1.dp, c.borderStrong),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = ScienceEngine.formatSetLoadDisplay(machine, weightKg, unit),
+                                            style = TabularMonoStyle,
+                                            fontSize = 15.sp,
+                                            color = c.text,
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        weightKg = if (machine != null) {
+                                            ScienceEngine.nudgeWeightKg(machine, weightKg, +1)
+                                        } else {
+                                            weightKg + 2.5
+                                        }
+                                        manualWeightText = ScienceEngine.formatKgNumber(weightKg)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Text("+", fontSize = 18.sp, fontWeight = FontWeight.Black, color = c.text)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Reps stepper & quick rep chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("REPS COMPLETED", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { reps = (reps - 1).coerceAtLeast(0) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text("−", fontSize = 18.sp, fontWeight = FontWeight.Black, color = c.text)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surface2,
+                            border = BorderStroke(1.dp, c.borderStrong),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = "$reps reps",
+                                    style = TabularMonoStyle,
+                                    fontSize = 16.sp,
+                                    color = c.accent,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { reps = (reps + 1).coerceAtMost(100) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text("+", fontSize = 18.sp, fontWeight = FontWeight.Black, color = c.text)
+                        }
+                    }
+
+                    val quickStart = (set.repMin - 2).coerceAtLeast(1)
+                    val quickEnd = (set.repMax + 2).coerceAtLeast(quickStart + 5)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        (quickStart..quickEnd).forEach { r ->
+                            DeckChip(
+                                label = "$r",
+                                selected = reps == r,
+                                onClick = { reps = r },
+                            )
+                        }
+                    }
+                }
+
+                if (!isBw && hasRemainingWorkSets && weightChanged) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Also update remaining sets to ${ScienceEngine.formatSetLoadDisplay(machine, weightKg, unit)}",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(checked = applyRemaining, onCheckedChange = { applyRemaining = it })
+                    }
+                }
+
+                if (set.done) {
+                    HorizontalDivider(color = c.border)
+                    TextButton(
+                        onClick = onUnlog,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Undo / Un-log This Set", color = c.danger, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(weightKg, reps, hasRemainingWorkSets && weightChanged && applyRemaining) },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Save", fontWeight = FontWeight.ExtraBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = c.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -2188,6 +2482,8 @@ fun SummaryStage(
     state: WeightsState,
     onExtend: () -> Unit,
     onSaveFinish: () -> Unit,
+    onEditSet: (stepIdx: Int, setIdx: Int, weightKg: Double, reps: Int) -> Unit = { _, _, _, _ -> },
+    onUnlogSet: (stepIdx: Int, setIdx: Int) -> Unit = { _, _ -> },
 ) {
     val c = LocalDeckColors.current
     val sess: WorkoutSession = state.activeSession ?: return
@@ -2198,6 +2494,9 @@ fun SummaryStage(
     val cardioMin = sess.steps.filter { it.type == "cardio" && it.done }.sumOf { it.durationSec } / 60
     val avgBpm = sess.bpmSamples.takeIf { it.isNotEmpty() }?.average()?.toInt()
     val peakBpm = sess.bpmSamples.maxOrNull()
+
+    var inspectingStepIdx by remember(sess.id) { mutableStateOf<Int?>(null) }
+    var editingPair by remember(sess.id) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     Column(
         modifier = Modifier
@@ -2238,14 +2537,16 @@ fun SummaryStage(
                 }
 
                 HorizontalDivider(color = c.border)
-                Text("LOGGED STATIONS", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Text("LOGGED STATIONS (TAP TO EDIT)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val loggedLifts = sess.steps.filter { st -> st.type == "lift" && st.sets.any { it.kind == "work" && it.done } }
-                    itemsIndexed(loggedLifts) { _, st ->
+                    val loggedPairs = sess.steps.mapIndexedNotNull { stepIdx, st ->
+                        if (st.type == "lift" && st.sets.any { it.kind == "work" && it.done }) stepIdx to st else null
+                    }
+                    itemsIndexed(loggedPairs) { _, (stepIdx, st) ->
                         val doneSets = st.sets.filter { it.kind == "work" && it.done }
                         val repSummary = PlannerEngine.formatStepRepSummary(doneSets)
                         val w = doneSets.last().weightKg
@@ -2256,13 +2557,14 @@ fun SummaryStage(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(c.surface2)
+                                .clickable { inspectingStepIdx = stepIdx }
                                 .padding(11.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(st.stationName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.text, modifier = Modifier.weight(1f))
                             Text(
-                                text = "${ScienceEngine.formatSetLoadDisplay(m, w, state.settings.unit)} · $repSummary${if (allTop) " ↑" else ""}",
+                                text = "${ScienceEngine.formatSetLoadDisplay(m, w, state.settings.unit)} · $repSummary${if (allTop) " ↑" else ""}  ✎",
                                 style = TabularMonoStyle,
                                 fontSize = 12.sp,
                                 color = if (allTop) c.success else c.textSecondary,
@@ -2299,6 +2601,73 @@ fun SummaryStage(
             ) {
                 Text("Save & Finish ✓", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
             }
+        }
+    }
+
+    val inspIdx = inspectingStepIdx
+    val inspStep = inspIdx?.let { sess.steps.getOrNull(it) }
+    if (inspIdx != null && inspStep != null && editingPair == null) {
+        val m = FloorCatalog.getMachineById(inspStep.stationId)
+        AlertDialog(
+            onDismissRequest = { inspectingStepIdx = null },
+            containerColor = c.surface1,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("TAP A SET TO EDIT", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.accent)
+                    Text(inspStep.stationName, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = c.text)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    inspStep.sets.forEachIndexed { sIdx, set ->
+                        if (set.done) {
+                            DeckSetRow(
+                                set = set,
+                                isCurrent = false,
+                                machine = m,
+                                unit = state.settings.unit,
+                                onClick = { editingPair = inspIdx to sIdx },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { inspectingStepIdx = null }) {
+                    Text("Done", color = c.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
+    val pair = editingPair
+    if (pair != null) {
+        val (stIdx, sIdx) = pair
+        val st = sess.steps.getOrNull(stIdx)
+        val set = st?.sets?.getOrNull(sIdx)
+        if (st != null && set != null) {
+            EditRecordedSetDialog(
+                stationName = st.stationName,
+                set = set,
+                machine = FloorCatalog.getMachineById(st.stationId),
+                unit = state.settings.unit,
+                hasRemainingWorkSets = false,
+                onDismiss = { editingPair = null },
+                onSave = { newW, newReps, _ ->
+                    editingPair = null
+                    onEditSet(stIdx, sIdx, newW, newReps)
+                },
+                onUnlog = {
+                    editingPair = null
+                    inspectingStepIdx = null
+                    onUnlogSet(stIdx, sIdx)
+                },
+            )
         }
     }
 }

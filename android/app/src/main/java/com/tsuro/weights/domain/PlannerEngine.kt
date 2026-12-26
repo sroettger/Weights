@@ -2522,6 +2522,79 @@ object PlannerEngine {
         }
     }
 
+    /**
+     * Edits the recorded weight and/or actual reps of a logged set (or an upcoming set) on [stepIndex].
+     * When [applyWeightToRemaining] is true on a work set, also updates any undone work sets on that step.
+     */
+    fun editLoggedSet(
+        session: WorkoutSession,
+        stepIndex: Int,
+        setIndex: Int,
+        newWeightKg: Double,
+        newActualReps: Int,
+        applyWeightToRemaining: Boolean = false,
+    ): WorkoutSession {
+        val step = session.steps.getOrNull(stepIndex) ?: return session
+        if (setIndex !in step.sets.indices) return session
+        val machine = FloorCatalog.getMachineById(step.stationId)
+        val target = step.sets[setIndex]
+        val cleanWeight = if (machine?.loadType == "bodyweight") {
+            0.0
+        } else {
+            round(newWeightKg.coerceAtLeast(0.0) * 100.0) / 100.0
+        }
+        val cleanReps = newActualReps.coerceIn(0, 100)
+        val mutableSets = step.sets.toMutableList()
+        mutableSets[setIndex] = target.copy(
+            weightKg = cleanWeight,
+            actualReps = if (target.done) cleanReps else target.actualReps,
+            hitFailureEarly = target.done && target.kind == "work" && cleanReps < target.repMin,
+        )
+        if (applyWeightToRemaining && target.kind == "work" && machine?.loadType != "bodyweight") {
+            for (j in (setIndex + 1) until mutableSets.size) {
+                val rem = mutableSets[j]
+                if (rem.kind == "work" && !rem.done) {
+                    mutableSets[j] = rem.copy(weightKg = cleanWeight)
+                }
+            }
+        }
+        val nextStep = step.copy(sets = mutableSets)
+        val nextSteps = session.steps.toMutableList().also { it[stepIndex] = nextStep }
+        return session.copy(steps = nextSteps)
+    }
+
+    /**
+     * Un-logs a previously completed set so the athlete can re-perform or re-log it,
+     * re-opening the step and focusing it in the active deck.
+     */
+    fun unlogSet(
+        session: WorkoutSession,
+        stepIndex: Int,
+        setIndex: Int,
+    ): WorkoutSession {
+        val step = session.steps.getOrNull(stepIndex) ?: return session
+        if (setIndex !in step.sets.indices) return session
+        val target = step.sets[setIndex]
+        if (!target.done) return session
+        val mutableSets = step.sets.toMutableList()
+        mutableSets[setIndex] = target.copy(
+            done = false,
+            actualReps = null,
+            hitFailureEarly = false,
+        )
+        val nextStep = step.copy(
+            sets = mutableSets,
+            done = false,
+        )
+        val nextSteps = session.steps.toMutableList().also { it[stepIndex] = nextStep }
+        return session.copy(
+            steps = nextSteps,
+            currentStepIndex = stepIndex,
+            phase = "active",
+            completedAt = null,
+        )
+    }
+
     fun applyFirstExposureCalibration(
         state: WeightsState,
         stepsDelta: Int,
@@ -2911,6 +2984,12 @@ object PlannerEngine {
                     name = machine.name,
                     summary = "${doneRounds}×$repStr BW",
                     e1rmGain = 0.0,
+                    stationId = machine.id,
+                    weightKg = 0.0,
+                    reps = repsList,
+                    repMin = doneWork.first().repMin,
+                    repMax = doneWork.first().repMax,
+                    rir = doneWork.first().rir,
                 )
                 continue
             }
@@ -3003,6 +3082,12 @@ object PlannerEngine {
                 name = machine.name,
                 summary = "${doneRounds}×${formatStepRepSummary(doneWork)} @ $loadStr$gapNote",
                 e1rmGain = max(0.0, gain),
+                stationId = machine.id,
+                weightKg = lastWorkW,
+                reps = repsArr,
+                repMin = doneWork.first().repMin,
+                repMax = doneWork.first().repMax,
+                rir = doneWork.first().rir,
             )
         }
 
@@ -3087,5 +3172,264 @@ object PlannerEngine {
         )
         val nextBriefing = createDynamicSession(interimState, nowMs = nowMs)
         return interimState.copy(activeSession = nextBriefing)
+    }
+
+    data class EditableHistoryLift(
+        val stationId: String,
+        val name: String,
+        val weightKg: Double,
+        val reps: List<Int>,
+        val repMin: Int,
+        val repMax: Int,
+        val rir: Int,
+        val isBodyweight: Boolean,
+    )
+
+    /**
+     * Parses a [WorkoutHighlight] (supporting both new structured highlights and legacy summary strings
+     * like `"3×[9,7,7] @ 65.3 kg"`, `"3×9 @ 52 + 2×2.3 kg"`, `"3×10/10/9 BW"`) into editable values.
+     */
+    fun parseHighlightForEdit(hl: WorkoutHighlight, lifts: Map<String, LiftRecord> = emptyMap()): EditableHistoryLift {
+        val rawName = hl.name.trim()
+        val lowerName = rawName.lowercase()
+        val hlTokens = Regex("""[a-z0-9]+""").findAll(lowerName).map { it.value }.toSet()
+        val resolvedMachine = hl.stationId.takeIf { it.isNotBlank() }?.let { FloorCatalog.getMachineById(it) }
+            ?: FloorCatalog.GYM_MACHINES.firstOrNull { it.name.equals(rawName, ignoreCase = true) }
+            ?: FloorCatalog.GYM_MACHINES.firstOrNull { it.shortName.equals(rawName, ignoreCase = true) }
+            ?: FloorCatalog.GYM_MACHINES.firstOrNull {
+                lowerName.contains(it.name.lowercase()) || it.name.lowercase().contains(lowerName)
+            }
+            ?: FloorCatalog.GYM_MACHINES.mapNotNull { m ->
+                val shortLower = m.shortName.lowercase()
+                val nameLower = m.name.lowercase()
+                val mTokens = Regex("""[a-z0-9]+""").findAll("$nameLower $shortLower").map { it.value }.toSet()
+                val overlap = hlTokens.intersect(mTokens).size
+                val startsWithShort = lowerName.startsWith("$shortLower ") || lowerName == shortLower
+                val startsWithFirst = nameLower.substringBefore(" ").let { first ->
+                    first.length >= 3 && (lowerName.startsWith("$first ") || lowerName == first)
+                }
+                val wholeShortMatch = Regex("""\b${Regex.escape(shortLower)}\b""").containsMatchIn(lowerName)
+                val score = (if (startsWithShort) 100 else 0) +
+                    (if (startsWithFirst) 60 else 0) +
+                    (if (wholeShortMatch) 40 else 0) +
+                    overlap * 10
+                if (score >= 20) m to score else null
+            }.maxByOrNull { it.second }?.first
+        val stationId = hl.stationId.ifBlank { resolvedMachine?.id.orEmpty() }
+        val summaryIsBw = hl.summary.contains("BW", ignoreCase = true) ||
+            hl.summary.contains("Bodyweight", ignoreCase = true)
+        val isBw = if (resolvedMachine != null) {
+            resolvedMachine.loadType == "bodyweight"
+        } else {
+            summaryIsBw
+        }
+
+        val parsedReps = if (hl.reps.isNotEmpty()) {
+            hl.reps
+        } else {
+            val s = hl.summary
+            val bracketMatch = Regex("""\[([^\]]+)]""").find(s)
+            when {
+                bracketMatch != null -> {
+                    bracketMatch.groupValues[1].split(",").mapNotNull { part ->
+                        val nums = Regex("""\d+""").findAll(part).map { it.value.toInt() }.toList()
+                        nums.minOrNull()
+                    }
+                }
+                Regex("""\d+×(\d+(?:/\d+)+)""").containsMatchIn(s) -> {
+                    val m = Regex("""\d+×(\d+(?:/\d+)+)""").find(s)!!
+                    m.groupValues[1].split("/").mapNotNull { it.toIntOrNull() }
+                }
+                Regex("""(\d+)×(\d+)""").containsMatchIn(s) -> {
+                    val m = Regex("""(\d+)×(\d+)""").find(s)!!
+                    val count = m.groupValues[1].toInt().coerceIn(1, 8)
+                    val rep = m.groupValues[2].toInt().coerceIn(0, 100)
+                    List(count) { rep }
+                }
+                else -> listOf(resolvedMachine?.baselineReps ?: 8)
+            }
+        }.ifEmpty { listOf(resolvedMachine?.baselineReps ?: 8) }
+
+        val parsedWeight = if (hl.weightKg != null) {
+            hl.weightKg
+        } else if (isBw || summaryIsBw) {
+            0.0
+        } else {
+            val afterAt = hl.summary.substringAfter("@", "").trim()
+            val plusTwoMicro = Regex("""(\d+(?:\.\d+)?)\s*\+\s*(\d+)×(\d+(?:\.\d+)?)""").find(afterAt)
+            val oneSidePlus = Regex("""(\d+(?:\.\d+)?)/side\s*\+\s*1×(\d+(?:\.\d+)?)""").find(afterAt)
+            val oneSideOnly = Regex("""(\d+(?:\.\d+)?)\s*kg\s*\(1 side\)""").find(afterAt)
+            val firstNum = Regex("""\d+(?:\.\d+)?""").find(afterAt)?.value?.toDoubleOrNull()
+            when {
+                oneSidePlus != null -> {
+                    val base = oneSidePlus.groupValues[1].toDouble()
+                    val extra = oneSidePlus.groupValues[2].toDouble()
+                    round((base + extra / 2.0) * 100.0) / 100.0
+                }
+                oneSideOnly != null -> {
+                    round((oneSideOnly.groupValues[1].toDouble() / 2.0) * 100.0) / 100.0
+                }
+                plusTwoMicro != null -> {
+                    val base = plusTwoMicro.groupValues[1].toDouble()
+                    val count = plusTwoMicro.groupValues[2].toInt()
+                    val add = plusTwoMicro.groupValues[3].toDouble()
+                    round((base + count * add) * 100.0) / 100.0
+                }
+                firstNum != null -> firstNum
+                else -> lifts[stationId]?.lastWorkingKg ?: resolvedMachine?.baselineWorkKg ?: 0.0
+            }
+        }
+
+        val rec = lifts[stationId]
+        val repMax = hl.repMax.takeIf { it > 0 } ?: rec?.lastRepMax?.takeIf { it > 0 } ?: (resolvedMachine?.baselineReps ?: 10)
+        val repMin = hl.repMin.takeIf { it > 0 } ?: max(1, repMax - 2)
+        return EditableHistoryLift(
+            stationId = stationId,
+            name = hl.name.ifBlank { resolvedMachine?.name ?: "Exercise" },
+            weightKg = if (isBw) 0.0 else parsedWeight.coerceAtLeast(0.0),
+            reps = parsedReps,
+            repMin = repMin,
+            repMax = repMax,
+            rir = hl.rir.coerceIn(0, 4),
+            isBodyweight = isBw,
+        )
+    }
+
+    /**
+     * Applies user corrections to a saved [WorkoutHistoryEntry] and recalculates the affected
+     * [LiftRecord] progression, e1RM, and history points so Progress charts and future sessions
+     * reflect the corrected weights & reps.
+     */
+    fun editHistoryWorkout(
+        state: WeightsState,
+        historyId: String,
+        editedLifts: List<EditableHistoryLift>,
+    ): WeightsState {
+        val targetIdx = state.history.indexOfFirst { it.id == historyId }
+        if (targetIdx < 0) return state
+        val entry = state.history[targetIdx]
+        val lifts = state.athlete.lifts.toMutableMap()
+        val isDeloadEntry = entry.mesoName.contains("Deload", ignoreCase = true)
+
+        val rebuiltHighlights = editedLifts.mapNotNull { edit ->
+            val cleanReps = edit.reps.map { it.coerceIn(0, 100) }.ifEmpty { return@mapNotNull null }
+            val machine = edit.stationId.takeIf { it.isNotBlank() }?.let { FloorCatalog.getMachineById(it) }
+            val isBw = edit.isBodyweight || machine?.loadType == "bodyweight"
+            val cleanWeight = if (isBw) 0.0 else round(edit.weightKg.coerceAtLeast(0.0) * 100.0) / 100.0
+            val repSummary = if (cleanReps.size == 1) "[${cleanReps.first()}]" else "[${cleanReps.joinToString(",")}]"
+            val summary = if (isBw) {
+                "${cleanReps.size}×${cleanReps.joinToString("/")} BW"
+            } else {
+                val loadStr = ScienceEngine.formatSetLoadDisplay(machine, cleanWeight, "kg")
+                "${cleanReps.size}×$repSummary @ $loadStr"
+            }
+
+            var e1rmGain = 0.0
+            if (machine != null) {
+                val prevRec = lifts[machine.id]
+                val isLatestForLift = prevRec == null ||
+                    prevRec.lastAt <= 0L ||
+                    abs(prevRec.lastAt - entry.date) <= 5 * 60_000L ||
+                    entry.date >= prevRec.lastAt
+
+                if (isBw) {
+                    if (isLatestForLift) {
+                        val allTop = cleanReps.all { it >= edit.repMax }
+                        lifts[machine.id] = (prevRec ?: LiftRecord()).copy(
+                            progressionState = if (allTop) "step_up" else "hold",
+                            calibrated = true,
+                            lastReps = cleanReps,
+                            lastAt = prevRec?.lastAt?.takeIf { it > 0L } ?: entry.date,
+                        )
+                    }
+                } else {
+                    val totalKg = ScienceEngine.totalMechanicalKg(machine, cleanWeight)
+                    val setE1rms = cleanReps.map { r ->
+                        if (r <= 0) round(totalKg * 0.90 * 100.0) / 100.0
+                        else ScienceEngine.estimate1RM(totalKg, r, if (r < edit.repMin) 0 else edit.rir)
+                    }.sorted()
+                    val sessionE1rm = setE1rms[setE1rms.size / 2]
+
+                    val oldHistory = prevRec?.history.orEmpty()
+                    val matchHistIdx = oldHistory.indexOfLast { abs(it.date - entry.date) <= 5 * 60_000L }
+                    val priorPoint = if (matchHistIdx > 0) oldHistory[matchHistIdx - 1] else if (matchHistIdx < 0) oldHistory.lastOrNull() else null
+                    val baselineE1rm = priorPoint?.e1rm ?: ScienceEngine.resolveMachineE1rm(machine, prevRec)
+                    e1rmGain = max(0.0, round((sessionE1rm - baselineE1rm) * 10.0) / 10.0)
+
+                    val updatedHist = if (matchHistIdx >= 0) {
+                        oldHistory.toMutableList().also { list ->
+                            list[matchHistIdx] = list[matchHistIdx].copy(
+                                e1rm = sessionE1rm,
+                                weightKg = cleanWeight,
+                            )
+                        }
+                    } else if (isLatestForLift) {
+                        (oldHistory + LiftHistoryPoint(
+                            date = entry.date,
+                            e1rm = sessionE1rm,
+                            weightKg = cleanWeight,
+                            discounted = isDeloadEntry,
+                        )).takeLast(12)
+                    } else {
+                        oldHistory
+                    }
+
+                    if (isLatestForLift) {
+                        val allHitTop = !isDeloadEntry && cleanReps.all { it >= edit.repMax }
+                        val severeMiss = !isDeloadEntry && cleanReps.any { it <= edit.repMin - 3 }
+                        val missedRounds = cleanReps.count { it < edit.repMin }
+                        val nextProg = when {
+                            allHitTop -> "step_up"
+                            !isDeloadEntry && (missedRounds >= 2 || severeMiss) -> "step_down"
+                            else -> "hold"
+                        }
+                        lifts[machine.id] = (prevRec ?: LiftRecord()).copy(
+                            e1rm = sessionE1rm,
+                            tareKg = machine.tareKg,
+                            lastWeight = cleanWeight,
+                            lastWorkingKg = cleanWeight,
+                            lastRepMax = edit.repMax,
+                            progressionState = nextProg,
+                            calibrated = true,
+                            lastReps = cleanReps,
+                            lastAt = prevRec?.lastAt?.takeIf { it > 0L } ?: entry.date,
+                            history = updatedHist,
+                        )
+                    } else if (matchHistIdx >= 0) {
+                        lifts[machine.id] = prevRec.copy(history = updatedHist)
+                    }
+                }
+            }
+
+            WorkoutHighlight(
+                name = machine?.name ?: edit.name,
+                summary = summary,
+                e1rmGain = e1rmGain,
+                stationId = machine?.id ?: edit.stationId,
+                weightKg = cleanWeight,
+                reps = cleanReps,
+                repMin = edit.repMin,
+                repMax = edit.repMax,
+                rir = edit.rir,
+            )
+        }
+
+        val updatedEntry = entry.copy(
+            highlights = rebuiltHighlights,
+            totalSets = rebuiltHighlights.sumOf { it.reps.size }.takeIf { it > 0 } ?: entry.totalSets,
+        )
+        val nextHistory = state.history.toMutableList().also { it[targetIdx] = updatedEntry }
+        val nextState = state.copy(
+            athlete = state.athlete.copy(lifts = lifts),
+            history = nextHistory,
+        )
+
+        // If today's session is still an unstarted briefing, refresh its prescribed loads from the edited lift records.
+        val sess = nextState.activeSession
+        return if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
+            nextState.copy(activeSession = rebuildPreservingProgress(nextState, sess.tweaks))
+        } else {
+            nextState
+        }
     }
 }

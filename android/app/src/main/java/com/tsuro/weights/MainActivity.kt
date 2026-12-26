@@ -199,6 +199,12 @@ class MainActivity : ComponentActivity() {
                                             state = state,
                                             onExtend = { viewModel.openModal("extend") },
                                             onSaveFinish = { viewModel.saveAndFinishWorkout() },
+                                            onEditSet = { stepIdx, setIdx, weightKg, reps ->
+                                                viewModel.editRecordedSet(stepIdx, setIdx, weightKg, reps, applyWeightToRemaining = false)
+                                            },
+                                            onUnlogSet = { stepIdx, setIdx ->
+                                                viewModel.unlogRecordedSet(stepIdx, setIdx)
+                                            },
                                         )
                                     }
                                     phase == "active" || phase == "resting" -> {

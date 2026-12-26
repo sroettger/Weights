@@ -1075,6 +1075,60 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         broadcastPartnerSnapshot(nextState)
     }
 
+    fun editRecordedSet(
+        stepIndex: Int,
+        setIndex: Int,
+        newWeightKg: Double,
+        newActualReps: Int,
+        applyWeightToRemaining: Boolean = false,
+    ) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val updatedSession = PlannerEngine.editLoggedSet(
+            session = sess,
+            stepIndex = stepIndex,
+            setIndex = setIndex,
+            newWeightKg = newWeightKg,
+            newActualReps = newActualReps,
+            applyWeightToRemaining = applyWeightToRemaining,
+        )
+        if (updatedSession == sess) return
+        val nextState = cur.copy(activeSession = updatedSession)
+        commit(nextState)
+        broadcastPartnerSnapshot(nextState)
+        val step = updatedSession.steps.getOrNull(stepIndex)
+        val machine = step?.stationId?.let { FloorCatalog.getMachineById(it) }
+        val loadStr = ScienceEngine.formatSetLoadDisplay(machine, newWeightKg, cur.settings.unit)
+        showToast("Updated set: $newActualReps reps @ $loadStr")
+    }
+
+    fun unlogRecordedSet(stepIndex: Int, setIndex: Int) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val updatedSession = PlannerEngine.unlogSet(sess, stepIndex, setIndex)
+        if (updatedSession == sess) return
+        val nextState = cur.copy(
+            activeSession = updatedSession,
+            timer = TimerState(running = false),
+        )
+        commit(nextState)
+        refreshTimerDisplay()
+        broadcastPartnerSnapshot(nextState)
+        showToast("Set un-logged — ready to re-record")
+    }
+
+    fun resumeNextUndoneStep() {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val nextIdx = sess.steps.indexOfFirst { !it.done }
+        val updated = if (nextIdx >= 0) {
+            sess.copy(currentStepIndex = nextIdx, phase = "active")
+        } else {
+            sess.copy(phase = "summary")
+        }
+        commit(cur.copy(activeSession = updated, timer = TimerState(running = false)))
+    }
+
     fun applyFirstExposureCalibration(stepsDelta: Int) {
         val next = PlannerEngine.applyFirstExposureCalibration(_state.value, stepsDelta)
         commit(next)
@@ -1388,6 +1442,17 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         val nextDeleted = (cur.deletedHistoryIds + historyId).distinct().takeLast(120)
         commit(cur.copy(history = nextHist, deletedHistoryIds = nextDeleted))
         showToast("Removed workout from history")
+    }
+
+    fun editHistoryWorkout(
+        historyId: String,
+        edits: List<PlannerEngine.EditableHistoryLift>,
+    ) {
+        val cur = _state.value
+        val updated = PlannerEngine.editHistoryWorkout(cur, historyId, edits)
+        if (updated == cur) return
+        commit(updated)
+        showToast("Updated workout log & lift progression")
     }
 
     // =========================================================================

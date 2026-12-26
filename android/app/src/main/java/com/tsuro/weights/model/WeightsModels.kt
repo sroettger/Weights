@@ -423,6 +423,12 @@ data class WorkoutHighlight(
     val name: String = "",
     val summary: String = "",
     val e1rmGain: Double = 0.0,
+    val stationId: String = "",
+    val weightKg: Double? = null,
+    val reps: List<Int> = emptyList(),
+    val repMin: Int = 0,
+    val repMax: Int = 0,
+    val rir: Int = 2,
 )
 
 @Serializable
