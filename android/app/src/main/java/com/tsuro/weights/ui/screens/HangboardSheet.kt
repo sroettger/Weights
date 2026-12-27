@@ -149,8 +149,8 @@ fun HangboardCoachScreen(
     var showDemoSlider by rememberSaveable { mutableStateOf(false) }
 
     // Key plan regeneration cleanly on protocol + injury/belt config (not mid-session auto-tunes!)
-    val planKey = remember(selectedProtoId, ft.injuredHand, ft.injuredFinger, ft.hasWeightBelt, ft.rehabIntensityPct) {
-        "$selectedProtoId|${ft.injuredHand}|${ft.injuredFinger}|${ft.hasWeightBelt}|${ft.rehabIntensityPct}"
+    val planKey = remember(selectedProtoId, ft.injuredHand, ft.injuredFinger, ft.injurySeverity, ft.hasWeightBelt, ft.rehabIntensityPct) {
+        "$selectedProtoId|${ft.injuredHand}|${ft.injuredFinger}|${ft.injurySeverity}|${ft.hasWeightBelt}|${ft.rehabIntensityPct}"
     }
     val (proto, basePlan) = remember(state.athlete, selectedProtoId) {
         HangboardEngine.buildHangboardPlan(state.athlete, selectedProtoId)
@@ -437,7 +437,7 @@ fun HangboardCoachScreen(
     }
     val onLogRehabPain: (Int) -> Unit = { painScore ->
         if (lastCompletedIdx >= 0) {
-            intervals = HangboardEngine.adjustRehabForPain(intervals, lastCompletedIdx, painScore)
+            intervals = HangboardEngine.adjustRehabForPain(intervals, lastCompletedIdx, painScore, ft.injurySeverity)
         }
     }
 
@@ -508,9 +508,9 @@ fun HangboardCoachScreen(
         FingerRehabConfigDialog(
             ft = ft,
             onDismiss = { showRehabDialog = false },
-            onSave = { hand, finger, pct ->
+            onSave = { hand, finger, severity, pct ->
                 showRehabDialog = false
-                viewModel.setFingerInjuryConfig(hand, finger, pct)
+                viewModel.setFingerInjuryConfig(hand, finger, severity, pct)
                 if (hand != "none" && !intervals.any { it.done }) {
                     selectedProtoId = "rehab_asymmetric"
                 } else if (hand == "none" && selectedProtoId == "rehab_asymmetric" && !intervals.any { it.done }) {
@@ -1061,24 +1061,35 @@ private fun RehabQuickPill(
 ) {
     val c = LocalDeckColors.current
     val active = ft.injuredHand != "none"
+    val sev = HangboardEngine.getInjurySeveritySpec(ft.injurySeverity)
+    val tint = when {
+        !active -> c.textSecondary
+        !sev.allowsBoardLoad -> c.danger
+        ft.injurySeverity == "full_rupture_reloading" || ft.injurySeverity == "partial_tear" -> c.warning
+        else -> c.teal
+    }
     val label = if (active) {
         val h = if (ft.injuredHand == "left") "L" else "R"
         val f = if (ft.injuredFinger != "none") "·${ft.injuredFinger.take(3).replaceFirstChar { it.uppercase() }}" else ""
-        "🩹 $h$f ${(ft.rehabIntensityPct * 100).roundToInt()}%"
+        if (!sev.allowsBoardLoad) {
+            "🩹 $h$f 0kg"
+        } else {
+            "🩹 $h$f ${(ft.rehabIntensityPct * 100).roundToInt()}%"
+        }
     } else {
         "🩹 Rehab"
     }
     Surface(
         shape = CircleShape,
-        color = if (active) c.tealSoft else c.surface2,
-        border = BorderStroke(1.dp, if (active) c.teal else c.border),
+        color = if (active) tint.copy(alpha = 0.16f) else c.surface2,
+        border = BorderStroke(1.dp, if (active) tint else c.border),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Text(
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            color = if (active) c.teal else c.textSecondary,
+            color = tint,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
     }
@@ -1195,10 +1206,11 @@ private fun UnifiedGripAndBoardCard(
         step.hand == "right" -> "RIGHT HAND"
         else -> "BOTH HANDS"
     }
+    val sev = HangboardEngine.getInjurySeveritySpec(ft.injurySeverity)
     val kindBadge = when (step.kind) {
-        "glide" -> "WARM-UP"
+        "glide" -> if (ft.injuredHand != "none" && !sev.allowsBoardLoad && step.hand == ft.injuredHand) "ZERO BOARD LOAD" else "WARM-UP"
         "warmup" -> "WARM-UP"
-        "rehab" -> "REHAB · ≤3/10 PAIN"
+        "rehab" -> "REHAB · ≤${sev.maxAcceptablePain}/10 PAIN"
         "test" -> "MAX TEST"
         else -> "WORK"
     }
@@ -1897,6 +1909,11 @@ private fun TimerAndForceCockpitCard(
 
             // Pain Traffic-Light Check Bar during rest right after an injured-hand Rehab hold
             if (showPainPrompt) {
+                val sev = HangboardEngine.getInjurySeveritySpec(ft.injurySeverity)
+                val easeThreshold = sev.maxAcceptablePain + 1
+                val okLabel = "0–${sev.progressMaxPain} OK"
+                val mildLabel = "${sev.maxAcceptablePain} Mild"
+                val easeLabel = "${easeThreshold}+ Ease -15%"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1904,14 +1921,14 @@ private fun TimerAndForceCockpitCard(
                 ) {
                     Text("Pain:", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textSecondary)
                     listOf(
-                        Triple(1, "0–2 OK", c.success),
-                        Triple(3, "3 Mild", c.warning),
-                        Triple(5, "4+ Ease -15%", c.danger),
+                        Triple(sev.progressMaxPain, okLabel, c.success),
+                        Triple(sev.maxAcceptablePain, mildLabel, c.warning),
+                        Triple(easeThreshold + 1, easeLabel, c.danger),
                     ).forEach { (score, label, tint) ->
                         val picked = loggedPainScore != null && when (score) {
-                            1 -> loggedPainScore <= 2
-                            3 -> loggedPainScore == 3
-                            else -> loggedPainScore >= 4
+                            sev.progressMaxPain -> loggedPainScore <= sev.progressMaxPain
+                            sev.maxAcceptablePain -> loggedPainScore == sev.maxAcceptablePain
+                            else -> loggedPainScore > sev.maxAcceptablePain
                         }
                         Surface(
                             shape = CircleShape,
@@ -1968,26 +1985,47 @@ private fun TimerAndForceCockpitCard(
 private fun FingerRehabConfigDialog(
     ft: FingerTrainingState,
     onDismiss: () -> Unit,
-    onSave: (injuredHand: String, injuredFinger: String, rehabPct: Double) -> Unit,
+    onSave: (injuredHand: String, injuredFinger: String, injurySeverity: String, rehabPct: Double) -> Unit,
 ) {
     val c = LocalDeckColors.current
     var hand by remember { mutableStateOf(ft.injuredHand) }
     var finger by remember { mutableStateOf(ft.injuredFinger) }
+    var severity by remember { mutableStateOf(ft.injurySeverity) }
     var pct by remember { mutableDoubleStateOf(ft.rehabIntensityPct) }
+    val sevSpec = HangboardEngine.getInjurySeveritySpec(severity)
+    val recoveryWeek = ft.injuryOnsetAt?.let { onset ->
+        max(1, (((System.currentTimeMillis() - onset).coerceAtLeast(0L) / (7 * 86_400_000L)).toInt() + 1))
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.surface1,
-        title = { Text("Finger Rehab Mode", fontWeight = FontWeight.ExtraBold, color = c.text) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Finger Rehab Mode", fontWeight = FontWeight.ExtraBold, color = c.text)
+                if (hand != "none" && recoveryWeek != null) {
+                    Surface(shape = CircleShape, color = c.surface2) {
+                        Text(
+                            text = "Wk $recoveryWeek",
+                            style = TabularMonoStyle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.teal,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Trains your healthy hand at 88% (cross-education) while loading the injured hand with 30s low-jerk open-hand isometrics (Baar 3LD, pain ≤ 3/10).",
-                    fontSize = 12.sp,
-                    color = c.textSecondary,
-                    lineHeight = 16.sp,
-                )
-
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
                 Text("Injured Hand", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf("none" to "Healthy", "left" to "Left", "right" to "Right").forEach { (id, lbl) ->
@@ -2013,6 +2051,62 @@ private fun FingerRehabConfigDialog(
                 }
 
                 if (hand != "none") {
+                    Text("Injury Severity (Schöffl Pulley Grade)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        HangboardEngine.INJURY_SEVERITIES.values.forEach { spec ->
+                            val sel = severity == spec.id
+                            val accent = when (spec.id) {
+                                "full_rupture_acute" -> c.danger
+                                "full_rupture_reloading", "partial_tear" -> c.warning
+                                else -> c.teal
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) accent.copy(alpha = 0.16f) else c.surface2,
+                                border = BorderStroke(if (sel) 1.5.dp else 1.dp, if (sel) accent else c.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        severity = spec.id
+                                        pct = spec.defaultPct
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = spec.title,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (sel) accent else c.text,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = spec.gradeTag,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (sel) accent else c.textMuted,
+                                        )
+                                    }
+                                    if (sel) {
+                                        Text(
+                                            text = spec.summary,
+                                            fontSize = 11.sp,
+                                            color = c.textSecondary,
+                                            lineHeight = 14.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Text("Painful Finger (optional)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
                     Row(
                         modifier = Modifier
@@ -2039,27 +2133,50 @@ private fun FingerRehabConfigDialog(
                         }
                     }
 
-                    Text("Rehab Target Load (pain ≤ 3/10)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(0.25, 0.35, 0.40, 0.45, 0.50).forEach { p ->
-                            val sel = kotlin.math.abs(pct - p) < 0.015
-                            Surface(
-                                shape = CircleShape,
-                                color = if (sel) c.tealSoft else c.surface2,
-                                border = BorderStroke(1.dp, if (sel) c.teal else c.border),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { pct = p },
-                            ) {
-                                Text(
-                                    text = "${(p * 100).toInt()}%",
-                                    style = TabularMonoStyle,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (sel) c.teal else c.textSecondary,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 5.dp),
-                                )
+                    if (!sevSpec.allowsBoardLoad) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.danger.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, c.danger.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "0 kg board load on injured hand. Wear pulley ring splint, get dynamic ultrasound / hand specialist clearance, and switch to Rupture · Reload around Wk 6+.",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.danger,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.padding(9.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Injured Load (cap ${(sevSpec.maxPct * 100).toInt()}% · pain ≤ ${sevSpec.maxAcceptablePain}/10)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.textMuted,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                            sevSpec.presets.forEach { p ->
+                                val sel = kotlin.math.abs(pct - p) < 0.015
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (sel) c.tealSoft else c.surface2,
+                                    border = BorderStroke(1.dp, if (sel) c.teal else c.border),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { pct = p },
+                                ) {
+                                    Text(
+                                        text = "${(p * 100).toInt()}%",
+                                        style = TabularMonoStyle,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (sel) c.teal else c.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 5.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -2068,7 +2185,7 @@ private fun FingerRehabConfigDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(hand, if (hand == "none") "none" else finger, pct) },
+                onClick = { onSave(hand, if (hand == "none") "none" else finger, severity, pct) },
                 colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = c.bg),
             ) { Text("Apply", fontWeight = FontWeight.ExtraBold) }
         },

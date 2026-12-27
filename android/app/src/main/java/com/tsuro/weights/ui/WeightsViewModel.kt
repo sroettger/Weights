@@ -2571,20 +2571,37 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
     fun setFingerInjuryConfig(
         injuredHand: String,
         injuredFinger: String = "none",
+        injurySeverity: String = "slight_pain",
         rehabIntensityPct: Double? = null,
     ) {
         val cur = _state.value
         val ft = cur.athlete.fingerTraining
+        val now = System.currentTimeMillis()
+        val sevSpec = HangboardEngine.getInjurySeveritySpec(injurySeverity)
+        val severityChanged = ft.injurySeverity != sevSpec.id
+        val chosenPct = when {
+            !sevSpec.allowsBoardLoad -> 0.0
+            rehabIntensityPct != null -> rehabIntensityPct
+            severityChanged -> sevSpec.defaultPct
+            else -> ft.rehabIntensityPct
+        }
+        val nextOnset = when {
+            injuredHand == "none" -> null
+            ft.injuredHand == "none" || ft.injuryOnsetAt == null -> now
+            else -> ft.injuryOnsetAt
+        }
         val nextFt = HangboardEngine.normalizeFingerTraining(
             ft.copy(
                 injuredHand = injuredHand,
                 injuredFinger = if (injuredHand == "none") "none" else injuredFinger,
-                rehabIntensityPct = rehabIntensityPct ?: ft.rehabIntensityPct,
+                injurySeverity = sevSpec.id,
+                injuryOnsetAt = nextOnset,
+                rehabIntensityPct = chosenPct,
             ),
             cur.athlete.bodyweightKg,
         )
         val nextFlags = cur.athlete.jointFlags.toMutableMap().apply {
-            if (nextFt.injuredHand == "none") remove("fingers") else put("fingers", System.currentTimeMillis())
+            if (nextFt.injuredHand == "none") remove("fingers") else put("fingers", now)
         }
         commit(
             cur.copy(

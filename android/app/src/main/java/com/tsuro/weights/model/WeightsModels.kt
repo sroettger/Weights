@@ -169,6 +169,8 @@ data class FingerTrainingState(
     val hasWeightBelt: Boolean = false,
     val injuredHand: String = "none", // "none" | "left" | "right"
     val injuredFinger: String = "none", // "none" | "index" | "middle" | "ring" | "pinky"
+    val injurySeverity: String = "slight_pain", // "slight_pain" | "partial_tear" | "full_rupture_acute" | "full_rupture_reloading"
+    val injuryOnsetAt: Long? = null,
     val rehabIntensityPct: Double = 0.40,
     val targetOffsetKg: Double = 0.0,
     val streak1Arm: Int = 0,

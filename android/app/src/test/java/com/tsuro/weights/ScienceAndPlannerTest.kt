@@ -3608,7 +3608,110 @@ class ScienceAndPlannerTest {
             afterPainFreeSave.athlete.fingerTraining.rehabIntensityPct > 0.40,
         )
     }
+
+    @Test
+    fun testPulleyInjurySeverityTiersAcuteRuptureReloadPartialTearAndSlightPain() {
+        val now = 1_798_700_000_000L
+        val baseAth = AthleteProfile(
+            onboarded = true,
+            bodyweightKg = 70.0,
+            climberMode = true,
+            fingerTraining = FingerTrainingState(
+                mvc2Hand20mmKg = 86.0,
+                mvcLeft20mmKg = 42.0,
+                mvcRight20mmKg = 44.0,
+                calibrated2Hand = true,
+                calibrated1Arm = true,
+                injuredHand = "right",
+                injuredFinger = "ring",
+            ),
+        )
+
+        // 1. FULL RUPTURE · ACUTE (Grade III–IV, Wks 1–6): ZERO board load on injured right hand across ALL protocols!
+        val acuteAth = baseAth.copy(
+            fingerTraining = baseAth.fingerTraining.copy(
+                injurySeverity = "full_rupture_acute",
+                injuryOnsetAt = now - 14 * 86_400_000L, // Wk 3
+                rehabIntensityPct = 0.40, // must normalize down to 0.0!
+            ),
+        )
+        val normAcute = HangboardEngine.normalizeFingerTraining(acuteAth.fingerTraining, 70.0)
+        assertEquals("Acute full rupture must force rehabIntensityPct = 0.0", 0.0, normAcute.rehabIntensityPct, 0.001)
+
+        val (_, acuteRehabPlan) = HangboardEngine.buildHangboardPlan(acuteAth, "rehab_asymmetric", now)
+        assertTrue(
+            "Acute rupture rehab plan must have ZERO board-loaded steps on injured right hand",
+            acuteRehabPlan.none { it.edgeMm > 0 && (it.hand == "right" || it.hand == "both") },
+        )
+        assertTrue(
+            "Acute rupture must still train healthy left hand (5 Half-Crimp + 2 Front-3 Drag cross-education)",
+            acuteRehabPlan.count { it.kind == "work" && it.hand == "left" } == 7,
+        )
+        assertTrue(
+            "Acute rupture should include off-board tendon glides for injured right hand",
+            acuteRehabPlan.any { it.kind == "glide" && it.edgeMm == 0 && it.hand == "right" },
+        )
+
+        val (_, acuteSubmaxPlan) = HangboardEngine.buildHangboardPlan(acuteAth, "submax_daily", now)
+        assertTrue(
+            "Acute rupture submax_daily must also put ZERO board load on injured right hand",
+            acuteSubmaxPlan.none { it.edgeMm > 0 && (it.hand == "right" || it.hand == "both") },
+        )
+
+        val (_, acutePeakPlan) = HangboardEngine.buildHangboardPlan(acuteAth, "peak_test", now)
+        assertTrue(
+            "Peak test with injured right hand must not warm up or test injured right hand",
+            acutePeakPlan.none { it.edgeMm > 0 && (it.hand == "right" || it.hand == "both") },
+        )
+
+        // 2. FULL RUPTURE · RELOAD (Grade III–IV, Wk 6+): ultra-light 15% open-hand ONLY, strict cap 40%, stricter pain >= 3/10 ease!
+        val reloadAth = baseAth.copy(
+            fingerTraining = baseAth.fingerTraining.copy(
+                injurySeverity = "full_rupture_reloading",
+                injuryOnsetAt = now - 49 * 86_400_000L, // Wk 8
+                rehabIntensityPct = 0.15,
+            ),
+        )
+        val (_, reloadPlan) = HangboardEngine.buildHangboardPlan(reloadAth, "rehab_asymmetric", now)
+        val reloadRehabSteps = reloadPlan.filter { it.kind == "rehab" }
+        assertEquals("Rupture Reload prescribes conservative 3×30s open-hand sets", 3, reloadRehabSteps.size)
+        assertTrue("Rupture Reload must be strictly open_hand on 20mm", reloadRehabSteps.all { it.gripType == "open_hand" && it.hand == "right" })
+        assertTrue("15% of 44 kg should be ~6.5 kg (got ${reloadRehabSteps.first().targetKg})", reloadRehabSteps.first().targetKg in 6.0..7.0)
+
+        // Pain = 3/10 ALREADY eases remaining sets on Rupture Reload (stricter than Slight Pain's >= 4/10!)
+        val firstReloadIdx = reloadPlan.indexOfFirst { it.kind == "rehab" }
+        val reloadOrigKg = reloadPlan[firstReloadIdx].targetKg
+        val reloadEased = HangboardEngine.adjustRehabForPain(reloadPlan, firstReloadIdx, painScore = 3, injurySeverity = "full_rupture_reloading")
+        val reloadNextKg = reloadEased.drop(firstReloadIdx + 1).first { it.kind == "rehab" }.targetKg
+        assertTrue("On full_rupture_reloading, pain 3/10 must ease remaining rehab sets ($reloadNextKg < $reloadOrigKg)", reloadNextKg < reloadOrigKg)
+
+        // Cap enforcement: even if user passed 0.65 into full_rupture_reloading, normalize clamps to 0.40!
+        val clampedReload = HangboardEngine.normalizeFingerTraining(
+            reloadAth.fingerTraining.copy(rehabIntensityPct = 0.65),
+            70.0,
+        )
+        assertEquals("Rupture Reload must cap rehabIntensityPct at 40%", 0.40, clampedReload.rehabIntensityPct, 0.001)
+
+        // 3. PARTIAL TEAR (Grade II): open-hand only in submax_daily too (never half-crimp on injured hand!), capped at 50%
+        val tearAth = baseAth.copy(
+            fingerTraining = baseAth.fingerTraining.copy(
+                injurySeverity = "partial_tear",
+                rehabIntensityPct = 0.25,
+            ),
+        )
+        val (_, tearSubmax) = HangboardEngine.buildHangboardPlan(tearAth, "submax_daily", now)
+        assertTrue(
+            "Partial tear submax_daily must never put injured right hand into half_crimp",
+            tearSubmax.none { (it.hand == "right" || it.hand == "both") && it.gripType == "half_crimp" },
+        )
+        val clampedTear = HangboardEngine.normalizeFingerTraining(
+            tearAth.fingerTraining.copy(rehabIntensityPct = 0.65),
+            70.0,
+        )
+        assertEquals("Partial tear must cap rehabIntensityPct at 50%", 0.50, clampedTear.rehabIntensityPct, 0.001)
+    }
 }
+
 
 
 

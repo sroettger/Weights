@@ -64,7 +64,109 @@ data class HangboardInterval(
     val meanKg: Double? = null,
 )
 
+data class InjurySeveritySpec(
+    val id: String,
+    val shortLabel: String,
+    val title: String,
+    val gradeTag: String,
+    val timeline: String,
+    val summary: String,
+    val allowsBoardLoad: Boolean,
+    val defaultPct: Double,
+    val minPct: Double,
+    val maxPct: Double,
+    val stepPct: Double,
+    val maxAcceptablePain: Int, // pain > maxAcceptablePain triggers -15% ease & next-session drop
+    val progressMaxPain: Int,   // pain <= progressMaxPain allows gentle next-session step-up
+    val rehabSets: Int,
+    val rampSec: Int,
+    val needsTapeOrSplint: Boolean,
+    val presets: List<Double>,
+)
+
 object HangboardEngine {
+    val INJURY_SEVERITIES: Map<String, InjurySeveritySpec> = linkedMapOf(
+        "slight_pain" to InjurySeveritySpec(
+            id = "slight_pain",
+            shortLabel = "Slight Pain",
+            title = "Slight Pain / Grade I Sprain",
+            gradeTag = "Grade I · 2–6 wks",
+            timeline = "2–6 weeks",
+            summary = "Mild tenderness or tweak, no pop/swelling. Open-hand 3LD holds @ 40% (cap 65%, pain ≤ 3/10) + full healthy-hand max.",
+            allowsBoardLoad = true,
+            defaultPct = 0.40,
+            minPct = 0.20,
+            maxPct = 0.65,
+            stepPct = 0.025,
+            maxAcceptablePain = 3,
+            progressMaxPain = 2,
+            rehabSets = 4,
+            rampSec = 3,
+            needsTapeOrSplint = false,
+            presets = listOf(0.25, 0.35, 0.40, 0.50, 0.60),
+        ),
+        "partial_tear" to InjurySeveritySpec(
+            id = "partial_tear",
+            shortLabel = "Partial Tear",
+            title = "Partial Pulley Tear / Grade II",
+            gradeTag = "Grade II · 6–12 wks",
+            timeline = "6–12 weeks",
+            summary = "Localized A2/A4 tear or swelling without bowstringing. Strict open-hand 3LD @ 25% (cap 50%, H-tape, pain ≤ 2/10) + healthy max.",
+            allowsBoardLoad = true,
+            defaultPct = 0.25,
+            minPct = 0.15,
+            maxPct = 0.50,
+            stepPct = 0.02,
+            maxAcceptablePain = 2,
+            progressMaxPain = 1,
+            rehabSets = 4,
+            rampSec = 4,
+            needsTapeOrSplint = true,
+            presets = listOf(0.15, 0.20, 0.25, 0.35, 0.45),
+        ),
+        "full_rupture_acute" to InjurySeveritySpec(
+            id = "full_rupture_acute",
+            shortLabel = "Rupture · Acute",
+            title = "Full Pulley Rupture · Acute (Wks 1–6)",
+            gradeTag = "Grade III–IV · Splint Phase",
+            timeline = "Weeks 1–6 (0 kg board load)",
+            summary = "Audible pop / swelling / bowstringing or post-op. ZERO hangboard load on injured hand (off-board glides + splint only); full cross-education max on healthy hand.",
+            allowsBoardLoad = false,
+            defaultPct = 0.0,
+            minPct = 0.0,
+            maxPct = 0.0,
+            stepPct = 0.0,
+            maxAcceptablePain = 1,
+            progressMaxPain = 0,
+            rehabSets = 0,
+            rampSec = 0,
+            needsTapeOrSplint = true,
+            presets = emptyList(),
+        ),
+        "full_rupture_reloading" to InjurySeveritySpec(
+            id = "full_rupture_reloading",
+            shortLabel = "Rupture · Reload",
+            title = "Full Pulley Rupture · Reload (Wk 6+)",
+            gradeTag = "Grade III–IV · 3–6+ mos",
+            timeline = "Weeks 6–24+ (post-clearance)",
+            summary = "Post-splint / specialist-cleared reloading. Ultra-graded 3×30s open-hand @ 15% (strict cap 40%, 4s ramp, H-tape, pain ≤ 2/10) + healthy max.",
+            allowsBoardLoad = true,
+            defaultPct = 0.15,
+            minPct = 0.10,
+            maxPct = 0.40,
+            stepPct = 0.015,
+            maxAcceptablePain = 2,
+            progressMaxPain = 1,
+            rehabSets = 3,
+            rampSec = 4,
+            needsTapeOrSplint = true,
+            presets = listOf(0.10, 0.15, 0.20, 0.30, 0.40),
+        ),
+    )
+
+    fun getInjurySeveritySpec(severity: String): InjurySeveritySpec =
+        INJURY_SEVERITIES[severity] ?: INJURY_SEVERITIES.getValue("slight_pain")
+
     val PROTOCOLS: Map<String, HangboardProtocolSpec> = linkedMapOf(
         "submax_daily" to HangboardProtocolSpec(
             id = "submax_daily",
@@ -101,8 +203,8 @@ object HangboardEngine {
             shortLabel = "Rehab L/R 18m",
             name = "Healthy Max + Injured Rehab",
             badge = "Injured finger · Cross-education",
-            summary = "Healthy hand: 5×7s @ 88% Half-Crimp · Injured hand: 4×30s @ 40% Open-Hand (Baar 3LD, pain ≤ 3/10)",
-            scienceNote = "Heavy unilateral healthy pulls trigger neural cross-education sparing (8–15%), while 30s low-jerk open-hand holds remodel injured tendon collagen (Baar 3LD).",
+            summary = "Healthy hand: 5×7s @ 88% Half-Crimp · Injured hand: severity-matched Baar 3LD open-hand or off-board glides",
+            scienceNote = "Heavy unilateral healthy pulls trigger neural cross-education sparing (8–15%), while injured loading matches Schöffl Grade I–IV & Baar 3LD tissue limits.",
             isMax = true,
             estMin = 18.0,
         ),
@@ -130,6 +232,14 @@ object HangboardEngine {
             "index", "middle", "ring", "pinky" -> ft.injuredFinger.lowercase()
             else -> "none"
         }
+        val cleanSeverity = if (INJURY_SEVERITIES.containsKey(ft.injurySeverity)) ft.injurySeverity else "slight_pain"
+        val sevSpec = getInjurySeveritySpec(cleanSeverity)
+        val cleanRehabPct = if (!sevSpec.allowsBoardLoad) {
+            0.0
+        } else {
+            val raw = if (ft.rehabIntensityPct <= 0.01) sevSpec.defaultPct else ft.rehabIntensityPct
+            (round(raw * 200.0) / 200.0).coerceIn(sevSpec.minPct, sevSpec.maxPct)
+        }
         return ft.copy(
             mvc2Hand20mmKg = roundHalf(ft.mvc2Hand20mmKg.takeIf { it > 10.0 } ?: (bw * 1.12)).coerceIn(20.0, 220.0),
             mvc2Hand14mmKg = if (ft.mvc2Hand14mmKg > 10.0) roundHalf(ft.mvc2Hand14mmKg).coerceIn(15.0, 180.0) else 0.0,
@@ -137,7 +247,9 @@ object HangboardEngine {
             mvcRight20mmKg = roundHalf(ft.mvcRight20mmKg.takeIf { it > 5.0 } ?: (bw * 0.58)).coerceIn(10.0, 130.0),
             injuredHand = cleanInjuredHand,
             injuredFinger = if (cleanInjuredHand == "none") "none" else cleanInjuredFinger,
-            rehabIntensityPct = (round(ft.rehabIntensityPct * 40.0) / 40.0).coerceIn(0.20, 0.65),
+            injurySeverity = cleanSeverity,
+            injuryOnsetAt = if (cleanInjuredHand == "none") null else ft.injuryOnsetAt,
+            rehabIntensityPct = cleanRehabPct,
             targetOffsetKg = roundHalf(ft.targetOffsetKg).coerceIn(-25.0, 25.0),
             streakLeft = ft.streakLeft.coerceAtLeast(0),
             streakRight = ft.streakRight.coerceAtLeast(0),
@@ -175,24 +287,39 @@ object HangboardEngine {
         val daysSinceMax = ft.lastMaxAt?.let { (nowMs - it) / 86_400_000.0 } ?: 99.0
         val collagen = getCollagenWindowStatus(athlete, nowMs)
 
-        // Specific injured hand configured -> asymmetric Cross-Education + Baar 3LD Rehab!
+        // Specific injured hand configured -> severity-matched Cross-Education + Protected Rehab!
         if (hasInjuredHand) {
             val sideName = if (ft.injuredHand == "left") "Left" else "Right"
             val healthyName = if (ft.injuredHand == "left") "Right" else "Left"
+            val sev = getInjurySeveritySpec(ft.injurySeverity)
+            val weekTag = ft.injuryOnsetAt?.let { onset ->
+                val wk = max(1, (((nowMs - onset).coerceAtLeast(0L) / (7 * 86_400_000L)).toInt() + 1))
+                " (Wk $wk)"
+            }.orEmpty()
             if (meso.deload) {
-                return FingerRecommendation("submax_daily", "${meso.name} deload · light tendon pulse", collagen, true)
+                return FingerRecommendation("submax_daily", "${meso.name} deload · ${sev.shortLabel} safe pulse", collagen, true)
             }
             if (!climbed18h && daysSinceMax >= 2.5) {
+                val reason = if (!sev.allowsBoardLoad) {
+                    "$sideName ${sev.shortLabel}$weekTag · 0 kg board load on $sideName + $healthyName cross-education max"
+                } else {
+                    "$sideName ${sev.shortLabel}$weekTag (${(ft.rehabIntensityPct * 100).toInt()}% 3LD) + $healthyName cross-education max"
+                }
                 return FingerRecommendation(
                     protocolId = "rehab_asymmetric",
-                    reason = "$sideName active rehab (3LD ${(ft.rehabIntensityPct * 100).toInt()}%) + $healthyName cross-education max",
+                    reason = reason,
                     collagen = collagen,
                     isDeload = false,
                 )
             }
+            val recoveryReason = if (!sev.allowsBoardLoad) {
+                "$sideName ${sev.shortLabel}$weekTag · $healthyName tendon pulse + off-board glides only"
+            } else {
+                "$sideName ${sev.shortLabel}$weekTag · protected open-hand tendon pulse"
+            }
             return FingerRecommendation(
                 protocolId = "submax_daily",
-                reason = "$sideName tendon recovery day · light 40–45% collagen pulse",
+                reason = recoveryReason,
                 collagen = collagen,
                 isDeload = false,
             )
@@ -279,8 +406,10 @@ object HangboardEngine {
                 hand == "left" || hand == "right" -> offset * 0.5
                 else -> offset
             }
-            val tKg = if (isGlide) 0.0 else max(6.0, roundHalf(rawTargetKg + appliedOffset))
-            val half = if (isGlide) 0.0 else (bandHalfKg ?: max(2.0, roundHalf(tKg * 0.07)))
+            val isLowRehab = kind == "rehab" || (kind == "warmup" && hand == ft.injuredHand && ft.injuredHand != "none")
+            val minTargetFloor = if (isLowRehab) 3.0 else 6.0
+            val tKg = if (isGlide) 0.0 else max(minTargetFloor, roundHalf(rawTargetKg + appliedOffset))
+            val half = if (isGlide) 0.0 else (bandHalfKg ?: max(if (isLowRehab) 1.0 else 2.0, roundHalf(tKg * 0.07)))
             val holdLbl = holdLabelFor(edgeMm, hand)
             val (gripTitle, fingersSubtitle, activeFingers) = when (gripType) {
                 "tendon_glide" -> Triple(
@@ -324,7 +453,7 @@ object HangboardEngine {
                 hangSec = hangSec,
                 restSec = restSec,
                 targetKg = tKg,
-                minKg = if (isGlide) 0.0 else max(4.0, roundHalf(tKg - half)),
+                minKg = if (isGlide) 0.0 else max(if (isLowRehab) 2.0 else 4.0, roundHalf(tKg - half)),
                 maxKg = if (isGlide) 0.0 else if (uncappedTop) 999.0 else roundHalf(tKg + half),
                 beltLoadKg = roundHalf(max(0.0, beltLoadKg)),
                 uncappedTop = uncappedTop,
@@ -377,6 +506,8 @@ object HangboardEngine {
         when (pid) {
             "submax_daily" -> {
                 val mvc2 = ft.mvc2Hand20mmKg
+                val hasInjured = ft.injuredHand == "left" || ft.injuredHand == "right"
+                val sev = getInjurySeveritySpec(ft.injurySeverity)
                 addStep(
                     kind = "glide",
                     blockLabel = "Tendon Glides",
@@ -386,49 +517,106 @@ object HangboardEngine {
                     hangSec = 45,
                     restSec = 10,
                     rawTargetKg = 0.0,
-                    cue = "Slow finger curls & tendon glides to wake up stiff pulleys",
+                    cue = if (hasInjured && !sev.allowsBoardLoad) {
+                        "Gentle pain-free glides (splint/ring on) · 0 kg board load on injured hand"
+                    } else {
+                        "Slow finger curls & tendon glides to wake up stiff pulleys"
+                    },
                 )
-                for (r in 1..2) {
-                    addStep(
-                        kind = "warmup",
-                        blockLabel = "Primer $r/2",
-                        gripType = "open_hand",
-                        edgeMm = 20,
-                        hand = "both",
-                        hangSec = 10,
-                        restSec = 15,
-                        rawTargetKg = min(bw * 0.55, mvc2 * 0.28),
-                        bandHalfKg = 3.0,
-                        cue = "Feet on floor · gentle 28% open-hand blood flow",
-                    )
-                }
-                for (r in 1..6) {
-                    addStep(
-                        kind = "work",
-                        blockLabel = "Half-Crimp $r/6",
-                        gripType = "half_crimp",
-                        edgeMm = 20,
-                        hand = "both",
-                        hangSec = 10,
-                        restSec = if (r == 6) 25 else 20,
-                        rawTargetKg = min(bw * 0.85, mvc2 * 0.45),
-                        bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
-                        cue = "Feet on floor · steady 45% tension, zero pump",
-                    )
-                }
-                for (r in 1..5) {
-                    addStep(
-                        kind = "work",
-                        blockLabel = "Front-3 Drag $r/5",
-                        gripType = "front3_drag",
-                        edgeMm = 20,
-                        hand = "both",
-                        hangSec = 10,
-                        restSec = if (r == 5) 0 else 20,
-                        rawTargetKg = min(bw * 0.80, mvc2 * 0.40),
-                        bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
-                        cue = "Feet on floor · Index + Middle + Ring only, pinky off",
-                    )
+                if (hasInjured && (!sev.allowsBoardLoad || ft.injurySeverity == "partial_tear" || ft.injurySeverity == "full_rupture_reloading")) {
+                    val injured = ft.injuredHand
+                    val healthy = if (injured == "left") "right" else "left"
+                    val healthyLbl = if (healthy == "left") "Left" else "Right"
+                    val injuredLbl = if (injured == "left") "Left" else "Right"
+                    val healthyMvc = if (healthy == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
+                    val injuredMvc = if (injured == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
+                    val tapeTag = if (sev.needsTapeOrSplint) " · H-tape ON" else ""
+                    for (r in 1..6) {
+                        addStep(
+                            kind = "work",
+                            blockLabel = "Healthy Pulse $r/6 · $healthyLbl",
+                            gripType = if (r <= 3) "half_crimp" else "front3_drag",
+                            edgeMm = 20,
+                            hand = healthy,
+                            hangSec = 10,
+                            restSec = if (!sev.allowsBoardLoad && r == 6) 0 else 20,
+                            rawTargetKg = healthyMvc * if (r <= 3) 0.45 else 0.40,
+                            bandHalfKg = 2.5,
+                            cue = "$healthyLbl only · smooth 40–45% tendon nourishment",
+                        )
+                    }
+                    if (!sev.allowsBoardLoad) {
+                        addStep(
+                            kind = "glide",
+                            blockLabel = "Injured Glides · $injuredLbl",
+                            gripType = "tendon_glide",
+                            edgeMm = 0,
+                            hand = injured,
+                            hangSec = 45,
+                            restSec = 0,
+                            rawTargetKg = 0.0,
+                            cue = "$injuredLbl off-board only · zero board load during acute rupture phase",
+                        )
+                    } else {
+                        val safePct = min(ft.rehabIntensityPct, sev.maxPct)
+                        for (r in 1..3) {
+                            addStep(
+                                kind = "rehab",
+                                blockLabel = "Open Rehab $r/3 · $injuredLbl",
+                                gripType = "open_hand",
+                                edgeMm = 20,
+                                hand = injured,
+                                hangSec = 25,
+                                restSec = if (r == 3) 0 else 30,
+                                rawTargetKg = injuredMvc * safePct,
+                                bandHalfKg = max(1.0, roundHalf(injuredMvc * 0.04)),
+                                cue = "${sev.rampSec}s slow ramp · open-hand ONLY (zero crimp)$tapeTag · pain ≤ ${sev.maxAcceptablePain}/10",
+                            )
+                        }
+                    }
+                } else {
+                    for (r in 1..2) {
+                        addStep(
+                            kind = "warmup",
+                            blockLabel = "Primer $r/2",
+                            gripType = "open_hand",
+                            edgeMm = 20,
+                            hand = "both",
+                            hangSec = 10,
+                            restSec = 15,
+                            rawTargetKg = min(bw * 0.55, mvc2 * 0.28),
+                            bandHalfKg = 3.0,
+                            cue = "Feet on floor · gentle 28% open-hand blood flow",
+                        )
+                    }
+                    for (r in 1..6) {
+                        addStep(
+                            kind = "work",
+                            blockLabel = "Half-Crimp $r/6",
+                            gripType = "half_crimp",
+                            edgeMm = 20,
+                            hand = "both",
+                            hangSec = 10,
+                            restSec = if (r == 6) 25 else 20,
+                            rawTargetKg = min(bw * 0.85, mvc2 * 0.45),
+                            bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
+                            cue = "Feet on floor · steady 45% tension, zero pump",
+                        )
+                    }
+                    for (r in 1..5) {
+                        addStep(
+                            kind = "work",
+                            blockLabel = "Front-3 Drag $r/5",
+                            gripType = "front3_drag",
+                            edgeMm = 20,
+                            hand = "both",
+                            hangSec = 10,
+                            restSec = if (r == 5) 0 else 20,
+                            rawTargetKg = min(bw * 0.80, mvc2 * 0.40),
+                            bandHalfKg = max(3.0, roundHalf(mvc2 * 0.05)),
+                            cue = "Feet on floor · Index + Middle + Ring only, pinky off",
+                        )
+                    }
                 }
             }
 
@@ -581,11 +769,14 @@ object HangboardEngine {
                 val healthyLbl = if (healthy == "left") "Left" else "Right"
                 val injuredMvc = if (injured == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
                 val healthyMvc = if (healthy == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
-                val rehabPct = if (meso.deload) min(0.35, ft.rehabIntensityPct) else ft.rehabIntensityPct
+                val sev = getInjurySeveritySpec(ft.injurySeverity)
+                val rehabPct = if (meso.deload) min(sev.defaultPct, ft.rehabIntensityPct) else ft.rehabIntensityPct
                 val healthyMult = if (meso.deload) 0.78 else 0.88
+                val dragMult = if (meso.deload) 0.72 else 0.80
                 val fingerTag = if (ft.injuredFinger != "none") " (${ft.injuredFinger} protected)" else ""
+                val tapeTag = if (sev.needsTapeOrSplint) " · H-tape/ring ON" else ""
 
-                // 1. Both-hand synovial glides (pumps fluid out of irritated sheath)
+                // 1. Synovial tendon glides (safe for every grade; pumps fluid out of swollen pulley sheath)
                 addStep(
                     kind = "glide",
                     blockLabel = "Tendon Glides",
@@ -595,27 +786,38 @@ object HangboardEngine {
                     hangSec = 60,
                     restSec = 10,
                     rawTargetKg = 0.0,
-                    cue = "Gentle open → hook → fist pumps · zero pain, pump fluid",
+                    cue = if (!sev.allowsBoardLoad) {
+                        "Pain-free ROM glides (keep splint/ring on $injuredLbl) · ZERO board load on $injuredLbl"
+                    } else {
+                        "Gentle open → hook → fist pumps · zero pain, lubricate sheath"
+                    },
                 )
 
-                // 2. Injured hand ultra-light 25% check (2x15s open-hand)
-                for (r in 1..2) {
-                    addStep(
-                        kind = "warmup",
-                        blockLabel = "Rehab Check $r/2 · $injuredLbl",
-                        gripType = "open_hand",
-                        edgeMm = 20,
-                        hand = injured,
-                        hangSec = 15,
-                        restSec = 20,
-                        rawTargetKg = injuredMvc * 0.25,
-                        bandHalfKg = 2.0,
-                        cue = "3s slow ramp · open-hand pain check ≤ 2/10$fingerTag",
-                    )
+                // 2. Injured hand board check (ONLY if severity permits board load — skipped completely for acute full rupture!)
+                if (sev.allowsBoardLoad) {
+                    val checkPct = min(rehabPct * 0.70, when (sev.id) {
+                        "full_rupture_reloading" -> 0.12
+                        "partial_tear" -> 0.18
+                        else -> 0.25
+                    })
+                    for (r in 1..2) {
+                        addStep(
+                            kind = "warmup",
+                            blockLabel = "Rehab Check $r/2 · $injuredLbl",
+                            gripType = "open_hand",
+                            edgeMm = 20,
+                            hand = injured,
+                            hangSec = 15,
+                            restSec = 20,
+                            rawTargetKg = injuredMvc * checkPct,
+                            bandHalfKg = 1.5,
+                            cue = "${sev.rampSec}s slow ramp · open-hand check ≤ ${sev.progressMaxPain}/10$fingerTag$tapeTag",
+                        )
+                    }
                 }
 
                 // 3. Healthy hand progressive 1-arm ramp (55% -> 70% -> 80%)
-                listOf(Triple(0.55, 7, 25), Triple(0.70, 6, 35), Triple(0.80, 5, 55)).forEachIndexed { idx, (mult, sec, rest) ->
+                listOf(Triple(0.55, 7, 25), Triple(0.70, 6, 35), Triple(0.80, 5, 60)).forEachIndexed { idx, (mult, sec, rest) ->
                     addStep(
                         kind = "warmup",
                         blockLabel = "Healthy Ramp ${idx + 1}/3 · $healthyLbl",
@@ -630,60 +832,145 @@ object HangboardEngine {
                     )
                 }
 
-                // 4. Interleaved Cross-Education Healthy Max (5x7s @ 88%) + Baar 3LD Injured Rehab (4x30s @ 40%)
-                //    Alternating gives BOTH hands ~2m recovery while keeping total session ~18m!
+                // 4. Main Block tailored strictly by injury severity:
                 val healthySets = if (meso.deload) 3 else 5
-                val rehabSets = if (meso.deload) 3 else 4
-                for (i in 1..healthySets) {
-                    val hasRehabAfter = i <= rehabSets
-                    val isFinal = i == healthySets && !hasRehabAfter
-                    addStep(
-                        kind = "work",
-                        blockLabel = "Healthy Max $i/$healthySets · $healthyLbl",
-                        gripType = "half_crimp",
-                        edgeMm = 20,
-                        hand = healthy,
-                        hangSec = 7,
-                        restSec = if (isFinal) 0 else 35,
-                        rawTargetKg = min(bw * 0.98, healthyMvc * healthyMult),
-                        bandHalfKg = 2.5,
-                        cue = "$healthyLbl heavy pull · cross-education protects $injuredLbl",
-                    )
-                    if (hasRehabAfter) {
-                        val rehabLast = i == rehabSets && i == healthySets
+                if (!sev.allowsBoardLoad) {
+                    // FULL RUPTURE (ACUTE WKS 1–6): 0 kg board load on injured hand!
+                    // Healthy hand gets full Cross-Education Max (5×7s Half-Crimp + 2×7s Front-3 Drag, 105s PCr rest)
+                    // paired with 2 gentle off-board tendon-glide blocks for the injured hand.
+                    val dragSets = if (meso.deload) 1 else 2
+                    for (i in 1..healthySets) {
                         addStep(
-                            kind = "rehab",
-                            blockLabel = "3LD Rehab $i/$rehabSets · $injuredLbl",
-                            gripType = "open_hand",
+                            kind = "work",
+                            blockLabel = "Healthy Max $i/$healthySets · $healthyLbl",
+                            gripType = "half_crimp",
                             edgeMm = 20,
-                            hand = injured,
-                            hangSec = 30,
-                            restSec = if (rehabLast) 0 else 45,
-                            rawTargetKg = injuredMvc * rehabPct,
-                            bandHalfKg = max(1.5, roundHalf(injuredMvc * 0.04)),
-                            cue = "3s slow ramp · 30s open-hand creep · tension OK, pain ≤ 3/10",
+                            hand = healthy,
+                            hangSec = 7,
+                            restSec = if (i == 2 || i == 4) 30 else 105,
+                            rawTargetKg = min(bw * 0.98, healthyMvc * healthyMult),
+                            bandHalfKg = 2.5,
+                            cue = "$healthyLbl cross-education max (preserves 8–15% $injuredLbl drive)",
                         )
+                        if (i == 2 || i == 4) {
+                            val glideIdx = if (i == 2) 1 else 2
+                            addStep(
+                                kind = "glide",
+                                blockLabel = "Off-Board Glides $glideIdx/2 · $injuredLbl",
+                                gripType = "tendon_glide",
+                                edgeMm = 0,
+                                hand = injured,
+                                hangSec = 45,
+                                restSec = 45,
+                                rawTargetKg = 0.0,
+                                cue = "$injuredLbl OFF-BOARD ONLY (splint on) · zero load on ruptured pulley",
+                            )
+                        }
+                    }
+                    for (d in 1..dragSets) {
+                        addStep(
+                            kind = "work",
+                            blockLabel = "Healthy Drag $d/$dragSets · $healthyLbl",
+                            gripType = "front3_drag",
+                            edgeMm = 20,
+                            hand = healthy,
+                            hangSec = 7,
+                            restSec = if (d == dragSets) 0 else 105,
+                            rawTargetKg = min(bw * 0.95, healthyMvc * dragMult),
+                            bandHalfKg = 2.5,
+                            cue = "$healthyLbl Front-3 Drag · Index+Middle+Ring, drop pinky",
+                        )
+                    }
+                } else {
+                    // SLIGHT PAIN (Gr I) / PARTIAL TEAR (Gr II) / FULL RUPTURE RELOAD (Gr III–IV Wk 6+):
+                    // Interleaved Cross-Education Healthy Max (5×7s @ 88%) + Severity-Capped Baar 3LD Open-Hand Rehab!
+                    val rehabSets = if (meso.deload) min(3, sev.rehabSets) else sev.rehabSets
+                    for (i in 1..healthySets) {
+                        val hasRehabAfter = i <= rehabSets
+                        val isFinal = i == healthySets && !hasRehabAfter
+                        addStep(
+                            kind = "work",
+                            blockLabel = "Healthy Max $i/$healthySets · $healthyLbl",
+                            gripType = "half_crimp",
+                            edgeMm = 20,
+                            hand = healthy,
+                            hangSec = 7,
+                            restSec = if (isFinal) 0 else if (hasRehabAfter) 35 else 105,
+                            rawTargetKg = min(bw * 0.98, healthyMvc * healthyMult),
+                            bandHalfKg = 2.5,
+                            cue = "$healthyLbl heavy pull · cross-education protects $injuredLbl",
+                        )
+                        if (hasRehabAfter) {
+                            val rehabLast = i == rehabSets && i == healthySets
+                            val rehabLabelPrefix = when (sev.id) {
+                                "full_rupture_reloading" -> "Rupture Reload"
+                                "partial_tear" -> "Tear Rehab"
+                                else -> "3LD Rehab"
+                            }
+                            addStep(
+                                kind = "rehab",
+                                blockLabel = "$rehabLabelPrefix $i/$rehabSets · $injuredLbl",
+                                gripType = "open_hand",
+                                edgeMm = 20,
+                                hand = injured,
+                                hangSec = 30,
+                                restSec = if (rehabLast) 0 else 45,
+                                rawTargetKg = injuredMvc * rehabPct,
+                                bandHalfKg = max(1.0, roundHalf(injuredMvc * 0.04)),
+                                cue = "${sev.rampSec}s slow ramp · open-hand ONLY (zero crimp)$tapeTag · pain ≤ ${sev.maxAcceptablePain}/10",
+                            )
+                        }
                     }
                 }
             }
 
             else -> {
-                // peak_test: full tendon warm-up before 100% MVC tests; skips injured hand if configured
+                // peak_test: full tendon warm-up before 100% MVC tests; strictly protects injured hand if configured!
                 val mvc2 = ft.mvc2Hand20mmKg
-                addSharedTendonWarmup(mvc2, includeGlideSec = 60)
-                addStep(
-                    kind = "warmup",
-                    blockLabel = "Primer · 2-Hand",
-                    gripType = "half_crimp",
-                    edgeMm = 20,
-                    hand = "both",
-                    hangSec = 6,
-                    restSec = 40,
-                    rawTargetKg = min(bw * 0.85, mvc2 * 0.72),
-                    bandHalfKg = 3.0,
-                    cue = "Crisp 72% 2-hand recruitment primer",
-                )
-                if (ft.injuredHand != "left") {
+                val hasInjured = ft.injuredHand == "left" || ft.injuredHand == "right"
+                if (hasInjured) {
+                    val healthy = if (ft.injuredHand == "left") "right" else "left"
+                    val healthyLbl = if (healthy == "left") "Left" else "Right"
+                    val healthyMvc = if (healthy == "left") ft.mvcLeft20mmKg else ft.mvcRight20mmKg
+                    addStep(
+                        kind = "glide",
+                        blockLabel = "Tendon Glides",
+                        gripType = "tendon_glide",
+                        edgeMm = 0,
+                        hand = "both",
+                        hangSec = 60,
+                        restSec = 10,
+                        rawTargetKg = 0.0,
+                        cue = "Gentle glides · injured hand excluded from Peak Test",
+                    )
+                    listOf(Triple(0.35, 10, 20), Triple(0.55, 8, 25), Triple(0.75, 5, 90)).forEachIndexed { idx, (mult, sec, rest) ->
+                        addStep(
+                            kind = "warmup",
+                            blockLabel = "Warm-up ${idx + 1}/3 · $healthyLbl",
+                            gripType = if (idx == 0) "open_hand" else "half_crimp",
+                            edgeMm = 20,
+                            hand = healthy,
+                            hangSec = sec,
+                            restSec = rest,
+                            rawTargetKg = healthyMvc * mult,
+                            bandHalfKg = 2.5,
+                            cue = "$healthyLbl progressive warm-up before max test",
+                        )
+                    }
+                } else {
+                    addSharedTendonWarmup(mvc2, includeGlideSec = 60)
+                    addStep(
+                        kind = "warmup",
+                        blockLabel = "Primer · 2-Hand",
+                        gripType = "half_crimp",
+                        edgeMm = 20,
+                        hand = "both",
+                        hangSec = 6,
+                        restSec = 40,
+                        rawTargetKg = min(bw * 0.85, mvc2 * 0.72),
+                        bandHalfKg = 3.0,
+                        cue = "Crisp 72% 2-hand recruitment primer",
+                    )
                     addStep(
                         kind = "warmup",
                         blockLabel = "Primer · Left",
@@ -696,8 +983,6 @@ object HangboardEngine {
                         bandHalfKg = 2.5,
                         cue = "75% Left primer before max test",
                     )
-                }
-                if (ft.injuredHand != "right") {
                     addStep(
                         kind = "warmup",
                         blockLabel = "Primer · Right",
@@ -871,25 +1156,30 @@ object HangboardEngine {
     /**
      * Pain traffic-light adaptation during Rehab L/R:
      * - Tags completed rehab interval with painScore (0..10).
-     * - If pain >= 4/10, immediately scales remaining rehab sets down by 15% (floor 6 kg).
+     * - Triggers -15% ease whenever pain exceeds the severity tier's ceiling:
+     *   - slight_pain (Grade I): pain >= 4/10
+     *   - partial_tear (Grade II) & full_rupture_reloading (Grade III–IV): pain >= 3/10
      */
     fun adjustRehabForPain(
         intervals: List<HangboardInterval>,
         completedRehabIndex: Int,
         painScore: Int,
+        injurySeverity: String = "slight_pain",
     ): List<HangboardInterval> {
         val cleanPain = painScore.coerceIn(0, 10)
         val step = intervals.getOrNull(completedRehabIndex) ?: return intervals
         if (step.kind != "rehab") return intervals
+        val sev = getInjurySeveritySpec(injurySeverity)
+        val shouldEase = cleanPain > sev.maxAcceptablePain
         return intervals.mapIndexed { idx, item ->
             when {
                 idx == completedRehabIndex -> item.copy(painScore = cleanPain)
-                idx > completedRehabIndex && !item.done && item.kind == "rehab" && cleanPain >= 4 -> {
-                    val lowered = max(6.0, roundHalf(item.targetKg * 0.85))
-                    val half = max(1.5, roundHalf(lowered * 0.08))
+                idx > completedRehabIndex && !item.done && item.kind == "rehab" && shouldEase -> {
+                    val lowered = max(3.0, roundHalf(item.targetKg * 0.85))
+                    val half = max(1.0, roundHalf(lowered * 0.08))
                     item.copy(
                         targetKg = lowered,
-                        minKg = max(4.0, roundHalf(lowered - half)),
+                        minKg = max(2.0, roundHalf(lowered - half)),
                         maxKg = roundHalf(lowered + half),
                         autoTuneNote = "Rehab eased -15% (pain $cleanPain/10)",
                     )
@@ -1010,15 +1300,22 @@ object HangboardEngine {
                     ft = ft.copy(mvcRight20mmKg = nextR, streakRight = nextSR, calibrated1Arm = ft.calibrated1Arm || anyMeasuredHealthy)
                 }
 
-                // Pain-guided rehab progression for the injured hand (NEVER jumps on pain!)
+                // Severity-matched pain-guided rehab progression for the injured hand (NEVER jumps on pain!)
+                val sev = getInjurySeveritySpec(ft.injurySeverity)
                 val rehabDone = workDone.filter { it.kind == "rehab" }
                 val maxPain = rehabDone.mapNotNull { it.painScore }.maxOrNull()
-                val nextRehabPct = when {
-                    maxPain != null && maxPain >= 4 -> (ft.rehabIntensityPct - 0.05).coerceAtLeast(0.20)
-                    !meso.deload && rehabDone.size >= 3 && (maxPain == null || maxPain <= 2) &&
-                        rehabDone.all { it.meanKg == null || it.meanKg >= it.targetKg * 0.88 } ->
-                        (ft.rehabIntensityPct + 0.025).coerceAtMost(0.60)
-                    else -> ft.rehabIntensityPct
+                val nextRehabPct = if (!sev.allowsBoardLoad) {
+                    0.0
+                } else {
+                    when {
+                        maxPain != null && maxPain > sev.maxAcceptablePain ->
+                            (ft.rehabIntensityPct - 0.05).coerceAtLeast(sev.minPct)
+                        !meso.deload && rehabDone.size >= min(3, sev.rehabSets) &&
+                            (maxPain == null || maxPain <= sev.progressMaxPain) &&
+                            rehabDone.all { it.meanKg == null || it.meanKg >= it.targetKg * 0.88 } ->
+                            (ft.rehabIntensityPct + sev.stepPct).coerceAtMost(sev.maxPct)
+                        else -> ft.rehabIntensityPct
+                    }
                 }
                 ft = ft.copy(
                     rehabIntensityPct = nextRehabPct,
