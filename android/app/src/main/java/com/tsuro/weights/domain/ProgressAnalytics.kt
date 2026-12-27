@@ -188,24 +188,75 @@ object ProgressAnalytics {
     }
 
     /**
-     * Filters out legacy corrupted pre-tare points (e.g., Smith or 45° Sled Leg Press logged before tareKg
-     * was included in e1RM), collapses same-day duplicates, and ensures latest calibrated record is included.
+     * Filters out legacy corrupted pre-tare / impossible seed points (e.g., Smith, 45° Sled Leg Press, or
+     * legacy plate-loaded Hip Thrust seeds), drops leading orphan onboarding seeds that predate the
+     * athlete's real logged workouts, reconciles non-deload sessions against actual logged weights/reps
+     * at a consistent RIR = 2 reference (immune to legacy seed-decay pollution and W4 RIR shifts), and
+     * collapses same-day duplicates.
      */
     fun sanitizeLiftHistory(
         machine: GymMachine,
         record: LiftRecord,
         zone: ZoneId = ZoneId.systemDefault(),
+        workoutHistory: List<com.tsuro.weights.model.WorkoutHistoryEntry> = emptyList(),
+        allLifts: Map<String, LiftRecord> = emptyMap(),
     ): List<LiftHistoryPoint> {
         if (!record.calibrated && record.history.isEmpty()) return emptyList()
         val minPlausibleE1rm = if (machine.tareKg > 0.0) machine.tareKg * 0.95 else 1.0
+
+        val realGymHistory = workoutHistory.filter { !it.isFingerSession && it.id != "hist_seed_1" }
+
+        // Index real logged highlights for this machine by local day so we can repair seed-polluted
+        // or RIR-shifted points and recognize which timestamps correspond to genuine workouts.
+        data class ObservedSession(
+            val dateMs: Long,
+            val weightKg: Double,
+            val stdE1rm: Double,
+            val isDeload: Boolean,
+        )
+        val observedByDay = linkedMapOf<LocalDate, ObservedSession>()
+        val realWorkoutTimes = mutableListOf<Long>()
+        for (entry in realGymHistory.sortedBy { it.date }) {
+            realWorkoutTimes += entry.date
+            val isDeload = entry.mesoName.contains("Deload", ignoreCase = true)
+            for (hl in entry.highlights) {
+                val parsed = PlannerEngine.parseHighlightForEdit(hl, allLifts)
+                if (parsed.stationId != machine.id || parsed.isBodyweight || parsed.reps.isEmpty()) continue
+                val totalKg = ScienceEngine.totalMechanicalKg(machine, parsed.weightKg)
+                if (totalKg <= 0.5) continue
+                val sortedE1rms = parsed.reps.map { reps ->
+                    ScienceEngine.estimate1RM(totalKg, reps.coerceAtLeast(1), rir = 2)
+                }.sorted()
+                val mid = sortedE1rms.size / 2
+                val medE1rm = if (sortedE1rms.size % 2 == 0) {
+                    round(((sortedE1rms[mid - 1] + sortedE1rms[mid]) / 2.0) * 100.0) / 100.0
+                } else {
+                    sortedE1rms[mid]
+                }
+                if (medE1rm >= minPlausibleE1rm) {
+                    val day = Instant.ofEpochMilli(entry.date).atZone(zone).toLocalDate()
+                    observedByDay[day] = ObservedSession(
+                        dateMs = entry.date,
+                        weightKg = parsed.weightKg,
+                        stdE1rm = medE1rm,
+                        isDeload = isDeload,
+                    )
+                }
+            }
+        }
+
         val raw = mutableListOf<LiftHistoryPoint>()
         for (pt in record.history) {
             if (pt.date <= 0L || pt.e1rm < minPlausibleE1rm) continue
+            val totalKg = ScienceEngine.totalMechanicalKg(machine, pt.weightKg)
+            // Epley with clamped effReps <= 25 caps at 1.833x total load; anything > 1.90x is a legacy seed/schema mismatch.
+            if (totalKg > 0.5 && pt.e1rm > totalKg * 1.90) continue
             raw += pt
         }
         if (record.calibrated && record.e1rm >= minPlausibleE1rm && record.lastAt > 0L) {
             val alreadyHasLatest = raw.any { abs(it.date - record.lastAt) < 12 * 3_600_000L }
-            if (!alreadyHasLatest) {
+            val totalKg = ScienceEngine.totalMechanicalKg(machine, record.lastWorkingKg)
+            if (!alreadyHasLatest && (totalKg <= 0.5 || record.e1rm <= totalKg * 1.90)) {
                 raw += LiftHistoryPoint(
                     date = record.lastAt,
                     e1rm = record.e1rm,
@@ -214,10 +265,47 @@ object ProgressAnalytics {
                 )
             }
         }
+
+        val sortedRaw = raw.sortedBy { it.date }
+        // Drop leading orphan onboarding seed points (e.g., Dec 1 / Dec 3 seeds stamped by buildSeedLifts
+        // right around initial onboarding with no matching real workout) without ever dropping older points
+        // when workout history is truncated or lacks per-lift highlights.
+        val earliestRealWorkoutMs = realWorkoutTimes.minOrNull()
+        val filteredRaw = if (observedByDay.isNotEmpty() && earliestRealWorkoutMs != null) {
+            fun matchesRealWorkout(ts: Long): Boolean {
+                val day = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
+                return observedByDay.containsKey(day) ||
+                    realWorkoutTimes.any { abs(it - ts) <= 18 * 3_600_000L }
+            }
+            fun inOnboardingSeedWindow(ts: Long): Boolean =
+                ts in (earliestRealWorkoutMs - 7 * 86_400_000L)..(earliestRealWorkoutMs + 4 * 86_400_000L)
+            sortedRaw.dropWhile { pt -> !matchesRealWorkout(pt.date) && inOnboardingSeedWindow(pt.date) }
+        } else {
+            sortedRaw
+        }
+
         val byDay = linkedMapOf<LocalDate, LiftHistoryPoint>()
-        for (pt in raw.sortedBy { it.date }) {
+        for (pt in filteredRaw) {
             val day = Instant.ofEpochMilli(pt.date).atZone(zone).toLocalDate()
-            byDay[day] = pt
+            val obs = observedByDay[day]
+            val reconciled = if (obs != null && !obs.isDeload && !pt.discounted) {
+                pt.copy(e1rm = obs.stdE1rm, weightKg = obs.weightKg)
+            } else {
+                pt
+            }
+            byDay[day] = reconciled
+        }
+        // If any real non-deload workout highlight wasn't captured in record.history (e.g., dropped above
+        // because its stored e1rm was corrupted by a legacy seed), include its clean observed point!
+        for ((day, obs) in observedByDay) {
+            if (!obs.isDeload && !byDay.containsKey(day)) {
+                byDay[day] = LiftHistoryPoint(
+                    date = obs.dateMs,
+                    e1rm = obs.stdE1rm,
+                    weightKg = obs.weightKg,
+                    discounted = false,
+                )
+            }
         }
         return byDay.values.sortedBy { it.date }
     }
@@ -446,7 +534,7 @@ object ProgressAnalytics {
         for ((stationId, record) in state.athlete.lifts) {
             val machine = FloorCatalog.getMachineById(stationId) ?: continue
             if (machine.loadType == "cardio" || machine.loadType == "bodyweight") continue
-            val clean = sanitizeLiftHistory(machine, record, zone)
+            val clean = sanitizeLiftHistory(machine, record, zone, state.history, state.athlete.lifts)
             if (clean.isEmpty()) continue
             val points = clean.map { pt ->
                 TrendPoint(
@@ -462,6 +550,12 @@ object ProgressAnalytics {
             val pct = if (first > 0.1) round(((latest - first) / first) * 1000.0) / 10.0 else 0.0
             val lastAt = points.last().dateMs
             val daysSince = ((nowMs - lastAt) / 86_400_000L).toInt().coerceAtLeast(0)
+            val baseLoad = ScienceEngine.formatSetLoadDisplay(machine, record.lastWorkingKg, unit)
+            val repSuffix = record.lastReps.filter { it > 0 }.takeIf { it.isNotEmpty() }?.let { reps ->
+                val lo = reps.min()
+                val hi = reps.max()
+                if (lo == hi) " × $lo" else " × $lo–$hi"
+            }.orEmpty()
             allSeries += LiftProgressSeries(
                 stationId = stationId,
                 name = machine.name,
@@ -473,7 +567,7 @@ object ProgressAnalytics {
                 latestValue = latest,
                 deltaValue = delta,
                 deltaPct = pct,
-                latestWorkingDisplay = ScienceEngine.formatSetLoadDisplay(machine, record.lastWorkingKg, unit),
+                latestWorkingDisplay = baseLoad + repSuffix,
                 progressionState = record.progressionState,
                 sessionsCount = points.size,
                 daysSinceLast = daysSince,

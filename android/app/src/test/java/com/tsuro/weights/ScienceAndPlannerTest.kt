@@ -3230,6 +3230,136 @@ class ScienceAndPlannerTest {
             coreAfterHeavy.isEmpty(),
         )
     }
+
+    @Test
+    fun testSeedSanitizationFirstExposureCalibrationAndRirDropProtection() {
+        val day = 86_400_000L
+        val t0 = 1_796_200_000_000L
+
+        // 1. Legacy impossible Hip Thrust seed (27.5 kg -> 113.96 e1RM) + decayed post-seed history
+        //    must reconcile cleanly from actual WorkoutHighlights to true upward progress (~+19.6%)!
+        val hipThrust = FloorCatalog.getMachineById("m_hip_thrust")!!
+        val chestPress = FloorCatalog.getMachineById("m_chest_press")!!
+        val state = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                bodyweightKg = 54.0,
+                lifts = mapOf(
+                    hipThrust.id to LiftRecord(
+                        e1rm = 93.07,
+                        lastWorkingKg = 69.8,
+                        lastReps = listOf(8, 9),
+                        calibrated = true,
+                        lastAt = t0 + 23 * day,
+                        history = listOf(
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0, e1rm = 113.96, weightKg = 27.5),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0 + 7 * day, e1rm = 101.66, weightKg = 56.3),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0 + 12 * day, e1rm = 96.55, weightKg = 63.0),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0 + 23 * day, e1rm = 93.07, weightKg = 69.8),
+                        ),
+                    ),
+                    chestPress.id to LiftRecord(
+                        e1rm = 26.69,
+                        lastWorkingKg = 23.0,
+                        lastReps = listOf(10, 10, 6),
+                        calibrated = true,
+                        lastAt = t0 + 16 * day,
+                        history = listOf(
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0 - day, e1rm = 29.75, weightKg = 18.0), // orphan Dec 1 seed!
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0 + 1 * day, e1rm = 28.16, weightKg = 18.0),
+                            com.tsuro.weights.model.LiftHistoryPoint(date = t0 + 16 * day, e1rm = 26.69, weightKg = 23.0),
+                        ),
+                    ),
+                ),
+            ),
+            history = listOf(
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = "h_ht_3", date = t0 + 23 * day, splitName = "Lower", mesoName = "Push W4",
+                    highlights = listOf(com.tsuro.weights.model.WorkoutHighlight(name = "Hip Thrust Machine", summary = "2×[8,9] @ 69.8 kg")),
+                ),
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = "h_cp_2", date = t0 + 16 * day, splitName = "Upper", mesoName = "Progress W3",
+                    highlights = listOf(com.tsuro.weights.model.WorkoutHighlight(name = "Seated Chest Press", summary = "3×[10,10,6] @ 23 kg")),
+                ),
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = "h_ht_2", date = t0 + 12 * day, splitName = "Lower", mesoName = "Build W2",
+                    highlights = listOf(com.tsuro.weights.model.WorkoutHighlight(name = "Hip Thrust Machine", summary = "3×[7,8,8] @ 63 kg")),
+                ),
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = "h_ht_1", date = t0 + 7 * day, splitName = "Lower", mesoName = "Base W1",
+                    highlights = listOf(com.tsuro.weights.model.WorkoutHighlight(name = "Hip Thrust Machine", summary = "3×[7,10,10] @ 56.3 kg")),
+                ),
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = "h_cp_1", date = t0 + 1 * day, splitName = "Upper", mesoName = "Base W1",
+                    highlights = listOf(com.tsuro.weights.model.WorkoutHighlight(name = "Seated Chest Press", summary = "3×10 @ 18 kg")),
+                ),
+            ),
+        )
+        val areas = com.tsuro.weights.domain.ProgressAnalytics.computeAreaProgress(state, nowMs = t0 + 24 * day)
+        val allLifts = areas.first { it.areaId == "all" }.lifts
+        val htSeries = allLifts.first { it.stationId == hipThrust.id }
+        val cpSeries = allLifts.first { it.stationId == chestPress.id }
+        assertTrue("Hip Thrust 56.3->69.8 kg must show strong positive gain (got ${htSeries.deltaPct}%)", htSeries.deltaPct > 15.0)
+        assertTrue("Chest Press 18->23 kg must strip Dec 1 orphan seed and show strong gain (got ${cpSeries.deltaPct}%)", cpSeries.deltaPct > 20.0)
+        assertTrue("latestWorkingDisplay should include rep summary, got '${htSeries.latestWorkingDisplay}'", htSeries.latestWorkingDisplay.contains("×"))
+
+        // 2. First real exposure on an uncalibrated high seed must snap directly to measured e1RM (no 65% seed drag)
+        val uncalState = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                lifts = mapOf(
+                    hipThrust.id to LiftRecord(e1rm = 114.0, lastWorkingKg = 80.0, calibrated = false),
+                ),
+            ),
+            activeSession = com.tsuro.weights.model.WorkoutSession(
+                id = "sess_first", phase = "active", splitId = "lower_a", splitName = "Lower",
+                steps = listOf(
+                    WorkoutStep(
+                        stationId = hipThrust.id, stationName = hipThrust.name, type = "lift", done = true,
+                        sets = listOf(
+                            LiftSet(kind = "work", setIndex = 1, targetReps = 10, repMin = 8, repMax = 10, rir = 2, weightKg = 56.3, done = true, actualReps = 10),
+                            LiftSet(kind = "work", setIndex = 2, targetReps = 10, repMin = 8, repMax = 10, rir = 2, weightKg = 56.3, done = true, actualReps = 10),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val afterFirst = PlannerEngine.finalizeSessionToPlan(uncalState, nowMs = t0 + 25 * day)
+        val expectedFirst = ScienceEngine.estimate1RM(56.3, 10, 2)
+        assertEquals("Uncalibrated first real workout must snap directly to measured e1RM", expectedFirst, afterFirst.athlete.lifts[hipThrust.id]!!.e1rm, 0.2)
+
+        // 3. Doing MORE sets & MORE reps at the same weight in Push W4 (RIR=1) vs Progress W3 (RIR=2) must NOT drop e1RM
+        val ultraRow = FloorCatalog.getMachineById("m_ultra_row")!!
+        val w4State = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                lifts = mapOf(
+                    ultraRow.id to LiftRecord(
+                        e1rm = 44.05, lastWorkingKg = 32.0, lastReps = listOf(8, 8, 8), calibrated = true,
+                    ),
+                ),
+            ),
+            activeSession = com.tsuro.weights.model.WorkoutSession(
+                id = "sess_w4", phase = "active", splitId = "upper_push_pull", splitName = "Upper",
+                steps = listOf(
+                    WorkoutStep(
+                        stationId = ultraRow.id, stationName = ultraRow.name, type = "lift", done = true,
+                        sets = listOf(
+                            LiftSet(kind = "work", setIndex = 1, targetReps = 8, repMin = 8, repMax = 10, rir = 1, weightKg = 32.0, done = true, actualReps = 8),
+                            LiftSet(kind = "work", setIndex = 2, targetReps = 8, repMin = 8, repMax = 10, rir = 1, weightKg = 32.0, done = true, actualReps = 8),
+                            LiftSet(kind = "work", setIndex = 3, targetReps = 8, repMin = 8, repMax = 10, rir = 1, weightKg = 32.0, done = true, actualReps = 8),
+                            LiftSet(kind = "work", setIndex = 4, targetReps = 8, repMin = 8, repMax = 10, rir = 1, weightKg = 32.0, done = true, actualReps = 9),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val afterW4 = PlannerEngine.finalizeSessionToPlan(w4State, nowMs = t0 + 26 * day)
+        assertTrue(
+            "Matching/beating previous load & reps with more sets in W4 (RIR=1) must not reduce e1RM (got ${afterW4.athlete.lifts[ultraRow.id]!!.e1rm})",
+            afterW4.athlete.lifts[ultraRow.id]!!.e1rm >= 44.05,
+        )
+    }
 }
 
 

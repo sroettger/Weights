@@ -3264,9 +3264,27 @@ object PlannerEngine {
             }
             val prevE1rm = ScienceEngine.resolveMachineE1rm(machine, prev)
             val severeMiss = !session.isDeload && doneWork.any { (it.actualReps ?: it.repMin) <= it.repMin - 3 }
+            val isFirstRealExposure = prev == null || !prev.calibrated
+
+            // Never let a stricter mesocycle target RIR (e.g. Push W4 RIR 2 -> 1) drag e1RM down
+            // when the athlete matched or beat their previous session's load, median reps, and rounds.
+            val prevRepsSorted = prev?.lastReps?.sorted().orEmpty()
+            val prevMedianReps = if (prevRepsSorted.isNotEmpty()) prevRepsSorted[prevRepsSorted.size / 2] else 0
+            val curRepsSorted = if (isUnilateral) {
+                doneWork.groupBy { it.setIndex }.values.map { r -> r.minOf { it.actualReps ?: it.targetReps } }.sorted()
+            } else {
+                doneWork.map { it.actualReps ?: it.targetReps }.sorted()
+            }
+            val curMedianReps = curRepsSorted[curRepsSorted.size / 2]
+            val matchedOrBeatPrevWork = prev != null && prev.calibrated && prevRepsSorted.isNotEmpty() &&
+                doneWork.last().weightKg >= prev.lastWorkingKg - 0.05 &&
+                curMedianReps >= prevMedianReps &&
+                doneRounds >= prevRepsSorted.size
 
             val updatedE1rm = when {
+                isFirstRealExposure && !session.isDeload -> medianE1rm
                 medianE1rm >= prevE1rm -> medianE1rm
+                matchedOrBeatPrevWork -> prevE1rm
                 session.isDeload || session.isDiscounted -> prevE1rm
                 severeMiss -> round((0.50 * prevE1rm + 0.50 * medianE1rm) * 100.0) / 100.0
                 else -> round((0.65 * prevE1rm + 0.35 * medianE1rm) * 100.0) / 100.0
