@@ -307,6 +307,13 @@ object PlannerEngine {
         val redirectedFromVo2: Boolean = false,
     )
 
+    internal fun coreSubRegion(machineId: String): String? = when (machineId) {
+        "m_ab_crunch" -> "upper_flexion"
+        "m_hanging_leg_raise", "m_decline_reverse_crunch", "m_abs_mat" -> "lower_abs"
+        "m_rotary_torso", "m_func_trainer" -> "obliques"
+        else -> null
+    }
+
     private fun splitPrimaryOverlapScore(
         splitId: String,
         fatiguedMuscles: Map<String, Double>,
@@ -317,7 +324,7 @@ object PlannerEngine {
             val m = FloorCatalog.getMachineById(stId) ?: return@sumOf 0.0
             m.muscles.entries.sumOf { (muscle, w) ->
                 val fat = fatiguedMuscles[muscle] ?: 0.0
-                if (w >= 0.70 && fat >= 1.5) w * fat else 0.0
+                if (muscle != "core" && w >= 0.70 && fat >= 1.5) w * fat else 0.0
             }
         }
         return total / tpl.stations.size.toDouble()
@@ -463,10 +470,36 @@ object PlannerEngine {
         val excludedMachines = excludeStationIds.mapNotNull { FloorCatalog.getMachineById(it) }
         val excludedMovements = excludedMachines.map { it.movement }.toSet()
 
+        val fatiguedCoreRegions: Set<String> = if (hoursSinceLast < 40.0 && !isRecovery) {
+            val fromLifts = FloorCatalog.GYM_MACHINES
+                .filter { it.movement == "core" && daysSinceMachineTrained(athlete, it.id, nowMs) < 40.0 / 24.0 }
+                .mapNotNull { coreSubRegion(it.id) }
+                .toSet()
+            if (fromLifts.isNotEmpty()) {
+                fromLifts
+            } else {
+                SPLIT_TEMPLATES[athlete.lastSplitId]?.stations
+                    ?.mapNotNull { coreSubRegion(it) }
+                    ?.toSet()
+                    .orEmpty()
+            }
+        } else {
+            emptySet()
+        }
+
         fun isRecentlyOverloaded(m: GymMachine): Boolean {
             if (hoursSinceLast >= 40.0 || fatiguedMuscles.isEmpty() || isRecovery) return false
+            if (m.movement == "core") {
+                // High direct core volume (>= 5.5 sets in <40h, e.g. 2+ core stations) rests core completely;
+                // otherwise only block repeating the exact same machine or same core sub-region so
+                // upper flexion / lower abs / obliques can rotate cleanly across consecutive days.
+                if ((fatiguedMuscles["core"] ?: 0.0) >= 5.5) return true
+                if (daysSinceMachineTrained(athlete, m.id, nowMs) < 40.0 / 24.0) return true
+                val sub = coreSubRegion(m.id)
+                return sub != null && sub in fatiguedCoreRegions
+            }
             if (daysSinceMachineTrained(athlete, m.id, nowMs) < 40.0 / 24.0) return true
-            if (m.muscles.any { (muscle, w) -> w >= 0.80 && (fatiguedMuscles[muscle] ?: 0.0) >= 2.0 }) return true
+            if (m.muscles.any { (muscle, w) -> muscle != "core" && w >= 0.80 && (fatiguedMuscles[muscle] ?: 0.0) >= 2.0 }) return true
             if (m.id == "m_shoulder_press" && (fatiguedMuscles["shoulders"] ?: 0.0) >= 1.8) return true
             return false
         }
@@ -536,6 +569,33 @@ object PlannerEngine {
                     val usedMovements = templateMachines.filterIndexed { idx, _ -> idx != i }.map { it.movement }.toSet() + excludedMovements
                     val alreadyHasLeanLeg = templateMachines.filterIndexed { idx, _ -> idx != i }.any { it.tier == "t2_lean_legs" } ||
                         excludedMachines.any { it.tier == "t2_lean_legs" }
+                    // For core slots, first rotate to a fresh core plane (upper flexion ↔ lower abs ↔ obliques)
+                    // rather than replacing abs with an unrelated muscle group — unless high direct core volume
+                    // (>= 5.5 sets <40h ago) already marked all core planes overloaded.
+                    val freshCoreAlt = if (cur.movement == "core" && "core" !in usedMovements) {
+                        FloorCatalog.GYM_MACHINES
+                            .filter { alt ->
+                                alt.movement == "core" &&
+                                    alt.id !in usedIds &&
+                                    alt.id != "m_abs_mat" &&
+                                    isJointSafe(alt, activePains) &&
+                                    !isRecentlyOverloaded(alt)
+                            }
+                            .maxByOrNull { alt ->
+                                val favHit = if (alt.id in athlete.favoriteStationIds) 4.0 else 0.0
+                                val lowerAbBonus = if (coreSubRegion(alt.id) == "lower_abs" && "lower_abs" !in fatiguedCoreRegions) 1.5 else 0.0
+                                val stale = min(4.0, daysSinceMachineTrained(athlete, alt.id, nowMs) / 3.0)
+                                favHit + lowerAbBonus + stale
+                            }
+                    } else {
+                        null
+                    }
+                    if (freshCoreAlt != null) {
+                        templateMachines[i] = freshCoreAlt
+                        adaptations += "Rotated ${cur.shortName} → ${freshCoreAlt.shortName} (fresh core angle · ${cur.shortName} <40h ago)"
+                        i++
+                        continue
+                    }
                     val freshAlt = FloorCatalog.GYM_MACHINES
                         .filter { alt ->
                             alt.loadType != "cardio" &&

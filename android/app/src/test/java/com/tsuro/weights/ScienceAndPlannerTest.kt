@@ -3153,6 +3153,83 @@ class ScienceAndPlannerTest {
         assertEquals("rhrHistory should union both devices", 2, merged.athlete.rhrHistory.size)
         assertEquals("vo2History should union both devices", 2, merged.athlete.vo2History.size)
     }
+
+    @Test
+    fun testConsecutiveDayCoreRotatesSubRegionInsteadOfDroppingAbs() {
+        val now = 1_798_700_000_000L
+        val yesterday = now - 24 * 3_600_000L // 24h ago (<40h consecutive day)
+
+        // 1. Did Seated Ab Crunch (3 sets, upper_flexion) yesterday on Lower/Full -> today's Upper should
+        //    NOT replace abs with a non-core exercise; it should rotate to a fresh core plane (lower abs / obliques)!
+        val athAfterCrunch = AthleteProfile(
+            onboarded = true,
+            goals = listOf("max_strength"),
+            focusAreas = listOf("pull", "core"),
+            climberMode = true,
+            targetMinutes = 60,
+            sleepHours = 7.5,
+            lastWorkoutAt = yesterday,
+            lastSplitId = "finger_safe_lower",
+            mesocycle = MesocycleState(week = 2, sessionInWeek = 2, totalCompleted = 5),
+            lifts = mapOf(
+                "m_ab_crunch" to LiftRecord(
+                    e1rm = 40.0,
+                    lastWeight = 27.0,
+                    lastWorkingKg = 27.0,
+                    lastRepMax = 12,
+                    calibrated = true,
+                    lastReps = listOf(12, 12, 12),
+                    lastAt = yesterday,
+                    history = listOf(com.tsuro.weights.model.LiftHistoryPoint(date = yesterday, e1rm = 40.0, weightKg = 27.0)),
+                ),
+            ),
+        )
+        val upperToday = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = athAfterCrunch),
+            requestedSplitId = "upper_push_pull",
+            nowMs = now,
+        )
+        val coreSteps = upperToday.steps.filter { st ->
+            FloorCatalog.getMachineById(st.stationId)?.movement == "core"
+        }
+        assertTrue(
+            "Consecutive-day session after 3 sets of Ab Crunch should still include a fresh-plane core exercise, got ${upperToday.steps.map { it.stationId }}",
+            coreSteps.isNotEmpty(),
+        )
+        assertTrue(
+            "Should rotate away from yesterday's Ab Crunch to lower abs or obliques, got ${coreSteps.map { it.stationId }}",
+            coreSteps.none { it.stationId == "m_ab_crunch" },
+        )
+
+        // 2. Did high direct core volume yesterday (6 sets across 2 core stations: Ab Crunch + Rotary Torso) ->
+        //    now direct core IS genuinely fatigued (>= 5.5 sets), so consecutive-day guard should rest core.
+        val athHeavyCore = athAfterCrunch.copy(
+            lifts = athAfterCrunch.lifts + (
+                "m_rotary_torso" to LiftRecord(
+                    e1rm = 60.0,
+                    lastWeight = 45.0,
+                    lastWorkingKg = 45.0,
+                    lastRepMax = 12,
+                    calibrated = true,
+                    lastReps = listOf(12, 12, 12),
+                    lastAt = yesterday,
+                    history = listOf(com.tsuro.weights.model.LiftHistoryPoint(date = yesterday, e1rm = 60.0, weightKg = 45.0)),
+                )
+            ),
+        )
+        val upperAfterHeavyCore = PlannerEngine.createDynamicSession(
+            WeightsState(athlete = athHeavyCore),
+            requestedSplitId = "upper_push_pull",
+            nowMs = now,
+        )
+        val coreAfterHeavy = upperAfterHeavyCore.steps.filter { st ->
+            FloorCatalog.getMachineById(st.stationId)?.movement == "core"
+        }
+        assertTrue(
+            "After 6 direct core sets <40h ago, consecutive-day guard should rest core, got ${coreAfterHeavy.map { it.stationId }}",
+            coreAfterHeavy.isEmpty(),
+        )
+    }
 }
 
 
