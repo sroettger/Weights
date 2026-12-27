@@ -74,6 +74,7 @@ import com.tsuro.weights.domain.ScienceEngine
 import com.tsuro.weights.domain.TrendPoint
 import com.tsuro.weights.domain.Vo2ProgressSummary
 import com.tsuro.weights.domain.WeeklyFrequencySummary
+import com.tsuro.weights.domain.Zone2ProgressSummary
 import com.tsuro.weights.model.WeightsState
 import com.tsuro.weights.ui.WeightsViewModel
 import com.tsuro.weights.ui.theme.LocalDeckColors
@@ -223,7 +224,15 @@ fun ProgressScreen(
                     )
                 }
 
-                // 4. VO2max & Cardio Fitness
+                // 4. Zone 2 Aerobic Base & RHR Correlation
+                Zone2AerobicProgressCard(
+                    zone2 = snapshot.zone2,
+                    rhrCurrent = snapshot.vo2.rhrCurrent,
+                    onStartZone2 = { viewModel.openModal("zone2") },
+                    onSetTargetMin = { viewModel.setWeeklyZone2Target(it) },
+                )
+
+                // 5. VO2max & Cardio Fitness
                 Vo2MaxProgressCard(
                     vo2 = snapshot.vo2,
                     hasHcVo2Perm = hcUi.grantedPermissions.contains(HealthConnectManager.PERM_READ_VO2_MAX),
@@ -1504,3 +1513,447 @@ private fun LogVo2MaxDialog(
         },
     )
 }
+
+@Composable
+private fun Zone2AerobicProgressCard(
+    zone2: Zone2ProgressSummary,
+    rhrCurrent: Int,
+    onStartZone2: () -> Unit,
+    onSetTargetMin: (Int) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    var showTargetPicker by remember { mutableStateOf(false) }
+    val targetMet = zone2.thisWeekZone2Min >= zone2.weeklyTargetMin
+    val progressPct = if (zone2.weeklyTargetMin > 0) {
+        (zone2.thisWeekZone2Min.toFloat() / zone2.weeklyTargetMin.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = c.surface1,
+        border = BorderStroke(1.dp, if (targetMet) c.success.copy(alpha = 0.65f) else c.borderStrong),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Header row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ZONE 2 AEROBIC BASE · RHR ENGINE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = c.teal,
+                    )
+                    Text(
+                        text = "${zone2.thisWeekZone2Min} / ${zone2.weeklyTargetMin} min",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (targetMet) c.success else c.text,
+                    )
+                    Text(
+                        text = "Target HR ${zone2.z2MinBpm}–${zone2.z2MaxBpm} bpm · RHR $rhrCurrent bpm",
+                        fontSize = 11.sp,
+                        color = c.textSecondary,
+                    )
+                }
+                Button(
+                    onClick = onStartZone2,
+                    colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = c.bg),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("Start Z2 →", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+
+            // Weekly progress bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(c.surface2),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressPct)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (targetMet) c.success else c.teal),
+                )
+            }
+
+            // KPI strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProgressMiniKpi(
+                    label = "This wk",
+                    value = "${zone2.thisWeekZone2Min}m",
+                    valueColor = if (targetMet) c.success else c.teal,
+                    modifier = Modifier.weight(1f),
+                )
+                ProgressMiniKpi(
+                    label = "Target",
+                    value = "${zone2.weeklyTargetMin}m ✎",
+                    valueColor = c.text,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { showTargetPicker = !showTargetPicker },
+                )
+                ProgressMiniKpi(
+                    label = "4w avg",
+                    value = "${zone2.avgZone2MinPerWeek4w}m/wk",
+                    valueColor = c.text,
+                    modifier = Modifier.weight(1f),
+                )
+                ProgressMiniKpi(
+                    label = "Streak",
+                    value = "${zone2.activeWeekStreak}w",
+                    valueColor = if (zone2.activeWeekStreak >= 2) c.success else c.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Inline weekly Zone 2 target selector
+            if (showTargetPicker) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Weekly goal:", fontSize = 11.sp, color = c.textMuted)
+                    listOf(60, 90, 120, 150, 180).forEach { mins ->
+                        val selected = zone2.weeklyTargetMin == mins
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) c.tealSoft else c.surface2,
+                            border = BorderStroke(1.dp, if (selected) c.teal else c.border),
+                            modifier = Modifier.clickable {
+                                onSetTargetMin(mins)
+                                showTargetPicker = false
+                            },
+                        ) {
+                            Text(
+                                text = "${mins}m",
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = if (selected) c.teal else c.textSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 8-week Zone 2 stacked bar chart (teal = outdoor/standalone/HC, accent = gym finishers)
+            if (zone2.weeks.isNotEmpty()) {
+                val maxBarMin = max(
+                    zone2.weeklyTargetMin.toFloat() * 1.15f,
+                    (zone2.weeks.maxOfOrNull { it.zone2Min } ?: 0).toFloat() * 1.15f,
+                ).coerceAtLeast(60f)
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "8-WEEK ZONE 2 VOLUME",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.textMuted,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(c.teal))
+                                Text("Outside/Solo", fontSize = 10.sp, color = c.textMuted)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+                                Text("Gym Finisher", fontSize = 10.sp, color = c.textMuted)
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(112.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(c.surface2)
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width
+                            val h = size.height
+                            val count = zone2.weeks.size.coerceAtLeast(1)
+                            val slotW = w / count
+                            val barW = (slotW * 0.56f).coerceIn(8.dp.toPx(), 26.dp.toPx())
+
+                            // Target dashed line
+                            val targetY = h * (1f - (zone2.weeklyTargetMin.toFloat() / maxBarMin).coerceIn(0f, 1f))
+                            drawLine(
+                                color = c.success.copy(alpha = 0.65f),
+                                start = Offset(0f, targetY),
+                                end = Offset(w, targetY),
+                                strokeWidth = 1.2.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
+                            )
+
+                            zone2.weeks.forEachIndexed { idx, wk ->
+                                val cx = slotW * idx + slotW / 2f
+                                val x = cx - barW / 2f
+                                val totalH = h * (wk.zone2Min.toFloat() / maxBarMin).coerceIn(0f, 1f)
+                                val outsideH = h * (wk.outsideZone2Min.toFloat() / maxBarMin).coerceIn(0f, 1f)
+                                val gymH = (totalH - outsideH).coerceAtLeast(0f)
+
+                                if (wk.zone2Min <= 0) {
+                                    drawRoundRect(
+                                        color = c.border,
+                                        topLeft = Offset(x, h - 3.dp.toPx()),
+                                        size = Size(barW, 3.dp.toPx()),
+                                        cornerRadius = CornerRadius(2.dp.toPx()),
+                                    )
+                                } else {
+                                    // Bottom segment: gym finishers (accent)
+                                    if (gymH > 0.5f) {
+                                        drawRoundRect(
+                                            color = if (wk.isCurrentWeek) c.accent else c.accent.copy(alpha = 0.72f),
+                                            topLeft = Offset(x, h - gymH),
+                                            size = Size(barW, gymH),
+                                            cornerRadius = CornerRadius(3.dp.toPx()),
+                                        )
+                                    }
+                                    // Top segment: outside/standalone Zone 2 (teal)
+                                    if (outsideH > 0.5f) {
+                                        drawRoundRect(
+                                            color = if (wk.isCurrentWeek) c.teal else c.teal.copy(alpha = 0.78f),
+                                            topLeft = Offset(x, h - gymH - outsideH),
+                                            size = Size(barW, outsideH),
+                                            cornerRadius = CornerRadius(3.dp.toPx()),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        zone2.weeks.forEach { wk ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = if (wk.zone2Min > 0) "${wk.zone2Min}" else "·",
+                                    style = TabularMonoStyle,
+                                    fontSize = 10.sp,
+                                    color = if (wk.zone2Min >= zone2.weeklyTargetMin) c.success
+                                    else if (wk.isCurrentWeek) c.teal
+                                    else c.textSecondary,
+                                )
+                                Text(
+                                    text = wk.label,
+                                    fontSize = 9.sp,
+                                    color = if (wk.isCurrentWeek) c.text else c.textMuted,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Paired 28-day Resting HR Trend (direct Zone 2 -> RHR feedback loop)
+            if (zone2.rhrTrendPoints.size >= 2) {
+                HorizontalDivider(color = c.border)
+                val delta = zone2.rhrDeltaBpm
+                val deltaGood = delta != null && delta <= 0.0
+                val deltaLabel = delta?.let {
+                    val sign = if (it > 0) "+" else ""
+                    "${sign}${ScienceEngine.formatKgNumber(it)} bpm"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "RESTING HR TREND (LOWER = BETTER)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.textMuted,
+                        )
+                        if (deltaLabel != null) {
+                            Text(
+                                text = deltaLabel,
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = if (deltaGood) c.success else c.warning,
+                            )
+                        }
+                    }
+                    TrendLineChart(
+                        points = zone2.rhrTrendPoints,
+                        lineColor = if (deltaGood) c.success else c.teal,
+                        valueFormatter = { "${it.toInt()} bpm" },
+                        showZeroBaseline = false,
+                    )
+                }
+            }
+
+            // Aerobic Efficiency Trend (speed normalized to Zone 2 midpoint HR)
+            if (zone2.efficiencyPoints.size >= 2) {
+                HorizontalDivider(color = c.border)
+                val effDelta = zone2.deltaEfficiencyKmh
+                val effGood = effDelta != null && effDelta >= 0.0
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "AEROBIC EFFICIENCY (KM/H @ Z2 HR)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.textMuted,
+                        )
+                        if (effDelta != null) {
+                            val sign = if (effDelta >= 0) "+" else ""
+                            Text(
+                                text = "${sign}${ScienceEngine.formatKgNumber(effDelta)} km/h",
+                                style = TabularMonoStyle,
+                                fontSize = 11.sp,
+                                color = if (effGood) c.success else c.warning,
+                            )
+                        }
+                    }
+                    TrendLineChart(
+                        points = zone2.efficiencyPoints,
+                        lineColor = c.teal,
+                        valueFormatter = { "${ScienceEngine.formatKgNumber(it)} km/h" },
+                        showZeroBaseline = false,
+                    )
+                }
+            }
+
+            // Recent unified cardio sessions (Health Connect outdoor + standalone app + gym finishers)
+            if (zone2.recentLogs.isNotEmpty()) {
+                HorizontalDivider(color = c.border)
+                Text(
+                    text = "RECENT AEROBIC SESSIONS (AUTO-SYNCED FROM WATCH & APP)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = c.textMuted,
+                )
+                val dateFmt = remember { java.text.SimpleDateFormat("MMM d", java.util.Locale.US) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    zone2.recentLogs.take(4).forEach { log ->
+                        val sourceBadge = when (log.source) {
+                            "hc" -> "HC"
+                            "gym_finisher" -> "Gym"
+                            else -> "Solo"
+                        }
+                        val badgeColor = when (log.source) {
+                            "hc" -> c.teal
+                            "gym_finisher" -> c.accent
+                            else -> c.success
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surface2,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = badgeColor.copy(alpha = 0.16f),
+                                    ) {
+                                        Text(
+                                            text = sourceBadge,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = badgeColor,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = log.label.ifBlank { log.modality.replace('_', ' ') },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(dateFmt.format(java.util.Date(log.date)))
+                                                append(" · ${log.durationMin}m total")
+                                                log.avgBpm?.let { append(" · avg $it bpm") }
+                                            },
+                                            fontSize = 10.sp,
+                                            color = c.textMuted,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "+${log.zone2Min}m Z2",
+                                    style = TabularMonoStyle,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (log.zone2Min >= 20) c.success else c.teal,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Outdoor runs, hikes, rides, and brisk walks synced via Health Connect automatically count here — or tap Start Z2 for guided live HR coaching.",
+                    fontSize = 11.sp,
+                    color = c.textMuted,
+                    lineHeight = 15.sp,
+                )
+            }
+        }
+    }
+}
+

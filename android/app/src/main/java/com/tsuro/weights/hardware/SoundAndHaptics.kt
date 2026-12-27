@@ -216,6 +216,40 @@ class SoundAndHaptics(private val context: Context) {
         }
     }
 
+    /** Gentle descending double chime + double pulse when HR drifts above Zone 2 ceiling. */
+    fun playZone2TooHigh(soundEnabled: Boolean) {
+        vibrateWaveform(longArrayOf(0, 90, 80, 140))
+        if (soundEnabled) {
+            playToneSequence(
+                listOf(
+                    Triple(740.0, 0, 110), // F#5
+                    Triple(554.37, 130, 160), // C#5 (ease off)
+                ),
+            )
+        }
+    }
+
+    /** Gentle ascending double chime + short pulse when HR sits below Zone 2 floor. */
+    fun playZone2TooLow(soundEnabled: Boolean) {
+        vibrateOneShot(70L)
+        if (soundEnabled) {
+            playToneSequence(
+                listOf(
+                    Triple(523.25, 0, 100), // C5
+                    Triple(659.25, 115, 130), // E5 (nudge pace up)
+                ),
+            )
+        }
+    }
+
+    /** Subtle pleasant single chime when returning cleanly into Zone 2. */
+    fun playZone2InZone(soundEnabled: Boolean) {
+        vibrateOneShot(30L)
+        if (soundEnabled) {
+            playToneSequence(listOf(Triple(783.99, 0, 110))) // G5
+        }
+    }
+
     fun cancelRestNotification() {
         runCatching { NotificationManagerCompat.from(context).cancel(REST_NOTIFICATION_ID) }
     }

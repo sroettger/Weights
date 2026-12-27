@@ -134,6 +134,86 @@ class HealthConnectManager(private val context: Context) {
             }
         }
 
+        fun mapExerciseTypeToCardioModality(exerciseType: Int, title: String?): Pair<String, String> {
+            val cleanTitle = title?.trim().orEmpty()
+            return when (exerciseType) {
+                ExerciseSessionRecord.EXERCISE_TYPE_RUNNING -> "outdoor_run" to (cleanTitle.ifBlank { "Outdoor Run" })
+                ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL -> "treadmill" to (cleanTitle.ifBlank { "Treadmill Run" })
+                ExerciseSessionRecord.EXERCISE_TYPE_BIKING -> "outdoor_bike" to (cleanTitle.ifBlank { "Outdoor Cycling" })
+                ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY -> "bike" to (cleanTitle.ifBlank { "Indoor Cycling" })
+                ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "hike" to (cleanTitle.ifBlank { "Hike" })
+                ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "outdoor_walk" to (cleanTitle.ifBlank { "Brisk Walk" })
+                ExerciseSessionRecord.EXERCISE_TYPE_ROWING,
+                ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE -> "rower" to (cleanTitle.ifBlank { "Rowing" })
+                ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL -> "elliptical" to (cleanTitle.ifBlank { "Elliptical" })
+                ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING,
+                ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING_MACHINE -> "climbmill" to (cleanTitle.ifBlank { "Stair Climber" })
+                ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "other" to (cleanTitle.ifBlank { "HIIT / Intervals" })
+                else -> "other" to (cleanTitle.ifBlank { "Cardio Session" })
+            }
+        }
+
+        fun mapModalityToExerciseType(modality: String): Int = when (modality) {
+            "outdoor_run" -> ExerciseSessionRecord.EXERCISE_TYPE_RUNNING
+            "treadmill" -> ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL
+            "outdoor_bike" -> ExerciseSessionRecord.EXERCISE_TYPE_BIKING
+            "bike" -> ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY
+            "outdoor_walk" -> ExerciseSessionRecord.EXERCISE_TYPE_WALKING
+            "hike" -> ExerciseSessionRecord.EXERCISE_TYPE_HIKING
+            "rower" -> ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE
+            "elliptical" -> ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL
+            "climbmill" -> ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING_MACHINE
+            else -> ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL
+        }
+
+        /**
+         * Computes HR-verified Zone 2 minutes (60–70% HRR with -3/+4 bpm wrist-HR tolerance)
+         * and VO2max minutes (>=85% HRR) from timestamped HeartRateRecord samples.
+         */
+        fun computeHrZoneMinutes(
+            samples: List<Pair<Long, Int>>,
+            durationMin: Int,
+            restingHr: Int,
+            maxHr: Int,
+            isHiit: Boolean = false,
+            isWalk: Boolean = false,
+        ): Triple<Int, Int, Pair<Int?, Int?>> {
+            val rhr = restingHr.coerceIn(38, 105)
+            val mhr = max(rhr + 45, maxHr)
+            val hrr = (mhr - rhr).toDouble()
+            val z2Low = (rhr + 0.60 * hrr).roundToInt() - 3
+            val z2High = (rhr + 0.70 * hrr).roundToInt() + 4
+            val vo2Low = (rhr + 0.85 * hrr).roundToInt()
+
+            val clean = samples.filter { it.second in 40..225 }.sortedBy { it.first }
+            if (clean.size < 3) {
+                val estZ2 = when {
+                    isHiit -> 0
+                    isWalk -> (durationMin * 0.50).roundToInt()
+                    else -> (durationMin * 0.75).roundToInt()
+                }
+                return Triple(estZ2.coerceIn(0, durationMin), if (isHiit) (durationMin * 0.45).roundToInt() else 0, null to null)
+            }
+
+            var z2Sec = 0L
+            var vo2Sec = 0L
+            for (i in clean.indices) {
+                val (ts, bpm) = clean[i]
+                val dtSec = if (i == 0) {
+                    ((clean[1].first - ts) / 1000L).coerceIn(1L, 60L)
+                } else {
+                    ((ts - clean[i - 1].first) / 1000L).coerceIn(1L, 60L)
+                }
+                if (bpm in z2Low..z2High) z2Sec += dtSec
+                if (bpm >= vo2Low) vo2Sec += dtSec
+            }
+            val avgBpm = clean.map { it.second }.average().roundToInt()
+            val peakBpm = clean.maxOf { it.second }
+            val z2Min = (z2Sec / 60.0).roundToInt().coerceIn(0, durationMin)
+            val vo2Min = (vo2Sec / 60.0).roundToInt().coerceIn(0, durationMin)
+            return Triple(z2Min, vo2Min, avgBpm to peakBpm)
+        }
+
         fun computeMedianAndSd(values: List<Double>): Pair<Double?, Double?> {
             if (values.isEmpty()) return null to null
             val sorted = values.sorted()
@@ -259,6 +339,8 @@ class HealthConnectManager(private val context: Context) {
 
     suspend fun readReadinessAndActivitySummary(
         nowMs: Long = System.currentTimeMillis(),
+        restingHr: Int = 60,
+        maxHr: Int = 185,
     ): Result<HealthSummary> = withContext(Dispatchers.IO) {
         safeRunCatching {
             val client = clientOrNull()
@@ -270,9 +352,10 @@ class HealthConnectManager(private val context: Context) {
 
             val zone = ZoneId.systemDefault()
             val nowInstant = Instant.ofEpochMilli(nowMs)
+            val start56d = nowInstant.minus(Duration.ofDays(56))
             val start28d = nowInstant.minus(Duration.ofDays(28))
             val start14d = nowInstant.minus(Duration.ofDays(14))
-            val start72h = nowInstant.minus(Duration.ofHours(72))
+            val start72hMs = nowMs - 72L * 3_600_000L
             val startOfToday = nowInstant.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()
 
             // 1. Resting Heart Rate (28d baseline + latest within 48h, with Garmin HeartRateRecord fallback)
@@ -442,19 +525,22 @@ class HealthConnectManager(private val context: Context) {
                 }
             }
 
-            // 4. External Climbing & Cardio Exercise Sessions over last 72h (interval-deduplicated)
+            // 4. External Climbing & Cardio Exercise Sessions over last 56d (8w cardio import + 72h recovery load)
             var recentClimbingAt: Long? = null
             var climbingMin72h = 0
             var cardioMin72h = 0
+            val importedCardio = mutableListOf<com.tsuro.weights.model.CardioSessionLog>()
+            val effectiveRhrForZones = baselineRhr ?: todayRhr ?: restingHr
             if (granted.contains(PERM_READ_EXERCISE)) {
                 safeRunCatching {
                     val records = readAllRecords(
                         client = client,
                         recordType = ExerciseSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(start72h, nowInstant),
+                        timeRangeFilter = TimeRangeFilter.between(start56d, nowInstant),
                     )
-                    val climbingIntervals = mutableListOf<Pair<Long, Long>>()
-                    val cardioIntervals = mutableListOf<Pair<Long, Long>>()
+                    val climbingIntervals72h = mutableListOf<Pair<Long, Long>>()
+                    val cardioIntervals72h = mutableListOf<Pair<Long, Long>>()
+                    val cardioCandidates = mutableListOf<ExerciseSessionRecord>()
                     for (rec in records) {
                         // Ignore sessions written by Weights itself to prevent double-counting
                         if (rec.metadata.dataOrigin.packageName == context.packageName) continue
@@ -462,15 +548,91 @@ class HealthConnectManager(private val context: Context) {
                         val endEpoch = rec.endTime.toEpochMilli()
                         val durMin = ((endEpoch - startEpoch) / 60_000L).toInt().coerceAtLeast(0)
                         if (durMin < 5) continue
-                        if (isClimbingWorkout(rec.exerciseType, rec.title)) {
-                            climbingIntervals += startEpoch to endEpoch
-                            recentClimbingAt = max(recentClimbingAt ?: 0L, endEpoch)
-                        } else if (CARDIO_EXERCISE_TYPES.contains(rec.exerciseType)) {
-                            cardioIntervals += startEpoch to endEpoch
+                        val in72h = endEpoch >= start72hMs
+                        val isClimb = isClimbingWorkout(rec.exerciseType, rec.title)
+                        val isBriskWalk = rec.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_WALKING && durMin >= 20
+                        val isCardio = CARDIO_EXERCISE_TYPES.contains(rec.exerciseType) || isBriskWalk
+                        if (isClimb) {
+                            if (in72h) {
+                                climbingIntervals72h += max(startEpoch, start72hMs) to endEpoch
+                                recentClimbingAt = max(recentClimbingAt ?: 0L, endEpoch)
+                            }
+                        } else if (isCardio) {
+                            if (in72h && CARDIO_EXERCISE_TYPES.contains(rec.exerciseType)) {
+                                cardioIntervals72h += max(startEpoch, start72hMs) to endEpoch
+                            }
+                            if (durMin >= 10) {
+                                cardioCandidates += rec
+                            }
                         }
                     }
-                    climbingMin72h = (mergeIntervalsDurationMs(climbingIntervals) / 60_000L).toInt()
-                    cardioMin72h = (mergeIntervalsDurationMs(cardioIntervals) / 60_000L).toInt()
+                    climbingMin72h = (mergeIntervalsDurationMs(climbingIntervals72h) / 60_000L).toInt()
+                    cardioMin72h = (mergeIntervalsDurationMs(cardioIntervals72h) / 60_000L).toInt()
+
+                    // Deduplicate multi-app overlapping external cardio imports (e.g., Garmin + Strava)
+                    val dedupedCardio = cardioCandidates
+                        .sortedByDescending { it.endTime }
+                        .fold(mutableListOf<ExerciseSessionRecord>()) { acc, rec ->
+                            val s = rec.startTime.toEpochMilli()
+                            val e = rec.endTime.toEpochMilli()
+                            val overlaps = acc.any { ex ->
+                                val es = ex.startTime.toEpochMilli()
+                                val ee = ex.endTime.toEpochMilli()
+                                minOf(e, ee) - maxOf(s, es) >= 5 * 60_000L
+                            }
+                            if (!overlaps) acc += rec
+                            acc
+                        }
+                        .take(40)
+
+                    val canReadHr = granted.contains(PERM_READ_HR)
+                    for (rec in dedupedCardio) {
+                        val startEpoch = rec.startTime.toEpochMilli()
+                        val endEpoch = rec.endTime.toEpochMilli()
+                        val durMin = ((endEpoch - startEpoch) / 60_000L).toInt().coerceAtLeast(1)
+                        val (modality, label) = mapExerciseTypeToCardioModality(rec.exerciseType, rec.title)
+                        val isHiit = rec.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING
+                        val isWalk = rec.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_WALKING
+
+                        val hrSamples = if (canReadHr) {
+                            safeRunCatching {
+                                readAllRecords(
+                                    client = client,
+                                    recordType = HeartRateRecord::class,
+                                    timeRangeFilter = TimeRangeFilter.between(rec.startTime, rec.endTime),
+                                    maxPages = 5,
+                                ).flatMap { hrRec ->
+                                    hrRec.samples.map { smp -> smp.time.toEpochMilli() to smp.beatsPerMinute.toInt() }
+                                }
+                            }.getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+
+                        val (z2Min, vo2Min, bpmPair) = computeHrZoneMinutes(
+                            samples = hrSamples,
+                            durationMin = durMin,
+                            restingHr = effectiveRhrForZones,
+                            maxHr = maxHr,
+                            isHiit = isHiit,
+                            isWalk = isWalk,
+                        )
+                        // Skip casual low-HR walks that didn't actually spend >= 8 min in Zone 2
+                        if (isWalk && hrSamples.size >= 3 && z2Min < 8) continue
+
+                        importedCardio += com.tsuro.weights.model.CardioSessionLog(
+                            id = "hc_${rec.metadata.id.ifBlank { startEpoch.toString() }}",
+                            date = endEpoch,
+                            durationMin = durMin,
+                            zone2Min = z2Min,
+                            vo2Min = vo2Min,
+                            modality = modality,
+                            label = label,
+                            source = "hc",
+                            avgBpm = bpmPair.first,
+                            peakBpm = bpmPair.second,
+                        )
+                    }
                 }
             }
 
@@ -533,8 +695,85 @@ class HealthConnectManager(private val context: Context) {
                 cardioMin72h = cardioMin72h,
                 vo2MaxHistory = vo2MaxHistory.takeLast(30),
                 rhrHistory = rhrHistory.takeLast(30),
+                recentCardioSessions = importedCardio.take(40),
             )
         }
+    }
+
+    suspend fun writeStandaloneZone2ToHealthConnect(
+        log: com.tsuro.weights.model.CardioSessionLog,
+        startedAtMs: Long,
+        timedHrSamples: List<TimedHrSample> = emptyList(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        val client = clientOrNull() ?: return@withContext false
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }
+            .getOrDefault(emptySet())
+        if (!granted.contains(PERM_WRITE_EXERCISE)) return@withContext false
+
+        runCatching {
+            val endMs = log.date.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val startMs = startedAtMs.coerceAtMost(endMs - 60_000L)
+            val startInstant = Instant.ofEpochMilli(startMs)
+            val endInstant = Instant.ofEpochMilli(endMs)
+            val zoneRules = ZoneId.systemDefault().rules
+            val startOffset = zoneRules.getOffset(startInstant)
+            val endOffset = zoneRules.getOffset(endInstant)
+            val recordClientId = log.id.ifBlank { "z2_${startMs}" }
+
+            val recordsToInsert = mutableListOf<Record>()
+            val notes = buildString {
+                append("Zone 2 banked: ${log.zone2Min}/${log.durationMin} min")
+                log.avgBpm?.let { append(" · Avg $it bpm") }
+                log.avgKmh?.let { append(" · ${String.format(java.util.Locale.US, "%.1f", it)} km/h") }
+            }
+
+            recordsToInsert += ExerciseSessionRecord(
+                startTime = startInstant,
+                startZoneOffset = startOffset,
+                endTime = endInstant,
+                endZoneOffset = endOffset,
+                metadata = Metadata.activelyRecorded(
+                    device = Device(type = Device.TYPE_PHONE),
+                    clientRecordId = recordClientId,
+                    clientRecordVersion = 1L,
+                ),
+                exerciseType = mapModalityToExerciseType(log.modality),
+                title = "Weights · Zone 2 ${log.label.ifBlank { "Aerobic Base" }}",
+                notes = notes,
+                segments = emptyList(),
+                laps = emptyList(),
+                exerciseRoute = null,
+            )
+
+            if (granted.contains(PERM_WRITE_HR)) {
+                val cleanTimed = timedHrSamples
+                    .filter { it.bpm in 38..225 && it.timestampMs in startMs..endMs }
+                    .sortedBy { it.timestampMs }
+                    .distinctBy { it.timestampMs }
+                if (cleanTimed.isNotEmpty()) {
+                    recordsToInsert += HeartRateRecord(
+                        startTime = startInstant,
+                        startZoneOffset = startOffset,
+                        endTime = endInstant,
+                        endZoneOffset = endOffset,
+                        samples = cleanTimed.map { s ->
+                            HeartRateRecord.Sample(
+                                time = Instant.ofEpochMilli(s.timestampMs),
+                                beatsPerMinute = s.bpm.toLong(),
+                            )
+                        },
+                        metadata = Metadata.activelyRecorded(
+                            device = Device(type = Device.TYPE_WATCH),
+                            clientRecordId = "${recordClientId}_hr",
+                            clientRecordVersion = 1L,
+                        ),
+                    )
+                }
+            }
+
+            client.insertRecords(recordsToInsert)
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun writeWorkoutToHealthConnect(

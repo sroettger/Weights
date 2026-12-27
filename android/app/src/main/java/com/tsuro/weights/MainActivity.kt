@@ -67,6 +67,7 @@ import com.tsuro.weights.ui.screens.OnboardingStage
 import com.tsuro.weights.ui.screens.ProgressScreen
 import com.tsuro.weights.ui.screens.SummaryStage
 import com.tsuro.weights.ui.screens.WeightsModalRouter
+import com.tsuro.weights.ui.screens.Zone2CoachScreen
 import com.tsuro.weights.ui.screens.launchBrowserOrCustomTab
 import com.tsuro.weights.ui.theme.LocalDeckColors
 import com.tsuro.weights.ui.theme.WeightsTheme
@@ -262,6 +263,15 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
+                        // Full-screen Standalone Zone 2 & RHR Builder Cockpit
+                        if (activeModal == "zone2") {
+                            Zone2CoachScreen(
+                                state = state,
+                                viewModel = viewModel,
+                                onRequestBleWatchConnect = { ensureBlePermissionsAndRun("watch") },
+                            )
+                        }
+
                         // Floating Top Toast Pill rendered in a non-focusable Popup so it stays visible above ModalBottomSheets
                         if (!toast.isNullOrBlank()) {
                             Popup(
@@ -325,7 +335,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         // Bottom-Sheet Modal Router (keyed per modal so stacked sheets get a fresh SheetState)
-                        activeModal?.takeIf { it != "hangboard" && it != "progress" }?.let { modal ->
+                        activeModal?.takeIf { it != "hangboard" && it != "progress" && it != "zone2" }?.let { modal ->
                             key(modal) {
                                 WeightsModalRouter(
                                     modalName = modal,

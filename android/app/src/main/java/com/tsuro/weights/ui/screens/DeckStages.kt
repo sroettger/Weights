@@ -771,27 +771,55 @@ fun BriefingStage(
             }
         }
 
-        // Quick Shortcut Pills (Partner, Beastmaker Morning Fingers, Floor Map)
+        // Quick Shortcut Pills (Partner, Weekly Zone 2, Beastmaker Morning Fingers, Floor Map)
+        val z2Summary = remember(state.athlete.zone2Logs, state.athlete.weeklyZone2TargetMin, state.history, state.wearable.googleHealthSummary) {
+            com.tsuro.weights.domain.ProgressAnalytics.computeZone2Summary(state)
+        }
+        val z2Met = z2Summary.weeklyTargetMin > 0 && z2Summary.thisWeekZone2Min >= z2Summary.weeklyTargetMin
+        val z2PillText = when {
+            z2Met -> "✓ Z2 ${z2Summary.thisWeekZone2Min}m"
+            z2Summary.weeklyTargetMin > 0 -> "❤️ Z2 ${z2Summary.thisWeekZone2Min}/${z2Summary.weeklyTargetMin}m"
+            else -> "❤️ Zone 2"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(11.dp),
                 color = if (state.partner.enabled) c.tealSoft else c.surface1,
                 border = BorderStroke(1.dp, if (state.partner.enabled) c.teal else c.borderStrong),
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(0.95f)
                     .clickable { viewModel.openModal("partner") },
             ) {
                 Text(
-                    text = if (state.partner.enabled) "👥 w/ ${state.partner.name}" else "👥 Partner",
-                    fontSize = 12.sp,
+                    text = if (state.partner.enabled) "👥 ${state.partner.name}" else "👥 Partner",
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (state.partner.enabled) c.teal else c.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = if (z2Met) c.successSoft else c.surface1,
+                border = BorderStroke(1.dp, if (z2Met) c.success else c.teal.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .weight(1.15f)
+                    .clickable { viewModel.openModal("zone2") },
+            ) {
+                Text(
+                    text = z2PillText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (z2Met) c.success else c.teal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                 )
             }
 
@@ -802,16 +830,17 @@ fun BriefingStage(
                     color = if (doneToday) c.successSoft else c.surface1,
                     border = BorderStroke(1.dp, if (doneToday) c.success else c.borderStrong),
                     modifier = Modifier
-                        .weight(1.1f)
+                        .weight(1.0f)
                         .clickable { viewModel.openModal("hangboard") },
                 ) {
                     Text(
-                        text = if (doneToday) "✓ Fingers Done" else "🧗 5.5m Fingers",
-                        fontSize = 12.sp,
+                        text = if (doneToday) "✓ Fingers" else "🧗 Fingers",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (doneToday) c.success else c.textSecondary,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                     )
                 }
             }
@@ -821,16 +850,17 @@ fun BriefingStage(
                 color = c.surface1,
                 border = BorderStroke(1.dp, c.borderStrong),
                 modifier = Modifier
-                    .weight(0.95f)
+                    .weight(0.75f)
                     .clickable { viewModel.openModal("floor") },
             ) {
                 Text(
-                    text = "🗺️ Gym Map",
-                    fontSize = 12.sp,
+                    text = "🗺️ Map",
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.textSecondary,
                     maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                 )
             }
         }

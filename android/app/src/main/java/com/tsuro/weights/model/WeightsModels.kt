@@ -85,11 +85,29 @@ data class AthleteProfile(
     val favoriteStationIds: List<String> = emptyList(),
     val vo2TreadmillKmh: Double = 0.0,
     val zone2TreadmillKmh: Double = 0.0,
+    val weeklyZone2TargetMin: Int = 120,
     val mesocycle: MesocycleState = MesocycleState(),
     val fingerTraining: FingerTrainingState = FingerTrainingState(),
     val lifts: Map<String, LiftRecord> = emptyMap(),
     val vo2History: List<MetricTrendPoint> = emptyList(),
     val rhrHistory: List<MetricTrendPoint> = emptyList(),
+    val zone2Logs: List<CardioSessionLog> = emptyList(),
+)
+
+@Serializable
+data class CardioSessionLog(
+    val id: String = "",
+    val date: Long = 0L,
+    val durationMin: Int = 0,
+    val zone2Min: Int = 0,
+    val vo2Min: Int = 0,
+    val modality: String = "treadmill", // "treadmill" | "bike" | "elliptical" | "rower" | "climbmill" | "outdoor_run" | "outdoor_walk" | "outdoor_bike" | "hike" | "other"
+    val label: String = "",
+    val source: String = "app", // "app" | "hc" | "gym_finisher"
+    val avgBpm: Int? = null,
+    val peakBpm: Int? = null,
+    val avgKmh: Double? = null,
+    val efficiencyKmh: Double? = null,
 )
 
 @Serializable
@@ -263,6 +281,7 @@ data class HealthSummary(
     val cardioMin72h: Int = 0,
     val vo2MaxHistory: List<MetricTrendPoint> = emptyList(),
     val rhrHistory: List<MetricTrendPoint> = emptyList(),
+    val recentCardioSessions: List<CardioSessionLog> = emptyList(),
 )
 
 @Serializable

@@ -3360,6 +3360,121 @@ class ScienceAndPlannerTest {
             afterW4.athlete.lifts[ultraRow.id]!!.e1rm >= 44.05,
         )
     }
+
+    @Test
+    fun testZone2RhrTrackingHrVerificationAndSmartPlannerCoupling() {
+        val now = java.time.LocalDate.of(2026, 12, 27)
+            .atTime(12, 0)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli() // Sunday 2026-12-27 12:00 (so now - 5d..now are all in this ISO week)
+        val day = 86_400_000L
+
+        // 1. HealthConnectManager.computeHrZoneMinutes scores Karvonen Zone 2 (60-70% HRR) & VO2 (>=85% HRR) accurately
+        //    RHR=70, MaxHR=180 -> HRR=110 -> Z2 = 136..147 bpm (tolerance 133..151), VO2 >= 164 bpm
+        val samples = buildList {
+            // 20 min in Zone 2 (142 bpm, 1 sample/min)
+            for (m in 0 until 20) add((now - (30 - m) * 60_000L) to 142)
+            // 10 min in VO2 (170 bpm, 1 sample/min)
+            for (m in 20 until 30) add((now - (30 - m) * 60_000L) to 170)
+        }
+        val (z2Min, vo2Min, bpmPair) = HealthConnectManager.computeHrZoneMinutes(
+            samples = samples,
+            durationMin = 30,
+            restingHr = 70,
+            maxHr = 180,
+        )
+        assertTrue("Expected ~20m Zone 2 from HR samples, got $z2Min", z2Min in 18..22)
+        assertTrue("Expected ~10m VO2 from HR samples, got $vo2Min", vo2Min in 8..11)
+        assertNotNull(bpmPair.first)
+        assertEquals(170, bpmPair.second)
+
+        // 2. ProgressAnalytics.computeZone2Summary unifies standalone app + HC outside + gym finisher without double-counting
+        val stateWithZ2 = WeightsState(
+            athlete = AthleteProfile(
+                onboarded = true,
+                goals = listOf("max_strength"),
+                daysPerWeek = 3,
+                targetMinutes = 60,
+                baselineRhr = 72,
+                todayRhr = 68,
+                maxHr = 182,
+                weeklyZone2TargetMin = 120,
+                rhrHistory = listOf(
+                    com.tsuro.weights.model.MetricTrendPoint(date = now - 21 * day, value = 73.0, source = "hc"),
+                    com.tsuro.weights.model.MetricTrendPoint(date = now - 14 * day, value = 72.0, source = "hc"),
+                    com.tsuro.weights.model.MetricTrendPoint(date = now - 7 * day, value = 70.0, source = "hc"),
+                    com.tsuro.weights.model.MetricTrendPoint(date = now - 1 * day, value = 68.0, source = "hc"),
+                ),
+                zone2Logs = listOf(
+                    com.tsuro.weights.model.CardioSessionLog(
+                        id = "z2_app_1", date = now - 2 * day, durationMin = 45, zone2Min = 42,
+                        modality = "treadmill", label = "Incline Walk", source = "app", avgBpm = 140, avgKmh = 6.0,
+                    ),
+                    com.tsuro.weights.model.CardioSessionLog(
+                        id = "z2_app_2", date = now - 1 * day, durationMin = 50, zone2Min = 48,
+                        modality = "treadmill", label = "Incline Walk", source = "app", avgBpm = 138, avgKmh = 6.5,
+                    ),
+                ),
+            ),
+            wearable = com.tsuro.weights.model.WearablePrefsState(
+                googleHealthSummary = com.tsuro.weights.model.HealthSummary(
+                    syncedAt = now,
+                    recentCardioSessions = listOf(
+                        // Duplicate timestamp within 10m of z2_app_1 -> must NOT double-count!
+                        com.tsuro.weights.model.CardioSessionLog(
+                            id = "hc_dup", date = now - 2 * day + 5 * 60_000L, durationMin = 45, zone2Min = 40,
+                            modality = "treadmill", label = "Garmin Run", source = "hc", avgBpm = 140,
+                        ),
+                        // Distinct outside bike ride -> MUST count!
+                        com.tsuro.weights.model.CardioSessionLog(
+                            id = "hc_bike", date = now - 3 * day, durationMin = 40, zone2Min = 35,
+                            modality = "outdoor_bike", label = "Outdoor Cycling", source = "hc", avgBpm = 141,
+                        ),
+                    ),
+                ),
+            ),
+            history = listOf(
+                com.tsuro.weights.model.WorkoutHistoryEntry(
+                    id = "gym_1", date = now - 4 * day, splitName = "Upper Pull, Push & Core", durationMin = 55, totalSets = 12, cardioMin = 15,
+                ),
+            ),
+        )
+        val z2Summary = com.tsuro.weights.domain.ProgressAnalytics.computeZone2Summary(stateWithZ2, nowMs = now)
+        assertEquals("Should sum 42 + 48 + 35 + 15 = 140m (deduping hc_dup)", 140, z2Summary.thisWeekZone2Min)
+        assertTrue("RHR delta should be negative (-3.5 bpm), got ${z2Summary.rhrDeltaBpm}", (z2Summary.rhrDeltaBpm ?: 0.0) < -2.0)
+        assertEquals("Efficiency curve should have 2 treadmill points", 2, z2Summary.efficiencyPoints.size)
+        assertTrue("Efficiency should improve from 6.0@140 to 6.5@138", (z2Summary.deltaEfficiencyKmh ?: 0.0) > 0.3)
+
+        // 3. When weekly Zone 2 target is met (140/120m), non-VO2 gym day auto-skips Zone 2 finisher, while VO2 day stays intact!
+        val upperMet = PlannerEngine.createDynamicSession(stateWithZ2, requestedSplitId = "upper_push_pull", nowMs = now)
+        assertTrue("Non-VO2 gym day should skip Z2 finisher once weekly target is met", upperMet.steps.none { it.type == "cardio" })
+        assertTrue("Adaptation should explain Zone 2 goal met", upperMet.adaptations.any { it.contains("Zone 2 goal met") })
+
+        val vo2Met = PlannerEngine.createDynamicSession(stateWithZ2, requestedSplitId = "power_vo2", nowMs = now)
+        assertTrue("VO2max day MUST keep its VO2max intervals even after Zone 2 target is met", vo2Met.steps.any { it.type == "cardio" && it.cardioMode == "vo2_4x3" })
+
+        // 4. When 3/3 strength sessions are already done this week and Zone 2 still has minutes remaining,
+        //    planner proactively proposes dedicated cardio_core Zone 2 (35-45 min) for RHR!
+        val threeLiftsDoneState = stateWithZ2.copy(
+            athlete = stateWithZ2.athlete.copy(
+                zone2Logs = emptyList(),
+                lastWorkoutAt = now - 30 * 3_600_000L, // > 20h ago so normal recovery trigger doesn't fire
+                sleepHours = 8.0,
+            ),
+            wearable = com.tsuro.weights.model.WearablePrefsState(),
+            history = listOf(
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "g1", date = now - 5 * day, splitName = "Upper", durationMin = 50, totalSets = 12, cardioMin = 15),
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "g2", date = now - 3 * day, splitName = "Lower", durationMin = 50, totalSets = 12, cardioMin = 15),
+                com.tsuro.weights.model.WorkoutHistoryEntry(id = "g3", date = now - 2 * day, splitName = "Force & VO₂max", durationMin = 55, totalSets = 12, cardioMin = 15),
+            ),
+        )
+        val fourthDayPlan = PlannerEngine.createDynamicSession(threeLiftsDoneState, nowMs = now)
+        assertEquals("4th day after 3/3 lifts with remaining Z2 minutes should propose cardio_core", "cardio_core", fourthDayPlan.splitId)
+        val z2CardioStep = fourthDayPlan.steps.firstOrNull { it.type == "cardio" }
+        assertNotNull(z2CardioStep)
+        assertTrue("Dedicated 4th-day Zone 2 should be >= 30 min (got ${z2CardioStep!!.durationSec / 60}m)", z2CardioStep.durationSec >= 30 * 60)
+    }
 }
 
 

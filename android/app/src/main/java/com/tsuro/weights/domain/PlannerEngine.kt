@@ -336,6 +336,8 @@ object PlannerEngine {
         requestedSplitId: String?,
         nowMs: Long,
         fatiguedMuscles: Map<String, Double> = emptyMap(),
+        thisWeekGymLifts: Int = 0,
+        thisWeekZone2Min: Int = 0,
     ): SplitSelectionResult {
         if (!requestedSplitId.isNullOrBlank() && SPLIT_TEMPLATES.containsKey(requestedSplitId)) {
             val t = SPLIT_TEMPLATES.getValue(requestedSplitId)
@@ -350,6 +352,21 @@ object PlannerEngine {
                 "Low readiness · Active Zone 2 & Core recovery"
             }
             return SplitSelectionResult(SPLIT_TEMPLATES.getValue("cardio_core"), reason)
+        }
+
+        // Once the athlete has completed all planned strength sessions for the week and still has
+        // weekly Zone 2 minutes remaining, proactively propose a dedicated Zone 2 & Core day for RHR.
+        val targetDays = athlete.daysPerWeek.coerceIn(2, 6)
+        val z2Target = athlete.weeklyZone2TargetMin.coerceIn(0, 360)
+        if (thisWeekGymLifts >= targetDays &&
+            z2Target > 0 &&
+            thisWeekZone2Min < z2Target &&
+            athlete.cardioGoal != "minimal"
+        ) {
+            return SplitSelectionResult(
+                SPLIT_TEMPLATES.getValue("cardio_core"),
+                "$thisWeekGymLifts/$targetDays lifts done this wk · Dedicated Zone 2 for RHR ($thisWeekZone2Min/${z2Target}m)",
+            )
         }
 
         val climber = ScienceEngine.isClimberAthlete(athlete)
@@ -442,7 +459,17 @@ object PlannerEngine {
         } else {
             emptyMap()
         }
-        val splitSelection = pickNextSplit(athlete, readiness.status, tw.splitId, nowMs, fatiguedMuscles)
+        val thisWeekGymLifts = ProgressAnalytics.computeWeeklyFrequency(state, nowMs).thisWeekLifts
+        val thisWeekZone2Min = ProgressAnalytics.computeZone2Summary(state, nowMs).thisWeekZone2Min
+        val splitSelection = pickNextSplit(
+            athlete = athlete,
+            readinessStatus = readiness.status,
+            requestedSplitId = tw.splitId,
+            nowMs = nowMs,
+            fatiguedMuscles = fatiguedMuscles,
+            thisWeekGymLifts = thisWeekGymLifts,
+            thisWeekZone2Min = thisWeekZone2Min,
+        )
         val split = splitSelection.template
         val splitReason = splitSelection.reason
         val isRecovery = split.id == "cardio_core"
@@ -933,7 +960,12 @@ object PlannerEngine {
             else -> autoVo2
         }
         val isVo2 = wantedVo2 && !tw.tired
-        val wantsCardio = !tw.skipCardio && !skipCardioStep &&
+        val zone2GoalMet = athlete.weeklyZone2TargetMin > 0 && thisWeekZone2Min >= athlete.weeklyZone2TargetMin
+        val autoSkipFinisherForGoal = !isRecovery && !isVo2 && zone2GoalMet && tw.cardioMode == null && !tw.skipCardio
+        if (autoSkipFinisherForGoal) {
+            adaptations += "Zone 2 goal met ($thisWeekZone2Min/${athlete.weeklyZone2TargetMin}m this wk) · skipped finisher"
+        }
+        val wantsCardio = !tw.skipCardio && !skipCardioStep && !autoSkipFinisherForGoal &&
             (isRecovery || split.cardioMode == "vo2_4x3" || carryOverVo2 || athlete.cardioGoal != "minimal" || tw.cardioMode != null)
         val defaultCardioId = if (carryOverVo2 && isVo2 && tw.cardioMode == null) "c_treadmill" else split.defaultCardioId
         var cardioMachine = FloorCatalog.getMachineById(defaultCardioId) ?: FloorCatalog.getMachineById("c_bike")!!
@@ -947,7 +979,8 @@ object PlannerEngine {
             buildVo2Step(cardioMachine, rounds = if (targetMin < 40) 3 else 4)
         } else {
             val mins = if (isRecovery) {
-                (targetMin * 0.5).roundToInt().coerceIn(10, 35)
+                val frac = if (athlete.cardioGoal != "minimal") 0.65 else 0.50
+                (targetMin * frac).roundToInt().coerceIn(20, 45)
             } else {
                 val base = (targetMin * 0.2).roundToInt().coerceIn(8, 20)
                 if (athlete.cardioGoal == "fat_burn") (base * 1.3).roundToInt().coerceAtMost(25) else base

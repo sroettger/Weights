@@ -124,12 +124,43 @@ data class Vo2ProgressSummary(
     val zone2TreadmillKmh: Double,
 )
 
+data class Zone2WeekBucket(
+    val weekStartMs: Long,
+    val label: String,
+    val zone2Min: Int,
+    val outsideZone2Min: Int,
+    val gymZone2Min: Int,
+    val vo2Sessions: Int,
+    val sessionsCount: Int,
+    val isCurrentWeek: Boolean,
+)
+
+data class Zone2ProgressSummary(
+    val weeks: List<Zone2WeekBucket>,
+    val weeklyTargetMin: Int,
+    val thisWeekZone2Min: Int,
+    val thisWeekVo2Sessions: Int,
+    val avgZone2MinPerWeek4w: Int,
+    val activeWeekStreak: Int,
+    val totalZone2Min8w: Int,
+    val outsideCardioCount8w: Int,
+    val z2MinBpm: Int,
+    val z2MaxBpm: Int,
+    val rhrTrendPoints: List<TrendPoint>,
+    val rhrDeltaBpm: Double?,
+    val efficiencyPoints: List<TrendPoint>,
+    val latestEfficiencyKmh: Double?,
+    val deltaEfficiencyKmh: Double?,
+    val recentLogs: List<com.tsuro.weights.model.CardioSessionLog>,
+)
+
 data class ProgressSnapshot(
     val generatedAtMs: Long,
     val frequency: WeeklyFrequencySummary,
     val areas: List<AreaProgressSummary>,
     val vo2: Vo2ProgressSummary,
     val finger: FingerProgressSummary,
+    val zone2: Zone2ProgressSummary,
 )
 
 @Serializable
@@ -348,12 +379,173 @@ object ProgressAnalytics {
         val areas = computeAreaProgress(state, nowMs, zone)
         val vo2 = computeVo2Summary(state, nowMs, zone)
         val finger = computeFingerProgress(state, nowMs, zone)
+        val zone2 = computeZone2Summary(state, nowMs, zone)
         return ProgressSnapshot(
             generatedAtMs = nowMs,
             frequency = frequency,
             areas = areas,
             vo2 = vo2,
             finger = finger,
+            zone2 = zone2,
+        )
+    }
+
+    /**
+     * Unifies standalone Zone 2 logs (`athlete.zone2Logs`), imported Health Connect outside cardio
+     * (`wearable.googleHealthSummary.recentCardioSessions`), and gym-day cardio finishers from
+     * `state.history`, deduplicating overlapping timestamps within ±20 min.
+     */
+    fun collectUnifiedCardioLogs(
+        state: WeightsState,
+    ): List<com.tsuro.weights.model.CardioSessionLog> {
+        val tombstones = state.deletedHistoryIds.toSet()
+        val appLogs = state.athlete.zone2Logs.filter { it.date > 0L && (it.id.isBlank() || it.id !in tombstones) }
+        val hcLogs = state.wearable.googleHealthSummary?.recentCardioSessions
+            ?.filter { it.date > 0L && (it.id.isBlank() || it.id !in tombstones) }
+            .orEmpty()
+        val gymFinishers = state.history
+            .filter { !it.isFingerSession && it.id != "hist_seed_1" && it.date > 0L && it.cardioMin >= 5 }
+            .map { h ->
+                val lower = h.splitName.lowercase()
+                val isVo2 = lower.contains("vo₂") || lower.contains("vo2") || lower.contains("hiit")
+                com.tsuro.weights.model.CardioSessionLog(
+                    id = "gym_${h.id}",
+                    date = h.date,
+                    durationMin = h.cardioMin,
+                    zone2Min = if (isVo2) 0 else h.cardioMin,
+                    vo2Min = if (isVo2) max(6, (h.cardioMin * 0.55).roundToInt()) else 0,
+                    modality = "treadmill",
+                    label = if (isVo2) "Gym VO₂max Intervals" else "Gym Zone 2 Finisher",
+                    source = "gym_finisher",
+                    avgBpm = h.avgBpm,
+                    peakBpm = h.peakBpm,
+                )
+            }
+
+        // Priority: standalone app logs > gym finishers > HC imports (so HC never double-counts Weights sessions)
+        val combined = mutableListOf<com.tsuro.weights.model.CardioSessionLog>()
+        for (log in (appLogs.sortedByDescending { it.date } + gymFinishers.sortedByDescending { it.date } + hcLogs.sortedByDescending { it.date })) {
+            val dup = combined.any { ex ->
+                (log.id.isNotBlank() && ex.id == log.id) ||
+                    abs(ex.date - log.date) < 20 * 60_000L
+            }
+            if (!dup) combined += log
+        }
+        return combined.sortedByDescending { it.date }
+    }
+
+    fun computeZone2Summary(
+        state: WeightsState,
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Zone2ProgressSummary {
+        val ath = state.athlete
+        val rhr = ath.baselineRhr.coerceIn(38, 105)
+        val mhr = max(rhr + 45, ath.maxHr)
+        val hrr = (mhr - rhr).toDouble()
+        val z2MinBpm = (rhr + 0.60 * hrr).roundToInt()
+        val z2MaxBpm = (rhr + 0.70 * hrr).roundToInt()
+        val z2MidBpm = (z2MinBpm + z2MaxBpm) / 2.0
+        val weeklyTarget = ath.weeklyZone2TargetMin.coerceIn(0, 360)
+
+        val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val logs = collectUnifiedCardioLogs(state)
+
+        val buckets = (7 downTo 0).map { weeksAgo ->
+            val wkStart = thisMonday.minusWeeks(weeksAgo.toLong())
+            val wkEnd = wkStart.plusWeeks(1)
+            val startMs = wkStart.atStartOfDay(zone).toInstant().toEpochMilli()
+            val endMs = wkEnd.atStartOfDay(zone).toInstant().toEpochMilli()
+            val inWeek = logs.filter { it.date in startMs until endMs }
+            val outsideZ2 = inWeek.filter { it.source != "gym_finisher" }.sumOf { it.zone2Min.coerceAtLeast(0) }
+            val gymZ2 = inWeek.filter { it.source == "gym_finisher" }.sumOf { it.zone2Min.coerceAtLeast(0) }
+            val vo2Sessions = inWeek.count { it.vo2Min >= 5 }
+            Zone2WeekBucket(
+                weekStartMs = startMs,
+                label = if (weeksAgo == 0) "Now" else wkStart.format(shortDateFmt),
+                zone2Min = outsideZ2 + gymZ2,
+                outsideZone2Min = outsideZ2,
+                gymZone2Min = gymZ2,
+                vo2Sessions = vo2Sessions,
+                sessionsCount = inWeek.count { it.zone2Min > 0 || it.vo2Min > 0 },
+                isCurrentWeek = weeksAgo == 0,
+            )
+        }
+
+        val last4 = buckets.takeLast(4)
+        val firstActive = last4.indexOfFirst { it.zone2Min > 0 }
+        val activeWindow = if (firstActive >= 0) last4.drop(firstActive) else emptyList()
+        val avg4w = if (activeWindow.isEmpty()) 0 else (activeWindow.sumOf { it.zone2Min }.toDouble() / activeWindow.size).roundToInt()
+
+        val streakThreshold = if (weeklyTarget > 0) max(45, (weeklyTarget * 0.75).roundToInt()) else 60
+        var streak = 0
+        val rev = buckets.reversed()
+        val startIdx = if (rev.firstOrNull()?.zone2Min ?: 0 >= streakThreshold) 0 else 1
+        for (i in startIdx until rev.size) {
+            if (rev[i].zone2Min >= streakThreshold) streak++ else break
+        }
+
+        val window8wStart = thisMonday.minusWeeks(7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val outside8w = logs.count { it.date >= window8wStart && it.source != "gym_finisher" && (it.zone2Min > 0 || it.vo2Min > 0) }
+
+        // Pair RHR history (last 30 readings) so user sees weekly Zone 2 -> dropping RHR directly
+        val mergedRhr = mergeMetricHistory(
+            ath.rhrHistory,
+            state.wearable.googleHealthSummary?.rhrHistory.orEmpty(),
+            maxEntries = 36,
+            zone = zone,
+        )
+        val rhrPts = mergedRhr.map { pt ->
+            TrendPoint(
+                dateMs = pt.date,
+                value = round(pt.value * 10.0) / 10.0,
+                label = Instant.ofEpochMilli(pt.date).atZone(zone).toLocalDate().format(shortDateFmt),
+            )
+        }
+        val rhrDelta = if (rhrPts.size >= 4) {
+            val earlyAvg = rhrPts.take(min(4, rhrPts.size / 2)).map { it.value }.average()
+            val recentAvg = rhrPts.takeLast(min(4, rhrPts.size / 2)).map { it.value }.average()
+            round((recentAvg - earlyAvg) * 10.0) / 10.0
+        } else if (rhrPts.size >= 2) {
+            round((rhrPts.last().value - rhrPts.first().value) * 10.0) / 10.0
+        } else {
+            null
+        }
+
+        // Aerobic efficiency curve: speed (km/h) normalized to Zone 2 midpoint HR
+        val effPts = logs
+            .filter { it.date > 0L && (it.efficiencyKmh != null || (it.avgKmh != null && it.avgBpm != null && it.avgBpm in 90..190)) }
+            .sortedBy { it.date }
+            .map { log ->
+                val eff = log.efficiencyKmh ?: round((log.avgKmh!! * (z2MidBpm / log.avgBpm!!.toDouble())) * 100.0) / 100.0
+                TrendPoint(
+                    dateMs = log.date,
+                    value = eff,
+                    label = Instant.ofEpochMilli(log.date).atZone(zone).toLocalDate().format(shortDateFmt),
+                )
+            }
+            .takeLast(20)
+        val latestEff = effPts.lastOrNull()?.value
+        val deltaEff = if (effPts.size >= 2) round((effPts.last().value - effPts.first().value) * 100.0) / 100.0 else null
+
+        return Zone2ProgressSummary(
+            weeks = buckets,
+            weeklyTargetMin = weeklyTarget,
+            thisWeekZone2Min = buckets.lastOrNull()?.zone2Min ?: 0,
+            thisWeekVo2Sessions = buckets.lastOrNull()?.vo2Sessions ?: 0,
+            avgZone2MinPerWeek4w = avg4w,
+            activeWeekStreak = streak,
+            totalZone2Min8w = buckets.sumOf { it.zone2Min },
+            outsideCardioCount8w = outside8w,
+            z2MinBpm = z2MinBpm,
+            z2MaxBpm = z2MaxBpm,
+            rhrTrendPoints = rhrPts,
+            rhrDeltaBpm = rhrDelta,
+            efficiencyPoints = effPts,
+            latestEfficiencyKmh = latestEff,
+            deltaEfficiencyKmh = deltaEff,
+            recentLogs = logs.take(40),
         )
     }
 
@@ -857,7 +1049,11 @@ object ProgressAnalytics {
                 }
             }
 
-            appendLine("CARDIO & RECOVERY: VO2max ${vo2.headlineVo2Max ?: "n/a"} (${vo2.sourceLabel}, ${vo2.fitnessTier}, d ${vo2.deltaVo2 ?: "n/a"}) | RHR ${vo2.rhrCurrent}/${vo2.rhrBaseline} | HRV ${vo2.hrvCurrent ?: "n/a"}/${vo2.hrvBaseline} | Sleep7d ${ath.sleepAvg7d ?: ath.sleepHours ?: "n/a"}h | 30d cardio ${vo2.cardioMin30d}m (${vo2.vo2Sessions30d} VO2) | Pace VO2=${vo2.vo2TreadmillKmh} Z2=${vo2.zone2TreadmillKmh} km/h | Climb72h ${ath.climbingMin72h}m | Joints: ${ath.jointFlags.keys.joinToString(",").ifBlank { "none" }}")
+            val z2 = snapshot.zone2
+            val z2TargetStr = if (z2.weeklyTargetMin > 0) "${z2.thisWeekZone2Min}/${z2.weeklyTargetMin}m" else "${z2.thisWeekZone2Min}m"
+            val rhrDeltaStr = z2.rhrDeltaBpm?.let { d -> " (d ${if (d >= 0) "+" else ""}$d)" }.orEmpty()
+            appendLine("ZONE 2 AEROBIC (gym + HC outside): this wk $z2TargetStr, 4w avg ${z2.avgZone2MinPerWeek4w}m/wk, streak ${z2.activeWeekStreak}w, outside8w ${z2.outsideCardioCount8w} | Z2 band ${z2.z2MinBpm}-${z2.z2MaxBpm} bpm | Eff ${z2.latestEfficiencyKmh ?: "n/a"} km/h")
+            appendLine("CARDIO & RECOVERY: VO2max ${vo2.headlineVo2Max ?: "n/a"} (${vo2.sourceLabel}, ${vo2.fitnessTier}, d ${vo2.deltaVo2 ?: "n/a"}) | RHR ${vo2.rhrCurrent}/${vo2.rhrBaseline}$rhrDeltaStr | HRV ${vo2.hrvCurrent ?: "n/a"}/${vo2.hrvBaseline} | Sleep7d ${ath.sleepAvg7d ?: ath.sleepHours ?: "n/a"}h | 30d cardio ${vo2.cardioMin30d}m (${vo2.vo2Sessions30d} VO2) | Pace VO2=${vo2.vo2TreadmillKmh} Z2=${vo2.zone2TreadmillKmh} km/h | Climb72h ${ath.climbingMin72h}m | Joints: ${ath.jointFlags.keys.joinToString(",").ifBlank { "none" }}")
             appendLine("VALID IDS: goals=[max_strength,hypertrophy,body_focus,fat_loss,endurance] focus=[pull,push,legs,glutes,core] cardio=[cardio_health,fat_burn,minimal] stations=[$catalogHint]")
         }
     }

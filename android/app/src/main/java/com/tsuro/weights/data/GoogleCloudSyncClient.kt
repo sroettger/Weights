@@ -954,6 +954,18 @@ class GoogleCloudSyncClient(
             incoming = primaryAth.rhrHistory,
             maxEntries = 36,
         )
+        val mergedZone2Logs = (primaryAth.zone2Logs + secondaryAth.zone2Logs)
+            .filter { it.date > 0L && (it.id.isBlank() || it.id !in tombstoneSet) }
+            .sortedByDescending { it.date }
+            .fold(mutableListOf<com.tsuro.weights.model.CardioSessionLog>()) { acc, log ->
+                val dup = acc.any { ex ->
+                    (log.id.isNotBlank() && ex.id == log.id) ||
+                        kotlin.math.abs(ex.date - log.date) < 15 * 60_000L
+                }
+                if (!dup) acc += log
+                acc
+            }
+            .take(120)
 
         val fresherRecoverySource = if ((secondaryAth.lastRecoveryAt ?: 0L) > (primaryAth.lastRecoveryAt ?: 0L)) {
             primaryAth.copy(
@@ -1009,6 +1021,7 @@ class GoogleCloudSyncClient(
                 lifts = mergedLifts,
                 vo2History = mergedVo2History,
                 rhrHistory = mergedRhrHistory,
+                zone2Logs = mergedZone2Logs,
                 jointFlags = mergedJointFlags,
                 formNotes = secondaryAth.formNotes + primaryAth.formNotes,
             ),

@@ -53,6 +53,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.round
@@ -1929,7 +1930,11 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 val ui = healthConnect.getUiState()
                 _healthConnectUi.value = ui
                 val hasExerciseRead = ui.grantedPermissions.contains(HealthConnectManager.PERM_READ_EXERCISE)
-                val res = healthConnect.readReadinessAndActivitySummary()
+                val athNow = _state.value.athlete
+                val res = healthConnect.readReadinessAndActivitySummary(
+                    restingHr = athNow.baselineRhr,
+                    maxHr = athNow.maxHr,
+                )
                 res.onSuccess { summary ->
                     val cur = _state.value
                     val mergedClimbAt = max(
@@ -1954,6 +1959,25 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     val mergedVo2History = ProgressAnalytics.mergeMetricHistory(cur.athlete.vo2History, incomingVo2)
                     val mergedRhrHistory = ProgressAnalytics.mergeMetricHistory(cur.athlete.rhrHistory, incomingRhr)
 
+                    // Merge imported external cardio sessions from Health Connect into athlete.zone2Logs
+                    val tombstones = cur.deletedHistoryIds.toSet()
+                    val mergedZone2Logs = if (hasExerciseRead && summary.recentCardioSessions.isNotEmpty()) {
+                        (cur.athlete.zone2Logs + summary.recentCardioSessions)
+                            .filter { it.date > 0L && (it.id.isBlank() || it.id !in tombstones) }
+                            .sortedByDescending { it.date }
+                            .fold(mutableListOf<com.tsuro.weights.model.CardioSessionLog>()) { acc, log ->
+                                val dup = acc.any { ex ->
+                                    (log.id.isNotBlank() && ex.id == log.id) ||
+                                        abs(ex.date - log.date) < 20 * 60_000L
+                                }
+                                if (!dup) acc += log
+                                acc
+                            }
+                            .take(120)
+                    } else {
+                        cur.athlete.zone2Logs
+                    }
+
                     val nextAth = cur.athlete.copy(
                         todayRhr = summary.todayRhr ?: cur.athlete.todayRhr,
                         baselineRhr = summary.baselineRhr ?: cur.athlete.baselineRhr,
@@ -1970,6 +1994,7 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                         lastRecoveryAt = summary.syncedAt,
                         vo2History = mergedVo2History,
                         rhrHistory = mergedRhrHistory,
+                        zone2Logs = mergedZone2Logs,
                     )
                     var nextState = cur.copy(
                         athlete = nextAth,
@@ -1980,12 +2005,14 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                     )
                     val sess = nextState.activeSession
                     if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
-                        // Refresh readiness-driven loads but keep the athlete's tweaks for today.
+                        // Refresh readiness-driven loads & Zone 2 finisher status while keeping today's tweaks.
                         nextState = regenerateBriefingKeepingTweaks(nextState)
                     }
                     commit(nextState, touchUpdatedAt = !silent)
                     if (!silent) {
-                        showToast("Synced Readiness & Activity from Health Connect")
+                        val imported = summary.recentCardioSessions.size
+                        val extra = if (imported > 0) " · $imported cardio sessions" else ""
+                        showToast("Synced Readiness & Activity from Health Connect$extra")
                     }
                 }.onFailure { err ->
                     _healthConnectUi.value = _healthConnectUi.value.copy(lastError = err.message.orEmpty())
@@ -1997,6 +2024,105 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
                 _healthSyncBusy.value = false
             }
         }
+    }
+
+    fun setWeeklyZone2Target(minutes: Int) {
+        val clean = minutes.coerceIn(0, 360)
+        val cur = _state.value
+        var nextState = cur.copy(
+            athlete = cur.athlete.copy(weeklyZone2TargetMin = clean),
+        )
+        val sess = nextState.activeSession
+        if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
+            nextState = regenerateBriefingKeepingTweaks(nextState)
+        }
+        commit(nextState)
+        showToast(if (clean == 0) "Weekly Zone 2 goal paused" else "Weekly Zone 2 goal set to $clean min/wk")
+    }
+
+    fun completeStandaloneZone2Session(
+        modality: String,
+        label: String,
+        durationMin: Int,
+        zone2Min: Int,
+        vo2Min: Int = 0,
+        avgBpm: Int? = null,
+        peakBpm: Int? = null,
+        avgKmh: Double? = null,
+        startedAtMs: Long = System.currentTimeMillis() - durationMin.coerceAtLeast(1) * 60_000L,
+        timedHrSamples: List<com.tsuro.weights.model.TimedHrSample> = emptyList(),
+    ) {
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        val ath = cur.athlete
+        val rhr = ath.baselineRhr.coerceIn(38, 105)
+        val mhr = max(rhr + 45, ath.maxHr)
+        val z2MidBpm = rhr + 0.65 * (mhr - rhr)
+        val effKmh = if (avgKmh != null && avgKmh in 3.0..20.0 && avgBpm != null && avgBpm in 90..195) {
+            round((avgKmh * (z2MidBpm / avgBpm.toDouble())) * 100.0) / 100.0
+        } else {
+            null
+        }
+        val cleanDur = durationMin.coerceAtLeast(1)
+        val cleanZ2 = zone2Min.coerceIn(0, cleanDur)
+        val log = com.tsuro.weights.model.CardioSessionLog(
+            id = "z2_${now}_${(1000..9999).random()}",
+            date = now,
+            durationMin = cleanDur,
+            zone2Min = cleanZ2,
+            vo2Min = vo2Min.coerceIn(0, cleanDur),
+            modality = modality,
+            label = label.ifBlank { "Zone 2 Aerobic Base" },
+            source = "app",
+            avgBpm = avgBpm,
+            peakBpm = peakBpm,
+            avgKmh = avgKmh?.let { round(it * 10.0) / 10.0 },
+            efficiencyKmh = effKmh,
+        )
+        val nextLogs = (listOf(log) + ath.zone2Logs).take(120)
+        val nextZ2Kmh = if (modality == "treadmill" && avgKmh != null && avgKmh in 4.0..16.0) {
+            round(avgKmh * 10.0) / 10.0
+        } else {
+            ath.zone2TreadmillKmh
+        }
+        var nextState = cur.copy(
+            athlete = ath.copy(
+                zone2Logs = nextLogs,
+                zone2TreadmillKmh = nextZ2Kmh,
+            ),
+        )
+        val sess = nextState.activeSession
+        if (sess != null && sess.phase == "briefing" && sess.startedAt == null) {
+            nextState = regenerateBriefingKeepingTweaks(nextState)
+        }
+        commit(nextState)
+        soundAndHaptics.playSetLogged(cur.settings.sound)
+        closeModal()
+        showToast("Saved ${cleanZ2}m Zone 2 (${log.label})")
+
+        if (cur.wearable.googleHealthAutoWrite && !repository.isFirebaseTestLab()) {
+            viewModelScope.launch {
+                healthConnect.writeStandaloneZone2ToHealthConnect(log, startedAtMs, timedHrSamples)
+            }
+        }
+    }
+
+    fun deleteZone2Log(logId: String) {
+        if (logId.isBlank()) return
+        val cur = _state.value
+        val nextLogs = cur.athlete.zone2Logs.filterNot { it.id == logId }
+        val nextDeleted = (cur.deletedHistoryIds + logId).distinct().takeLast(250)
+        val nextSummary = cur.wearable.googleHealthSummary?.let { s ->
+            s.copy(recentCardioSessions = s.recentCardioSessions.filterNot { it.id == logId })
+        }
+        commit(
+            cur.copy(
+                athlete = cur.athlete.copy(zone2Logs = nextLogs),
+                wearable = cur.wearable.copy(googleHealthSummary = nextSummary),
+                deletedHistoryIds = nextDeleted,
+            ),
+        )
+        showToast("Removed cardio session")
     }
 
     fun logManualVo2Max(vo2Max: Double) {
