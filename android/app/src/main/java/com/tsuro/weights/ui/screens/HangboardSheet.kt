@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -55,6 +54,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +74,7 @@ import com.tsuro.weights.domain.HangboardInterval
 import com.tsuro.weights.domain.HangboardProtocolSpec
 import com.tsuro.weights.domain.ScienceEngine
 import com.tsuro.weights.hardware.MotherboardSnapshot
+import com.tsuro.weights.model.FingerTrainingState
 import com.tsuro.weights.model.WeightsState
 import com.tsuro.weights.ui.WeightsViewModel
 import com.tsuro.weights.ui.theme.LocalDeckColors
@@ -81,11 +82,18 @@ import com.tsuro.weights.ui.theme.StationDeckColors
 import com.tsuro.weights.ui.theme.TabularMonoStyle
 import kotlinx.coroutines.delay
 import kotlin.math.max
+import kotlin.math.roundToInt
 
-private fun gripAccentColor(gripType: String, c: StationDeckColors): Color = when (gripType) {
-    "front3_drag" -> if (c.isDark) Color(0xFF22D3EE) else Color(0xFF0284C7)
-    "jug_warmup" -> c.success
-    else -> if (c.isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+private fun gripAccentColor(step: HangboardInterval?, c: StationDeckColors): Color {
+    if (step == null) return c.accent
+    if (step.kind == "rehab") return c.teal
+    if (step.kind == "glide") return c.success
+    return when (step.gripType) {
+        "front3_drag" -> if (c.isDark) Color(0xFF22D3EE) else Color(0xFF0284C7)
+        "open_hand" -> c.teal
+        "tendon_glide" -> c.success
+        else -> if (c.isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+    }
 }
 
 private fun formatForceVal(kg: Double, unit: String): String {
@@ -105,17 +113,19 @@ fun HangboardCoachScreen(
 ) {
     val c = LocalDeckColors.current
     val unit = state.settings.unit
+    val ft = remember(state.athlete.fingerTraining, state.athlete.bodyweightKg) {
+        HangboardEngine.normalizeFingerTraining(state.athlete.fingerTraining, state.athlete.bodyweightKg)
+    }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var confirmDiscardExit by remember { mutableStateOf(false) }
+    var showRehabDialog by remember { mutableStateOf(false) }
 
-    val closeScreenNow: () -> Unit = {
-        viewModel.closeModal()
-    }
+    val closeScreenNow: () -> Unit = { viewModel.closeModal() }
 
-    // Hide status & navigation bars in Landscape so the Beastmaker mount gets 100% full-bleed screen height
+    // Immersive full-bleed landscape when clipped into the Beastmaker mount
     DisposableEffect(isLandscape) {
         val window = (context as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -125,16 +135,11 @@ fun HangboardCoachScreen(
         } else {
             controller?.show(WindowInsetsCompat.Type.systemBars())
         }
-        onDispose {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-        }
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
-    // Turn off Motherboard LEDs when closing screen
     DisposableEffect(Unit) {
-        onDispose {
-            viewModel.motherboardBle.setLed("off")
-        }
+        onDispose { viewModel.motherboardBle.setLed("off") }
     }
 
     val mb by viewModel.motherboard.collectAsState()
@@ -143,14 +148,24 @@ fun HangboardCoachScreen(
     var pendingProtoSwitchId by remember { mutableStateOf<String?>(null) }
     var showDemoSlider by rememberSaveable { mutableStateOf(false) }
 
+    // Key plan regeneration cleanly on protocol + injury/belt config (not mid-session auto-tunes!)
+    val planKey = remember(selectedProtoId, ft.injuredHand, ft.injuredFinger, ft.hasWeightBelt, ft.rehabIntensityPct) {
+        "$selectedProtoId|${ft.injuredHand}|${ft.injuredFinger}|${ft.hasWeightBelt}|${ft.rehabIntensityPct}"
+    }
     val (proto, basePlan) = remember(state.athlete, selectedProtoId) {
         HangboardEngine.buildHangboardPlan(state.athlete, selectedProtoId)
     }
-    var intervals by remember(selectedProtoId) {
-        mutableStateOf(basePlan)
-    }
-    var stepIdx by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
-    var phase by rememberSaveable(selectedProtoId) { mutableStateOf("idle") } // "idle" | "prep" | "hang" | "rest" | "done"
+    var intervals by remember(planKey) { mutableStateOf(basePlan) }
+    var stepIdx by rememberSaveable(planKey) { mutableIntStateOf(0) }
+    var phase by rememberSaveable(planKey) { mutableStateOf("idle") } // "idle" | "prep" | "hang" | "rest" | "done"
+    var remainingSec by rememberSaveable(planKey) { mutableIntStateOf(0) }
+    var pausedPhase by rememberSaveable(planKey) { mutableStateOf<String?>(null) }
+    var pausedRemainingSec by rememberSaveable(planKey) { mutableIntStateOf(0) }
+    var repPeakKg by remember { mutableDoubleStateOf(0.0) }
+    var repSamplesSum by remember { mutableDoubleStateOf(0.0) }
+    var repSamplesCount by remember { mutableIntStateOf(0) }
+    var lastCompletedIdx by remember(planKey) { mutableIntStateOf(-1) }
+
     val onRequestClose: () -> Unit = {
         if (intervals.any { it.done } && phase != "done") {
             confirmDiscardExit = true
@@ -159,34 +174,39 @@ fun HangboardCoachScreen(
         }
     }
     BackHandler(onBack = onRequestClose)
-    var remainingSec by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
-    var pausedPhase by rememberSaveable(selectedProtoId) { mutableStateOf<String?>(null) }
-    var pausedRemainingSec by rememberSaveable(selectedProtoId) { mutableIntStateOf(0) }
-    var repPeakKg by remember { mutableDoubleStateOf(0.0) }
-    var repSamplesSum by remember { mutableDoubleStateOf(0.0) }
-    var repSamplesCount by remember { mutableIntStateOf(0) }
 
-    // Preserve completed reps when nudging -1kg / +1kg mid-session
-    LaunchedEffect(basePlan) {
-        intervals = intervals.mapIndexed { idx, existing ->
-            val updatedTemplate = basePlan.getOrNull(idx) ?: return@mapIndexed existing
-            if (existing.done) {
-                existing
-            } else {
-                existing.copy(
-                    targetKg = updatedTemplate.targetKg,
-                    minKg = updatedTemplate.minKg,
-                    maxKg = updatedTemplate.maxKg,
-                )
+    // Apply -1/+1 kg target offset nudges without clobbering completed reps or live auto-tune notes
+    LaunchedEffect(ft.targetOffsetKg) {
+        if (intervals.size == basePlan.size) {
+            intervals = intervals.mapIndexed { idx, existing ->
+                val updated = basePlan.getOrNull(idx) ?: return@mapIndexed existing
+                if (existing.done || existing.autoTuneNote.isNotBlank()) {
+                    existing
+                } else {
+                    existing.copy(
+                        targetKg = updated.targetKg,
+                        minKg = updated.minKg,
+                        maxKg = updated.maxKg,
+                        beltLoadKg = updated.beltLoadKg,
+                    )
+                }
             }
         }
     }
 
     val currentStep = intervals.getOrNull(stepIdx)
+    val prevStep = if (lastCompletedIdx >= 0) intervals.getOrNull(lastCompletedIdx) else null
+    val firstMainIdx = remember(intervals) {
+        intervals.indexOfFirst { it.kind == "work" || it.kind == "rehab" || it.kind == "test" }
+    }
+    val canSkipWarmup = currentStep != null &&
+        (currentStep.kind == "glide" || currentStep.kind == "warmup") &&
+        firstMainIdx > stepIdx &&
+        phase != "done"
 
-    // Sample live force & drive Motherboard onboard Green / Orange / Red LEDs while hanging
+    // Sample live force & drive Motherboard onboard Green / Orange / Red LEDs while pulling
     LaunchedEffect(mb.totalKg, phase, currentStep) {
-        if (phase == "hang" && currentStep != null) {
+        if (phase == "hang" && currentStep != null && currentStep.edgeMm > 0) {
             if (mb.totalKg > 0.5) {
                 repPeakKg = max(repPeakKg, mb.totalKg)
                 repSamplesSum += mb.totalKg
@@ -205,12 +225,11 @@ fun HangboardCoachScreen(
         }
     }
 
-    // Auto-start hang on sustained pull (>= 180ms debounce so chalking/brushing doesn't false-trigger).
-    // Keyed on the boolean `isAboveTrigger` (NOT raw 30 Hz `mb.totalKg`) so continuous force jitter
-    // never cancels the 180ms debounce timer!
-    val autoTriggerKg = currentStep?.let { max(7.0, it.minKg * 0.55) } ?: Double.MAX_VALUE
+    // Auto-start hang on sustained pull (>= 180ms debounce). Disabled on off-board tendon glides (edgeMm == 0).
+    val autoTriggerKg = currentStep?.takeIf { it.edgeMm > 0 }?.let { max(6.0, it.minKg * 0.55) } ?: Double.MAX_VALUE
     val isAboveTrigger = (phase == "idle" || phase == "prep") &&
         currentStep != null &&
+        currentStep.edgeMm > 0 &&
         mb.status != "disconnected" &&
         mb.totalKg >= autoTriggerKg
 
@@ -231,10 +250,7 @@ fun HangboardCoachScreen(
         }
     }
 
-    // 1s Interval Timer Loop:
-    // CRITICAL UX: As soon as a "hang" finishes, stepIdx advances IMMEDIATELY to the upcoming step
-    // while phase = "rest" (using the finished step's restSec) so the entire 20-90s rest period
-    // previews the upcoming grip, fingers, and hold (e.g. switching to Front-3 Drag)!
+    // 1s Interval Timer Loop + Immediate Pull-to-Pull Autoregulation on Hang Completion
     LaunchedEffect(phase, stepIdx) {
         while (phase == "prep" || phase == "hang" || phase == "rest") {
             delay(1000L)
@@ -258,13 +274,23 @@ fun HangboardCoachScreen(
                     "hang" -> {
                         val st = intervals.getOrNull(stepIdx) ?: break
                         viewModel.motherboardBle.setLed("off")
-                        // Only persist actual measured load-cell force (null when running timer-only without Motherboard)
-                        val mean = if (repSamplesCount > 0) repSamplesSum / repSamplesCount else null
-                        val peak = if (repPeakKg > 0.0) repPeakKg else null
-                        val updated = intervals.toMutableList().also {
+                        val mean = if (st.edgeMm > 0 && repSamplesCount > 0) repSamplesSum / repSamplesCount else null
+                        val peak = if (st.edgeMm > 0 && repPeakKg > 0.0) repPeakKg else null
+                        val withDone = intervals.toMutableList().also {
                             it[stepIdx] = st.copy(done = true, peakKg = peak, meanKg = mean)
                         }
+                        // Learn pull-to-pull from live Motherboard force (L & R independently!)
+                        val updated = HangboardEngine.autoregulateRemainingIntervals(
+                            intervals = withDone,
+                            completedIndex = stepIdx,
+                            isCalibrated1Arm = ft.calibrated1Arm,
+                            isCalibrated2Hand = ft.calibrated2Hand,
+                            bodyweightKg = state.athlete.bodyweightKg,
+                            hasWeightBelt = ft.hasWeightBelt,
+                        )
                         intervals = updated
+                        lastCompletedIdx = stepIdx
+
                         if (stepIdx < updated.lastIndex) {
                             val nextIdx = stepIdx + 1
                             val nextStep = updated[nextIdx]
@@ -299,7 +325,6 @@ fun HangboardCoachScreen(
                         }
                     }
                     "rest" -> {
-                        // stepIdx already points at the upcoming step!
                         if (stepIdx <= intervals.lastIndex) {
                             phase = "prep"
                             remainingSec = 3
@@ -312,7 +337,7 @@ fun HangboardCoachScreen(
         }
     }
 
-    // Detect whether the upcoming step requires changing grip, hold edge, or hand
+    // Crisp switch alert when changing grip, hold edge, or hand
     val switchBanner = remember(stepIdx, phase, intervals) {
         val cur = intervals.getOrNull(stepIdx)
         val prev = if (stepIdx > 0) intervals.getOrNull(stepIdx - 1) else null
@@ -321,17 +346,17 @@ fun HangboardCoachScreen(
         } else {
             when {
                 prev.gripType != cur.gripType -> {
-                    val detail = if (cur.gripType == "front3_drag") " · INDEX+MID+RING (DROP PINKY)" else ""
-                    "⇄ SWITCH GRIP NOW → ${cur.gripTitle}$detail"
+                    val detail = if (cur.gripType == "front3_drag") " · DROP PINKY" else ""
+                    "⇄ ${cur.gripTitle}$detail"
                 }
-                prev.edgeMm != cur.edgeMm -> "⇄ MOVE HANDS → ${cur.holdLabel}"
+                prev.edgeMm != cur.edgeMm -> "⇄ ${cur.holdLabel.uppercase()}"
                 prev.hand != cur.hand -> {
                     val handLbl = when (cur.hand) {
-                        "left" -> "LEFT HAND ONLY"
-                        "right" -> "RIGHT HAND ONLY"
+                        "left" -> "LEFT HAND"
+                        "right" -> "RIGHT HAND"
                         else -> "BOTH HANDS"
                     }
-                    "⇄ SWITCH HAND → $handLbl"
+                    "⇄ SWITCH TO $handLbl"
                 }
                 else -> null
             }
@@ -344,6 +369,9 @@ fun HangboardCoachScreen(
                 pendingProtoSwitchId = protoId
             } else {
                 selectedProtoId = protoId
+                if (protoId == "rehab_asymmetric" && ft.injuredHand == "none") {
+                    showRehabDialog = true
+                }
             }
         }
     }
@@ -358,8 +386,14 @@ fun HangboardCoachScreen(
         } else {
             pausedPhase = null
             pausedRemainingSec = 0
-            phase = "prep"
-            remainingSec = 3
+            // Tendon glides start immediately without 3s hangboard prep
+            if (currentStep?.edgeMm == 0) {
+                phase = "hang"
+                remainingSec = currentStep.hangSec
+            } else {
+                phase = "prep"
+                remainingSec = 3
+            }
         }
     }
     val onPause: () -> Unit = {
@@ -374,13 +408,22 @@ fun HangboardCoachScreen(
         viewModel.motherboardBle.setLed("off")
         pausedPhase = null
         pausedRemainingSec = 0
-        // Leave skipped rep unlogged (done = false, no fabricated targetKg) and advance cleanly
         if (stepIdx < intervals.lastIndex) {
             stepIdx += 1
             phase = if (phase == "idle") "idle" else "prep"
             remainingSec = if (phase == "prep") 3 else 0
         } else {
             phase = "done"
+            remainingSec = 0
+        }
+    }
+    val onSkipWarmup: () -> Unit = {
+        if (firstMainIdx > stepIdx) {
+            viewModel.motherboardBle.setLed("off")
+            pausedPhase = null
+            pausedRemainingSec = 0
+            stepIdx = firstMainIdx
+            phase = "idle"
             remainingSec = 0
         }
     }
@@ -392,6 +435,11 @@ fun HangboardCoachScreen(
         phase = "idle"
         remainingSec = 0
     }
+    val onLogRehabPain: (Int) -> Unit = { painScore ->
+        if (lastCompletedIdx >= 0) {
+            intervals = HangboardEngine.adjustRehabForPain(intervals, lastCompletedIdx, painScore)
+        }
+    }
 
     if (confirmDiscardExit) {
         AlertDialog(
@@ -400,7 +448,7 @@ fun HangboardCoachScreen(
             title = { Text("Discard unsaved session?", color = c.text, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Text(
-                    text = "You have ${intervals.count { it.done }} completed interval(s) in ${proto.shortLabel} that haven't been saved yet.",
+                    text = "${intervals.count { it.done }} completed interval(s) in ${proto.shortLabel} haven't been saved yet.",
                     color = c.textSecondary,
                     fontSize = 13.sp,
                 )
@@ -411,9 +459,7 @@ fun HangboardCoachScreen(
                         confirmDiscardExit = false
                         closeScreenNow()
                     },
-                ) {
-                    Text("Discard & Close", color = c.danger, fontWeight = FontWeight.ExtraBold)
-                }
+                ) { Text("Discard & Close", color = c.danger, fontWeight = FontWeight.ExtraBold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDiscardExit = false }) {
@@ -431,7 +477,7 @@ fun HangboardCoachScreen(
             title = { Text("Switch protocol?", color = c.text, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Text(
-                    text = "Switching to ${targetProto?.shortLabel ?: "another protocol"} will discard your ${intervals.count { it.done }} unsaved intervals from ${proto.shortLabel}.",
+                    text = "Switching to ${targetProto?.shortLabel ?: "another protocol"} will discard ${intervals.count { it.done }} unsaved interval(s).",
                     color = c.textSecondary,
                     fontSize = 13.sp,
                 )
@@ -441,11 +487,14 @@ fun HangboardCoachScreen(
                     onClick = {
                         val nextId = pendingProtoSwitchId
                         pendingProtoSwitchId = null
-                        if (nextId != null) selectedProtoId = nextId
+                        if (nextId != null) {
+                            selectedProtoId = nextId
+                            if (nextId == "rehab_asymmetric" && ft.injuredHand == "none") {
+                                showRehabDialog = true
+                            }
+                        }
                     },
-                ) {
-                    Text("Switch", color = c.danger, fontWeight = FontWeight.ExtraBold)
-                }
+                ) { Text("Switch", color = c.danger, fontWeight = FontWeight.ExtraBold) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingProtoSwitchId = null }) {
@@ -454,6 +503,24 @@ fun HangboardCoachScreen(
             },
         )
     }
+
+    if (showRehabDialog) {
+        FingerRehabConfigDialog(
+            ft = ft,
+            onDismiss = { showRehabDialog = false },
+            onSave = { hand, finger, pct ->
+                showRehabDialog = false
+                viewModel.setFingerInjuryConfig(hand, finger, pct)
+                if (hand != "none" && !intervals.any { it.done }) {
+                    selectedProtoId = "rehab_asymmetric"
+                } else if (hand == "none" && selectedProtoId == "rehab_asymmetric" && !intervals.any { it.done }) {
+                    selectedProtoId = "max_1arm"
+                }
+            },
+        )
+    }
+
+    val showPainPrompt = phase == "rest" && prevStep?.kind == "rehab"
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -464,10 +531,14 @@ fun HangboardCoachScreen(
             HangboardLandscapeCockpit(
                 fromSettings = fromSettings,
                 unit = unit,
+                ft = ft,
+                bodyweightKg = state.athlete.bodyweightKg,
                 proto = proto,
                 rec = rec,
                 selectedProtoId = selectedProtoId,
                 onSelectProto = onRequestSelectProto,
+                onOpenRehabConfig = { showRehabDialog = true },
+                onToggleWeightBelt = { viewModel.setHangboardWeightBelt(!ft.hasWeightBelt) },
                 intervals = intervals,
                 stepIdx = stepIdx,
                 currentStep = currentStep,
@@ -476,14 +547,17 @@ fun HangboardCoachScreen(
                 pausedRemainingSec = pausedRemainingSec,
                 remainingSec = remainingSec,
                 switchBanner = switchBanner,
+                canSkipWarmup = canSkipWarmup,
+                onSkipWarmup = onSkipWarmup,
+                showPainPrompt = showPainPrompt,
+                loggedPainScore = prevStep?.painScore,
+                onLogRehabPain = onLogRehabPain,
                 mb = mb,
                 showDemoSlider = showDemoSlider,
                 onToggleDemoSlider = {
                     val next = !showDemoSlider
                     showDemoSlider = next
-                    if (!next && mb.status == "simulating") {
-                        viewModel.motherboardBle.disconnect()
-                    }
+                    if (!next && mb.status == "simulating") viewModel.motherboardBle.disconnect()
                 },
                 onSimulatedForce = { viewModel.motherboardBle.setSimulatedForce(it) },
                 onConnectOrDisconnectBle = {
@@ -506,10 +580,14 @@ fun HangboardCoachScreen(
             HangboardPortraitFullScreen(
                 fromSettings = fromSettings,
                 unit = unit,
+                ft = ft,
+                bodyweightKg = state.athlete.bodyweightKg,
                 proto = proto,
                 rec = rec,
                 selectedProtoId = selectedProtoId,
                 onSelectProto = onRequestSelectProto,
+                onOpenRehabConfig = { showRehabDialog = true },
+                onToggleWeightBelt = { viewModel.setHangboardWeightBelt(!ft.hasWeightBelt) },
                 intervals = intervals,
                 stepIdx = stepIdx,
                 currentStep = currentStep,
@@ -518,14 +596,17 @@ fun HangboardCoachScreen(
                 pausedRemainingSec = pausedRemainingSec,
                 remainingSec = remainingSec,
                 switchBanner = switchBanner,
+                canSkipWarmup = canSkipWarmup,
+                onSkipWarmup = onSkipWarmup,
+                showPainPrompt = showPainPrompt,
+                loggedPainScore = prevStep?.painScore,
+                onLogRehabPain = onLogRehabPain,
                 mb = mb,
                 showDemoSlider = showDemoSlider,
                 onToggleDemoSlider = {
                     val next = !showDemoSlider
                     showDemoSlider = next
-                    if (!next && mb.status == "simulating") {
-                        viewModel.motherboardBle.disconnect()
-                    }
+                    if (!next && mb.status == "simulating") viewModel.motherboardBle.disconnect()
                 },
                 onSimulatedForce = { viewModel.motherboardBle.setSimulatedForce(it) },
                 onConnectOrDisconnectBle = {
@@ -549,17 +630,21 @@ fun HangboardCoachScreen(
 }
 
 // ============================================================================
-// FULL-SCREEN LANDSCAPE COCKPIT (Clipped into Beastmaker Mount)
+// CLEAN LANDSCAPE COCKPIT (Beastmaker 2000 Mount)
 // ============================================================================
 
 @Composable
 private fun HangboardLandscapeCockpit(
     fromSettings: Boolean,
     unit: String,
+    ft: FingerTrainingState,
+    bodyweightKg: Double,
     proto: HangboardProtocolSpec,
     rec: FingerRecommendation,
     selectedProtoId: String,
     onSelectProto: (String) -> Unit,
+    onOpenRehabConfig: () -> Unit,
+    onToggleWeightBelt: () -> Unit,
     intervals: List<HangboardInterval>,
     stepIdx: Int,
     currentStep: HangboardInterval?,
@@ -568,6 +653,11 @@ private fun HangboardLandscapeCockpit(
     pausedRemainingSec: Int,
     remainingSec: Int,
     switchBanner: String?,
+    canSkipWarmup: Boolean,
+    onSkipWarmup: () -> Unit,
+    showPainPrompt: Boolean,
+    loggedPainScore: Int?,
+    onLogRehabPain: (Int) -> Unit,
     mb: MotherboardSnapshot,
     showDemoSlider: Boolean,
     onToggleDemoSlider: () -> Unit,
@@ -583,7 +673,7 @@ private fun HangboardLandscapeCockpit(
     onClose: () -> Unit,
 ) {
     val c = LocalDeckColors.current
-    val gripColor = gripAccentColor(currentStep?.gripType ?: "half_crimp", c)
+    val gripColor = gripAccentColor(currentStep, c)
 
     Column(
         modifier = Modifier
@@ -592,11 +682,11 @@ private fun HangboardLandscapeCockpit(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Ultra-compact Landscape Top Bar (Close | Protocol Chips | Motherboard BLE Pill)
+        // Ultra-clean Top Bar: Close | Protocol Chips | Rehab Pill | Motherboard BLE
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Surface(
                 shape = CircleShape,
@@ -605,11 +695,11 @@ private fun HangboardLandscapeCockpit(
                 modifier = Modifier.clickable(onClick = onClose),
             ) {
                 Text(
-                    text = if (fromSettings) "‹ Settings" else "✕ Close",
+                    text = if (fromSettings) "‹ Back" else "✕",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = c.text,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
 
@@ -634,11 +724,13 @@ private fun HangboardLandscapeCockpit(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (selected) c.accent else c.textSecondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         )
                     }
                 }
             }
+
+            RehabQuickPill(ft = ft, onClick = onOpenRehabConfig)
 
             MotherboardCompactControls(
                 unit = unit,
@@ -655,39 +747,33 @@ private fun HangboardLandscapeCockpit(
                 text = mb.errorMessage,
                 fontSize = 11.sp,
                 color = c.warning,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        // Split 2-Column Cockpit: Left = Hand & BM2000 Board | Right = Giant Timer, Force & Controls
+        // Clean 2-Column Cockpit: Left = Unified Grip & BM2000 Card | Right = Timer, Force & Controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // LEFT PANE: Prominent Hand Position + 4-Finger Diagram + BM2000 20mm Inlay Board Schematic
             Column(
                 modifier = Modifier
-                    .weight(0.49f)
+                    .weight(0.47f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (switchBanner != null) {
                     GripSwitchAlertBanner(text = switchBanner, accentColor = gripColor)
                 }
 
                 if (currentStep != null && phase != "done") {
-                    HandPositionHeroCard(
+                    UnifiedGripAndBoardCard(
                         step = currentStep,
-                        phase = phase,
-                        gripColor = gripColor,
-                        compact = true,
-                    )
-                    BeastmakerHoldCard(
-                        step = currentStep,
+                        ft = ft,
                         gripColor = gripColor,
                         compact = true,
                     )
@@ -696,12 +782,11 @@ private fun HangboardLandscapeCockpit(
                 }
             }
 
-            // RIGHT PANE: Step Strip + Giant Timer + Target Force Zone + Action Buttons
             Column(
                 modifier = Modifier
-                    .weight(0.51f)
+                    .weight(0.53f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StepProgressHeaderRow(
                     intervals = intervals,
@@ -709,6 +794,8 @@ private fun HangboardLandscapeCockpit(
                     currentStep = currentStep,
                     phase = phase,
                     collagen = rec.collagen,
+                    canSkipWarmup = canSkipWarmup,
+                    onSkipWarmup = onSkipWarmup,
                     gripColor = gripColor,
                     onSelectStep = onSelectStep,
                 )
@@ -716,11 +803,18 @@ private fun HangboardLandscapeCockpit(
                 if (currentStep != null && phase != "done") {
                     TimerAndForceCockpitCard(
                         unit = unit,
+                        protoId = proto.id,
+                        ft = ft,
+                        bodyweightKg = bodyweightKg,
                         step = currentStep,
                         phase = phase,
                         pausedPhase = pausedPhase,
                         pausedRemainingSec = pausedRemainingSec,
                         remainingSec = remainingSec,
+                        showPainPrompt = showPainPrompt,
+                        loggedPainScore = loggedPainScore,
+                        onLogRehabPain = onLogRehabPain,
+                        onToggleWeightBelt = onToggleWeightBelt,
                         mb = mb,
                         gripColor = gripColor,
                         showDemoSlider = showDemoSlider,
@@ -749,17 +843,21 @@ private fun HangboardLandscapeCockpit(
 }
 
 // ============================================================================
-// FULL-SCREEN PORTRAIT LAYOUT
+// CLEAN FULL-SCREEN PORTRAIT LAYOUT
 // ============================================================================
 
 @Composable
 private fun HangboardPortraitFullScreen(
     fromSettings: Boolean,
     unit: String,
+    ft: FingerTrainingState,
+    bodyweightKg: Double,
     proto: HangboardProtocolSpec,
     rec: FingerRecommendation,
     selectedProtoId: String,
     onSelectProto: (String) -> Unit,
+    onOpenRehabConfig: () -> Unit,
+    onToggleWeightBelt: () -> Unit,
     intervals: List<HangboardInterval>,
     stepIdx: Int,
     currentStep: HangboardInterval?,
@@ -768,6 +866,11 @@ private fun HangboardPortraitFullScreen(
     pausedRemainingSec: Int,
     remainingSec: Int,
     switchBanner: String?,
+    canSkipWarmup: Boolean,
+    onSkipWarmup: () -> Unit,
+    showPainPrompt: Boolean,
+    loggedPainScore: Int?,
+    onLogRehabPain: (Int) -> Unit,
     mb: MotherboardSnapshot,
     showDemoSlider: Boolean,
     onToggleDemoSlider: () -> Unit,
@@ -783,7 +886,7 @@ private fun HangboardPortraitFullScreen(
     onClose: () -> Unit,
 ) {
     val c = LocalDeckColors.current
-    val gripColor = gripAccentColor(currentStep?.gripType ?: "half_crimp", c)
+    val gripColor = gripAccentColor(currentStep, c)
 
     Column(
         modifier = Modifier
@@ -791,7 +894,7 @@ private fun HangboardPortraitFullScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Portrait Top Bar
         Row(
@@ -799,44 +902,29 @@ private fun HangboardPortraitFullScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                shape = CircleShape,
+                color = c.surface2,
+                border = BorderStroke(1.dp, c.borderStrong),
+                modifier = Modifier.clickable(onClick = onClose),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.surface2,
-                    border = BorderStroke(1.dp, c.borderStrong),
-                    modifier = Modifier.clickable(onClick = onClose),
-                ) {
-                    Text(
-                        text = if (fromSettings) "‹ Settings" else "✕ Close",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = c.text,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Beastmaker 2000",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp,
-                        color = c.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "Rotate landscape in mount",
-                        fontSize = 11.sp,
-                        color = c.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = if (fromSettings) "‹ Back" else "✕ Close",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = c.text,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
             }
-
+            Text(
+                text = "BM2000",
+                fontWeight = FontWeight.Black,
+                fontSize = 15.sp,
+                color = c.text,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+            RehabQuickPill(ft = ft, onClick = onOpenRehabConfig)
             MotherboardCompactControls(
                 unit = unit,
                 mb = mb,
@@ -847,15 +935,14 @@ private fun HangboardPortraitFullScreen(
             )
         }
 
-        // Scrollable Portrait Content
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Protocol selector row
+            // Protocol Chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -876,22 +963,23 @@ private fun HangboardPortraitFullScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (selected) c.accent else c.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                         )
                     }
                 }
             }
 
-            val colMsg = if (rec.collagen.ready) {
-                "✓ Collagen window ready · ${rec.reason}"
-            } else {
-                "⏳ Collagen refractory window: ${rec.collagen.hoursRemaining}h remaining until full 6h reset"
-            }
+            // Single concise status line
             Text(
-                text = colMsg,
-                fontSize = 12.sp,
+                text = if (rec.collagen.ready) {
+                    "✓ ${rec.reason}"
+                } else {
+                    "⏳ ${rec.collagen.hoursRemaining}h to 6h collagen reset · ${rec.reason}"
+                },
+                fontSize = 11.sp,
                 color = if (rec.collagen.ready) c.success else c.warning,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
             )
 
             StepProgressHeaderRow(
@@ -900,6 +988,8 @@ private fun HangboardPortraitFullScreen(
                 currentStep = currentStep,
                 phase = phase,
                 collagen = null,
+                canSkipWarmup = canSkipWarmup,
+                onSkipWarmup = onSkipWarmup,
                 gripColor = gripColor,
                 onSelectStep = onSelectStep,
             )
@@ -909,26 +999,27 @@ private fun HangboardPortraitFullScreen(
             }
 
             if (currentStep != null && phase != "done") {
-                HandPositionHeroCard(
+                UnifiedGripAndBoardCard(
                     step = currentStep,
-                    phase = phase,
-                    gripColor = gripColor,
-                    compact = false,
-                )
-
-                BeastmakerHoldCard(
-                    step = currentStep,
+                    ft = ft,
                     gripColor = gripColor,
                     compact = false,
                 )
 
                 TimerAndForceCockpitCard(
                     unit = unit,
+                    protoId = proto.id,
+                    ft = ft,
+                    bodyweightKg = bodyweightKg,
                     step = currentStep,
                     phase = phase,
                     pausedPhase = pausedPhase,
                     pausedRemainingSec = pausedRemainingSec,
                     remainingSec = remainingSec,
+                    showPainPrompt = showPainPrompt,
+                    loggedPainScore = loggedPainScore,
+                    onLogRehabPain = onLogRehabPain,
+                    onToggleWeightBelt = onToggleWeightBelt,
                     mb = mb,
                     gripColor = gripColor,
                     showDemoSlider = showDemoSlider,
@@ -946,7 +1037,6 @@ private fun HangboardPortraitFullScreen(
             }
         }
 
-        // Pinned Portrait Bottom Controls
         HangboardActionButtonsRow(
             phase = phase,
             pausedPhase = pausedPhase,
@@ -961,8 +1051,38 @@ private fun HangboardPortraitFullScreen(
 }
 
 // ============================================================================
-// SHARED VISUAL BUILDING BLOCKS
+// SHARED CLEAN BUILDING BLOCKS
 // ============================================================================
+
+@Composable
+private fun RehabQuickPill(
+    ft: FingerTrainingState,
+    onClick: () -> Unit,
+) {
+    val c = LocalDeckColors.current
+    val active = ft.injuredHand != "none"
+    val label = if (active) {
+        val h = if (ft.injuredHand == "left") "L" else "R"
+        val f = if (ft.injuredFinger != "none") "·${ft.injuredFinger.take(3).replaceFirstChar { it.uppercase() }}" else ""
+        "🩹 $h$f ${(ft.rehabIntensityPct * 100).roundToInt()}%"
+    } else {
+        "🩹 Rehab"
+    }
+    Surface(
+        shape = CircleShape,
+        color = if (active) c.tealSoft else c.surface2,
+        border = BorderStroke(1.dp, if (active) c.teal else c.border),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) c.teal else c.textSecondary,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+        )
+    }
+}
 
 @Composable
 private fun MotherboardCompactControls(
@@ -987,7 +1107,7 @@ private fun MotherboardCompactControls(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.text,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 )
             }
         } else {
@@ -998,24 +1118,23 @@ private fun MotherboardCompactControls(
                 modifier = Modifier.clickable(onClick = onToggleDemoSlider),
             ) {
                 Text(
-                    text = "Demo",
+                    text = "Sim",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (showDemoSlider) c.warning else c.textMuted,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                 )
             }
         }
 
         val connected = mb.status == "connected"
         val connecting = mb.status == "connecting"
-        val batt = mb.batteryPct?.let { " $it%" }.orEmpty()
         val unitLbl = if (unit == "lb") "lb" else "kg"
         val label = when {
-            connected -> "● BLE ${formatForceVal(mb.totalKg, unit)}$unitLbl$batt"
-            connecting -> "◌ Scanning…"
-            mb.status == "simulating" -> "● Sim ${formatForceVal(mb.totalKg, unit)}$unitLbl"
-            else -> "Pair Motherboard"
+            connected -> "● ${formatForceVal(mb.totalKg, unit)}$unitLbl"
+            connecting -> "◌ BLE…"
+            mb.status == "simulating" -> "● ${formatForceVal(mb.totalKg, unit)}$unitLbl"
+            else -> "Pair BLE"
         }
         Surface(
             shape = CircleShape,
@@ -1029,7 +1148,7 @@ private fun MotherboardCompactControls(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = if (connected) c.success else c.text,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             )
         }
     }
@@ -1042,117 +1161,184 @@ private fun GripSwitchAlertBanner(
 ) {
     val c = LocalDeckColors.current
     Surface(
-        shape = RoundedCornerShape(11.dp),
+        shape = RoundedCornerShape(10.dp),
         color = accentColor.copy(alpha = if (c.isDark) 0.24f else 0.16f),
         border = BorderStroke(2.dp, accentColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
             text = text,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Black,
             color = if (c.isDark) c.text else accentColor,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
 }
 
+/**
+ * Clean, unified Grip + Hand + Accurate Beastmaker 2000 Hold Card (zero clutter / zero debug notes).
+ */
 @Composable
-private fun HandPositionHeroCard(
+private fun UnifiedGripAndBoardCard(
     step: HangboardInterval,
-    phase: String,
+    ft: FingerTrainingState,
     gripColor: Color,
     compact: Boolean,
 ) {
     val c = LocalDeckColors.current
-    val handBadge = when (step.hand) {
-        "left" -> "LEFT HAND ONLY"
-        "right" -> "RIGHT HAND ONLY"
+    val handBadge = when {
+        step.edgeMm == 0 -> "HANDS FREE"
+        step.hand == "left" -> "LEFT HAND"
+        step.hand == "right" -> "RIGHT HAND"
         else -> "BOTH HANDS"
     }
-    val postureRoleLabel = when (phase) {
-        "rest" -> "UP NEXT · SET UP GRIP"
-        "prep" -> "GET SET ON HOLDS"
-        "hang" -> "ACTIVE GRIP POSITION"
-        else -> "HAND POSITION"
+    val kindBadge = when (step.kind) {
+        "glide" -> "WARM-UP"
+        "warmup" -> "WARM-UP"
+        "rehab" -> "REHAB · ≤3/10 PAIN"
+        "test" -> "MAX TEST"
+        else -> "WORK"
+    }
+    val injuredIdx = if (ft.injuredHand != "none" && (step.hand == "both" || step.hand == ft.injuredHand)) {
+        when (ft.injuredFinger) {
+            "index" -> 0
+            "middle" -> 1
+            "ring" -> 2
+            "pinky" -> 3
+            else -> -1
+        }
+    } else {
+        -1
     }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = c.surface1,
-        border = BorderStroke(2.dp, gripColor.copy(alpha = 0.85f)),
+        border = BorderStroke(1.5.dp, gripColor.copy(alpha = 0.8f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 11.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (compact) 9.dp else 11.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp),
         ) {
+            // Top badges row: Mode | Hand
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = postureRoleLabel,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = gripColor,
-                    letterSpacing = 0.6.sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (step.gripType == "half_crimp") {
-                        Surface(
-                            shape = CircleShape,
-                            color = c.surface3,
-                        ) {
-                            Text(
-                                text = "THUMB OFF",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = c.textSecondary,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (step.hand == "both") c.surface3 else gripColor.copy(alpha = 0.22f),
-                        border = BorderStroke(1.dp, if (step.hand == "both") c.borderStrong else gripColor),
-                    ) {
-                        Text(
-                            text = handBadge,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (step.hand == "both") c.text else gripColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
+                Surface(
+                    shape = CircleShape,
+                    color = gripColor.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        text = kindBadge,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        color = gripColor,
+                        letterSpacing = 0.4.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (step.hand == "both" || step.edgeMm == 0) c.surface3 else gripColor.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, if (step.hand == "both" || step.edgeMm == 0) c.borderStrong else gripColor),
+                ) {
+                    Text(
+                        text = handBadge,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (step.hand == "both" || step.edgeMm == 0) c.text else gripColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                    )
                 }
             }
 
+            // Hero Grip Title
             Text(
                 text = step.gripTitle,
-                fontSize = if (compact) 20.sp else 23.sp,
+                fontSize = if (compact) 21.sp else 23.sp,
                 fontWeight = FontWeight.Black,
                 color = gripColor,
                 lineHeight = if (compact) 23.sp else 26.sp,
             )
 
-            Text(
-                text = step.fingersSubtitle,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.text,
-            )
+            // Either Tendon-Glide visual strip (edgeMm == 0) OR 4-Finger Diagram + BM2000 Hold Strip
+            if (step.edgeMm == 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("1. OPEN" to "Straight fingers", "2. HOOK" to "Bend tips only", "3. FIST" to "Soft full curl").forEach { (title, sub) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surface2,
+                            border = BorderStroke(1.dp, gripColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(title, fontSize = 11.sp, fontWeight = FontWeight.Black, color = gripColor)
+                                Text(sub, fontSize = 10.sp, color = c.textSecondary, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+            } else {
+                FingerPositionDiagram(
+                    activeFingers = step.activeFingers,
+                    gripType = step.gripType,
+                    injuredFingerIdx = injuredIdx,
+                    gripColor = gripColor,
+                    capsuleHeight = if (compact) 46.dp else 54.dp,
+                )
 
-            FingerPositionDiagram(
-                activeFingers = step.activeFingers,
-                gripType = step.gripType,
-                gripColor = gripColor,
-                capsuleHeight = if (compact) 50.dp else 60.dp,
-            )
+                // Clean inline Beastmaker 2000 hold strip (zero redundant prose!)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surface2)
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Beastmaker2000BoardCanvas(
+                        edgeMm = step.edgeMm,
+                        hand = step.hand,
+                        accentColor = gripColor,
+                        isDark = c.isDark,
+                        modifier = Modifier
+                            .width(if (compact) 118.dp else 132.dp)
+                            .height(if (compact) 56.dp else 64.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = step.holdLabel,
+                            fontSize = if (compact) 13.sp else 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.text,
+                            maxLines = 2,
+                        )
+                        Text(
+                            text = step.fingersSubtitle,
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1161,14 +1347,14 @@ private fun HandPositionHeroCard(
 private fun FingerPositionDiagram(
     activeFingers: List<Boolean>,
     gripType: String,
+    injuredFingerIdx: Int,
     gripColor: Color,
     capsuleHeight: Dp,
 ) {
     val c = LocalDeckColors.current
     val names = listOf("INDEX", "MIDDLE", "RING", "PINKY")
     val jointTag = when (gripType) {
-        "front3_drag" -> "OPEN"
-        "jug_warmup" -> "JUG"
+        "front3_drag", "open_hand" -> "OPEN"
         else -> "90° PIP"
     }
 
@@ -1179,18 +1365,27 @@ private fun FingerPositionDiagram(
     ) {
         names.forEachIndexed { i, fingerName ->
             val isOn = activeFingers.getOrElse(i) { true }
+            val isInjured = i == injuredFingerIdx
+            val borderColor = when {
+                isInjured -> c.warning
+                isOn -> gripColor
+                else -> c.danger.copy(alpha = 0.55f)
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(capsuleHeight)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (isOn) gripColor.copy(alpha = if (c.isDark) 0.20f else 0.14f)
-                        else c.surface3.copy(alpha = 0.40f),
+                        when {
+                            isInjured -> c.warningSoft
+                            isOn -> gripColor.copy(alpha = if (c.isDark) 0.20f else 0.14f)
+                            else -> c.surface3.copy(alpha = 0.40f)
+                        },
                     )
                     .border(
-                        width = if (isOn) 2.dp else 1.dp,
-                        color = if (isOn) gripColor else c.danger.copy(alpha = 0.55f),
+                        width = if (isOn || isInjured) 2.dp else 1.dp,
+                        color = borderColor,
                         shape = RoundedCornerShape(10.dp),
                     ),
             ) {
@@ -1202,10 +1397,18 @@ private fun FingerPositionDiagram(
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = if (isOn) jointTag else "OFF HOLD",
+                        text = when {
+                            isInjured -> "🩹 EASY"
+                            isOn -> jointTag
+                            else -> "OFF"
+                        },
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (isOn) gripColor else c.danger,
+                        color = when {
+                            isInjured -> c.warning
+                            isOn -> gripColor
+                            else -> c.danger
+                        },
                         maxLines = 1,
                     )
                     Text(
@@ -1221,7 +1424,7 @@ private fun FingerPositionDiagram(
                                 .fillMaxWidth(0.76f)
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(gripColor),
+                                .background(if (isInjured) c.warning else gripColor),
                         )
                     } else {
                         Text(
@@ -1238,76 +1441,11 @@ private fun FingerPositionDiagram(
     }
 }
 
-@Composable
-private fun BeastmakerHoldCard(
-    step: HangboardInterval,
-    gripColor: Color,
-    compact: Boolean,
-) {
-    val c = LocalDeckColors.current
-    val holdDetail = when (step.edgeMm) {
-        20 -> "Middle-outer deep 4-finger pockets w/ 20mm inlays (lower edge = 14mm)"
-        14 -> "Bottom-outer small 14mm 4-finger edges (below big side pockets)"
-        else -> "Top-outer 35mm jugs for relaxed warm-up pulls"
-    }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = c.surface1,
-        border = BorderStroke(1.dp, c.borderStrong),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = if (compact) 7.dp else 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Beastmaker2000BoardCanvas(
-                edgeMm = step.edgeMm,
-                hand = step.hand,
-                accentColor = gripColor,
-                isDark = c.isDark,
-                modifier = Modifier
-                    .width(if (compact) 136.dp else 152.dp)
-                    .height(if (compact) 68.dp else 78.dp),
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = "BEASTMAKER 2000 HOLD",
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = c.textMuted,
-                    letterSpacing = 0.5.sp,
-                )
-                Text(
-                    text = step.holdLabel,
-                    fontSize = if (compact) 13.sp else 14.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = c.text,
-                    lineHeight = 17.sp,
-                )
-                Text(
-                    text = holdDetail,
-                    fontSize = 11.sp,
-                    color = c.textSecondary,
-                    lineHeight = 14.sp,
-                )
-            }
-        }
-    }
-}
-
 /**
- * Schematic front view of the Beastmaker 2000 hangboard:
- * - Top row: Top Outer 35mm Jugs (L & R) + 45°/35°/20° center slopers
- * - Middle row: Big Side 4-Finger Pockets (L & R) with 20mm wooden inlay reducers + inner 2-finger pockets
- * - Bottom row: Lower Outer 14mm Small Edges (L & R) + inner small pockets
+ * Accurate front schematic of the real Beastmaker 2000 (NO top jugs!):
+ * - Top row: Angled 45° outer slopers, 35° mid slopers, 20° inner slopers + small central mouth incut
+ * - Middle row: Outer deep 4-finger Side Pockets (with 20mm wooden inlay reducers), inner 2/3-finger pockets & 22mm center edge
+ * - Bottom row: Outer 14mm small 4-finger edges, inner 2-finger pockets & monos
  */
 @Composable
 private fun Beastmaker2000BoardCanvas(
@@ -1319,6 +1457,7 @@ private fun Beastmaker2000BoardCanvas(
 ) {
     val woodFill = if (isDark) Color(0xFF3A2C20) else Color(0xFFD9C3A5)
     val woodBorder = if (isDark) Color(0xFF6E553F) else Color(0xFF9C7B59)
+    val sloperShade = if (isDark) Color(0xFF2B2017) else Color(0xFFC2A684)
     val slotFill = if (isDark) Color(0xFF1D1610) else Color(0xFF8C7258)
     val inlayFill = if (isDark) Color(0xFF8B6843) else Color(0xFFEADBC4)
 
@@ -1331,13 +1470,8 @@ private fun Beastmaker2000BoardCanvas(
         val boardR = CornerRadius(w * 0.08f, w * 0.08f)
         val slotR = CornerRadius(w * 0.03f, w * 0.03f)
 
-        // Outer wooden BM2000 board body
-        drawRoundRect(
-            color = woodFill,
-            topLeft = Offset.Zero,
-            size = Size(w, h),
-            cornerRadius = boardR,
-        )
+        // Outer BM2000 sloped-top wooden silhouette
+        drawRoundRect(color = woodFill, topLeft = Offset.Zero, size = Size(w, h), cornerRadius = boardR)
         drawRoundRect(
             color = woodBorder,
             topLeft = Offset(1f, 1f),
@@ -1363,7 +1497,6 @@ private fun Beastmaker2000BoardCanvas(
                     cornerRadius = slotR,
                     style = Stroke(width = 2.6f),
                 )
-                // Glowing active bottom lip where fingers pull
                 drawLine(
                     color = accentColor,
                     start = Offset(tl.x + 3f, tl.y + sz.height - 1.5f),
@@ -1373,25 +1506,31 @@ private fun Beastmaker2000BoardCanvas(
             }
         }
 
-        // 1. TOP ROW: Top Outer Jugs (35mm) + Center Slopers
-        drawHoldSlot(0.06f, 0.10f, 0.22f, 0.16f, active = edgeMm == 35 && leftActive)
-        drawHoldSlot(0.32f, 0.11f, 0.11f, 0.13f, active = false)
-        drawHoldSlot(0.45f, 0.10f, 0.10f, 0.14f, active = false)
-        drawHoldSlot(0.57f, 0.11f, 0.11f, 0.13f, active = false)
-        drawHoldSlot(0.72f, 0.10f, 0.22f, 0.16f, active = edgeMm == 35 && rightActive)
+        // 1. TOP ROW: Real BM2000 angled 45° / 35° / 20° slopers (NO jugs!) + small center mouth
+        val leftSloper = Path().apply {
+            moveTo(w * 0.05f, h * 0.24f)
+            lineTo(w * 0.16f, h * 0.06f)
+            lineTo(w * 0.39f, h * 0.06f)
+            lineTo(w * 0.39f, h * 0.22f)
+            close()
+        }
+        val rightSloper = Path().apply {
+            moveTo(w * 0.95f, h * 0.24f)
+            lineTo(w * 0.84f, h * 0.06f)
+            lineTo(w * 0.61f, h * 0.06f)
+            lineTo(w * 0.61f, h * 0.22f)
+            close()
+        }
+        drawPath(leftSloper, color = sloperShade)
+        drawPath(rightSloper, color = sloperShade)
+        // Small center mouth incut
+        drawHoldSlot(0.43f, 0.08f, 0.14f, 0.13f, active = false)
 
-        // 2. MIDDLE ROW: Big Outer Side 4-Finger Pockets + 20mm Inlays!
+        // 2. MIDDLE ROW: Big Outer Side 4-Finger Pockets (with 20mm wooden inlays) + inner pockets
         fun drawSidePocketWith20mmInlay(xFrac: Float, active: Boolean) {
-            val tl = Offset(w * xFrac, h * 0.35f)
-            val sz = Size(w * 0.24f, h * 0.29f)
-            // Deep native pocket recess
-            drawRoundRect(
-                color = slotFill,
-                topLeft = tl,
-                size = sz,
-                cornerRadius = slotR,
-            )
-            // Wooden 20mm inlay block inserted into pocket depth (upper half of pocket)
+            val tl = Offset(w * xFrac, h * 0.33f)
+            val sz = Size(w * 0.24f, h * 0.30f)
+            drawRoundRect(color = slotFill, topLeft = tl, size = sz, cornerRadius = slotR)
             val inlaySz = Size(sz.width - 4f, sz.height * 0.42f)
             drawRoundRect(
                 color = if (active) accentColor.copy(alpha = 0.50f) else inlayFill,
@@ -1400,20 +1539,8 @@ private fun Beastmaker2000BoardCanvas(
                 cornerRadius = CornerRadius(w * 0.02f, w * 0.02f),
             )
             if (active) {
-                // Highlight active 20mm reduced pocket & bottom pull lip
-                drawRoundRect(
-                    color = accentColor.copy(alpha = 0.26f),
-                    topLeft = tl,
-                    size = sz,
-                    cornerRadius = slotR,
-                )
-                drawRoundRect(
-                    color = accentColor,
-                    topLeft = tl,
-                    size = sz,
-                    cornerRadius = slotR,
-                    style = Stroke(width = 3f),
-                )
+                drawRoundRect(color = accentColor.copy(alpha = 0.26f), topLeft = tl, size = sz, cornerRadius = slotR)
+                drawRoundRect(color = accentColor, topLeft = tl, size = sz, cornerRadius = slotR, style = Stroke(width = 3f))
                 drawLine(
                     color = accentColor,
                     start = Offset(tl.x + 3f, tl.y + sz.height - 1.5f),
@@ -1424,18 +1551,17 @@ private fun Beastmaker2000BoardCanvas(
         }
 
         drawSidePocketWith20mmInlay(0.06f, active = edgeMm == 20 && leftActive)
-        // Inner 2-finger & center pockets
-        drawHoldSlot(0.34f, 0.40f, 0.09f, 0.20f, active = false)
-        drawHoldSlot(0.46f, 0.42f, 0.08f, 0.18f, active = false)
-        drawHoldSlot(0.57f, 0.40f, 0.09f, 0.20f, active = false)
+        drawHoldSlot(0.34f, 0.39f, 0.08f, 0.20f, active = false)
+        drawHoldSlot(0.44f, 0.38f, 0.12f, 0.17f, active = false)
+        drawHoldSlot(0.58f, 0.39f, 0.08f, 0.20f, active = false)
         drawSidePocketWith20mmInlay(0.70f, active = edgeMm == 20 && rightActive)
 
-        // 3. BOTTOM ROW: Lower Outer 14mm Small Edges (distinctly below the Big Side Pockets!)
-        drawHoldSlot(0.07f, 0.75f, 0.22f, 0.13f, active = edgeMm == 14 && leftActive)
-        drawHoldSlot(0.34f, 0.76f, 0.09f, 0.12f, active = false)
-        drawHoldSlot(0.46f, 0.76f, 0.08f, 0.12f, active = false)
-        drawHoldSlot(0.57f, 0.76f, 0.09f, 0.12f, active = false)
-        drawHoldSlot(0.71f, 0.75f, 0.22f, 0.13f, active = edgeMm == 14 && rightActive)
+        // 3. BOTTOM ROW: Lower Outer 14mm Small Edges + inner pockets & monos
+        drawHoldSlot(0.07f, 0.74f, 0.22f, 0.14f, active = edgeMm == 14 && leftActive)
+        drawHoldSlot(0.34f, 0.75f, 0.08f, 0.12f, active = false)
+        drawHoldSlot(0.45f, 0.75f, 0.10f, 0.12f, active = false)
+        drawHoldSlot(0.58f, 0.75f, 0.08f, 0.12f, active = false)
+        drawHoldSlot(0.71f, 0.74f, 0.22f, 0.14f, active = edgeMm == 14 && rightActive)
     }
 }
 
@@ -1446,17 +1572,19 @@ private fun StepProgressHeaderRow(
     currentStep: HangboardInterval?,
     phase: String,
     collagen: CollagenStatus?,
+    canSkipWarmup: Boolean,
+    onSkipWarmup: () -> Unit,
     gripColor: Color,
     onSelectStep: (Int) -> Unit,
 ) {
     val c = LocalDeckColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val prefix = if (phase == "rest") "UP NEXT · " else ""
+            val prefix = if (phase == "rest") "NEXT · " else ""
             val stepText = if (currentStep != null && phase != "done") {
                 "$prefix${currentStep.blockLabel} (${stepIdx + 1}/${intervals.size})"
             } else {
@@ -1465,43 +1593,63 @@ private fun StepProgressHeaderRow(
             Text(
                 text = stepText,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 color = gripColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            if (collagen != null) {
+            if (canSkipWarmup) {
+                Surface(
+                    shape = CircleShape,
+                    color = c.surface2,
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier.clickable(onClick = onSkipWarmup),
+                ) {
+                    Text(
+                        text = "Skip Warm-up ›",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            } else if (collagen != null) {
                 Text(
-                    text = if (collagen.ready) "✓ 6h Collagen Ready" else "⏳ ${collagen.hoursRemaining}h to 6h reset",
-                    fontSize = 11.sp,
+                    text = if (collagen.ready) "✓ 6h Ready" else "⏳ ${collagen.hoursRemaining}h",
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (collagen.ready) c.success else c.warning,
                 )
             }
         }
 
-        // Segmented Step Bars (wrapped in tall 28dp hit target for chalky fingers)
+        // Segmented Step Bars (tall 24dp hit targets; warm-ups subtly thinner than main work/rehab bars)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             intervals.forEachIndexed { idx, item ->
-                val itemAccent = gripAccentColor(item.gripType, c)
+                val itemAccent = gripAccentColor(item, c)
+                val isWarmup = item.kind == "glide" || item.kind == "warmup"
                 val segColor = when {
                     item.done -> c.success
                     idx == stepIdx && phase != "done" -> itemAccent
-                    else -> itemAccent.copy(alpha = 0.22f)
+                    isWarmup -> c.textMuted.copy(alpha = 0.28f)
+                    else -> itemAccent.copy(alpha = 0.24f)
                 }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(28.dp)
+                        .height(22.dp)
                         .clickable { onSelectStep(idx) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(8.dp)
+                            .height(if (isWarmup) 5.dp else 8.dp)
                             .clip(CircleShape)
                             .background(segColor),
                     )
@@ -1514,11 +1662,18 @@ private fun StepProgressHeaderRow(
 @Composable
 private fun TimerAndForceCockpitCard(
     unit: String,
+    protoId: String,
+    ft: FingerTrainingState,
+    bodyweightKg: Double,
     step: HangboardInterval,
     phase: String,
     pausedPhase: String?,
     pausedRemainingSec: Int,
     remainingSec: Int,
+    showPainPrompt: Boolean,
+    loggedPainScore: Int?,
+    onLogRehabPain: (Int) -> Unit,
+    onToggleWeightBelt: () -> Unit,
     mb: MotherboardSnapshot,
     gripColor: Color,
     showDemoSlider: Boolean,
@@ -1529,8 +1684,9 @@ private fun TimerAndForceCockpitCard(
 ) {
     val c = LocalDeckColors.current
     val unitLbl = if (unit == "lb") "lb" else "kg"
-    val inZone = mb.totalKg >= step.minKg && (step.uncappedTop || mb.totalKg <= step.maxKg)
-    val overZone = !step.uncappedTop && mb.totalKg > step.maxKg
+    val isGlide = step.edgeMm == 0
+    val inZone = !isGlide && mb.totalKg >= step.minKg && (step.uncappedTop || mb.totalKg <= step.maxKg)
+    val overZone = !isGlide && !step.uncappedTop && mb.totalKg > step.maxKg
     val cardBorder = when {
         phase == "hang" && overZone -> c.danger
         phase == "hang" -> c.success
@@ -1540,17 +1696,17 @@ private fun TimerAndForceCockpitCard(
 
     val isPaused = phase == "idle" && pausedPhase != null && pausedRemainingSec > 0
     val phaseBadgeText = when {
-        isPaused && pausedPhase == "rest" -> "PAUSED REST"
-        isPaused && pausedPhase == "hang" -> "PAUSED PULL"
         isPaused -> "PAUSED"
         phase == "prep" -> "GET SET"
-        phase == "hang" -> "PULL / HOLD"
-        phase == "rest" -> "REST · UP NEXT"
+        phase == "hang" && isGlide -> "GLIDE / PUMP"
+        phase == "hang" && step.kind == "rehab" -> "3LD REHAB HOLD"
+        phase == "hang" -> "PULL"
+        phase == "rest" -> "REST"
         else -> "READY"
     }
     val phaseColor = when {
         isPaused -> c.warning
-        phase == "hang" -> c.success
+        phase == "hang" -> if (step.kind == "rehab") c.teal else c.success
         phase == "prep" -> c.warning
         phase == "rest" -> gripColor
         else -> c.textSecondary
@@ -1560,9 +1716,10 @@ private fun TimerAndForceCockpitCard(
         phase == "prep" || phase == "hang" || phase == "rest" -> "${remainingSec}s"
         else -> "${step.hangSec}s"
     }
+    val showBeltToggle = protoId == "max_2hand" && (ft.mvc2Hand20mmKg * 0.88 >= bodyweightKg * 0.94 || ft.hasWeightBelt)
 
     Surface(
-        shape = RoundedCornerShape(15.dp),
+        shape = RoundedCornerShape(14.dp),
         color = c.surface1,
         border = BorderStroke(if (phase == "hang") 2.dp else 1.dp, cardBorder),
         modifier = modifier,
@@ -1571,10 +1728,10 @@ private fun TimerAndForceCockpitCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                .padding(horizontal = 13.dp, vertical = if (landscape) 9.dp else 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 12.dp, vertical = if (landscape) 8.dp else 11.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Giant Countdown + Target / Live Force Row
+            // Giant Countdown + Target/Force Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1590,116 +1747,204 @@ private fun TimerAndForceCockpitCard(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
                             color = phaseColor,
-                            letterSpacing = 0.6.sp,
+                            letterSpacing = 0.5.sp,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                     Text(
                         text = timerDisplay,
                         style = TabularMonoStyle,
-                        fontSize = if (landscape) 50.sp else 54.sp,
+                        fontSize = if (landscape) 46.sp else 52.sp,
                         fontWeight = FontWeight.Black,
-                        color = if (phase == "hang") c.success else c.text,
-                        lineHeight = if (landscape) 54.sp else 58.sp,
+                        color = if (phase == "hang") phaseColor else c.text,
+                        lineHeight = if (landscape) 50.sp else 56.sp,
                     )
                     if (phase == "idle") {
                         Text(
-                            text = "${step.hangSec}s pull · ${step.restSec}s rest",
+                            text = "${step.hangSec}s on · ${step.restSec}s rest",
                             fontSize = 11.sp,
                             color = c.textMuted,
                         )
                     }
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val maxStr = if (step.uncappedTop) "MAX" else formatForceVal(step.maxKg, unit)
-                    Text(
-                        text = "Target ${formatForceVal(step.minKg, unit)}–$maxStr $unitLbl",
-                        style = TabularMonoStyle,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = c.accent,
-                    )
+                if (!isGlide) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        val maxStr = if (step.uncappedTop) "MAX" else formatForceVal(step.maxKg, unit)
+                        Text(
+                            text = "${formatForceVal(step.minKg, unit)}–$maxStr $unitLbl",
+                            style = TabularMonoStyle,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = c.accent,
+                        )
 
-                    if (mb.status == "connected" || mb.status == "simulating") {
-                        val forceColor = when {
-                            overZone -> c.danger
-                            inZone -> c.success
-                            else -> c.text
-                        }
-                        Text(
-                            text = formatForceWithUnit(mb.totalKg, unit),
-                            style = TabularMonoStyle,
-                            fontSize = if (landscape) 26.sp else 28.sp,
-                            fontWeight = FontWeight.Black,
-                            color = forceColor,
-                        )
-                        val rPct = (100 - mb.leftPct).coerceIn(0, 100)
-                        Text(
-                            text = "L ${mb.leftPct}% · R $rPct%",
-                            style = TabularMonoStyle,
-                            fontSize = 11.sp,
-                            color = c.textSecondary,
-                        )
-                    } else {
-                        Text(
-                            text = "~${formatForceWithUnit(step.targetKg, unit)}",
-                            style = TabularMonoStyle,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textSecondary,
-                        )
-                    }
-
-                    if (step.kind != "test") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = { onNudgeOffset(-1.0) },
-                                shape = RoundedCornerShape(9.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(38.dp),
+                        if (step.beltLoadKg > 0.0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = c.warningSoft,
+                                border = BorderStroke(1.dp, c.warning),
                             ) {
-                                Text(if (unit == "lb") "-2 lb" else "-1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Belt +${formatForceWithUnit(step.beltLoadKg, unit)}",
+                                    style = TabularMonoStyle,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = c.warning,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
                             }
-                            OutlinedButton(
-                                onClick = { onNudgeOffset(+1.0) },
-                                shape = RoundedCornerShape(9.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(38.dp),
-                            ) {
-                                Text(if (unit == "lb") "+2 lb" else "+1 kg", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        if (mb.status == "connected" || mb.status == "simulating") {
+                            val forceColor = when {
+                                overZone -> c.danger
+                                inZone -> c.success
+                                else -> c.text
+                            }
+                            Text(
+                                text = formatForceWithUnit(mb.totalKg, unit),
+                                style = TabularMonoStyle,
+                                fontSize = if (landscape) 25.sp else 27.sp,
+                                fontWeight = FontWeight.Black,
+                                color = forceColor,
+                            )
+                        } else {
+                            Text(
+                                text = "~${formatForceWithUnit(step.targetKg, unit)}",
+                                style = TabularMonoStyle,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textSecondary,
+                            )
+                        }
+
+                        if (step.kind != "test") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                OutlinedButton(
+                                    onClick = { onNudgeOffset(-1.0) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) { Text(if (unit == "lb") "-2" else "-1", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                OutlinedButton(
+                                    onClick = { onNudgeOffset(+1.0) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                ) { Text(if (unit == "lb") "+2" else "+1", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            // Live Auto-Tune / Belt Status Chips
+            if (step.autoTuneNote.isNotBlank() || showBeltToggle) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (step.autoTuneNote.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = c.tealSoft,
+                            border = BorderStroke(1.dp, c.teal.copy(alpha = 0.6f)),
+                        ) {
+                            Text(
+                                text = "⚡ ${step.autoTuneNote}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.teal,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (showBeltToggle) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (ft.hasWeightBelt) c.warningSoft else c.surface2,
+                            border = BorderStroke(1.dp, if (ft.hasWeightBelt) c.warning else c.borderStrong),
+                            modifier = Modifier.clickable(onClick = onToggleWeightBelt),
+                        ) {
+                            Text(
+                                text = if (ft.hasWeightBelt) "Belt: ON (20mm MAW)" else "No Belt (14mm MED)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (ft.hasWeightBelt) c.warning else c.textSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
 
-            // High-visibility Target Zone Force Gauge Bar
-            TargetZoneForceBar(
-                liveKg = mb.totalKg,
-                minKg = step.minKg,
-                maxKg = step.maxKg,
-                targetKg = step.targetKg,
-                uncappedTop = step.uncappedTop,
-                c = c,
-            )
+            // Force Gauge Bar (hidden on hands-free glides)
+            if (!isGlide) {
+                TargetZoneForceBar(
+                    liveKg = mb.totalKg,
+                    minKg = step.minKg,
+                    maxKg = step.maxKg,
+                    targetKg = step.targetKg,
+                    uncappedTop = step.uncappedTop,
+                    c = c,
+                )
+            }
 
-            Spacer(modifier = Modifier.height(5.dp))
+            // Pain Traffic-Light Check Bar during rest right after an injured-hand Rehab hold
+            if (showPainPrompt) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Pain:", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textSecondary)
+                    listOf(
+                        Triple(1, "0–2 OK", c.success),
+                        Triple(3, "3 Mild", c.warning),
+                        Triple(5, "4+ Ease -15%", c.danger),
+                    ).forEach { (score, label, tint) ->
+                        val picked = loggedPainScore != null && when (score) {
+                            1 -> loggedPainScore <= 2
+                            3 -> loggedPainScore == 3
+                            else -> loggedPainScore >= 4
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (picked) tint.copy(alpha = 0.24f) else c.surface2,
+                            border = BorderStroke(1.dp, if (picked) tint else c.borderStrong),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onLogRehabPain(score) },
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (picked) tint else c.text,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
 
+            // Concise single-line cue
             Text(
                 text = step.cue,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 color = c.textSecondary,
                 maxLines = if (landscape) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            if (showDemoSlider) {
+            if (showDemoSlider && !isGlide) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1711,12 +1956,126 @@ private fun TimerAndForceCockpitCard(
                         valueRange = 0f..110f,
                         modifier = Modifier
                             .weight(1f)
-                            .height(28.dp),
+                            .height(26.dp),
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun FingerRehabConfigDialog(
+    ft: FingerTrainingState,
+    onDismiss: () -> Unit,
+    onSave: (injuredHand: String, injuredFinger: String, rehabPct: Double) -> Unit,
+) {
+    val c = LocalDeckColors.current
+    var hand by remember { mutableStateOf(ft.injuredHand) }
+    var finger by remember { mutableStateOf(ft.injuredFinger) }
+    var pct by remember { mutableDoubleStateOf(ft.rehabIntensityPct) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface1,
+        title = { Text("Finger Rehab Mode", fontWeight = FontWeight.ExtraBold, color = c.text) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Trains your healthy hand at 88% (cross-education) while loading the injured hand with 30s low-jerk open-hand isometrics (Baar 3LD, pain ≤ 3/10).",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
+                    lineHeight = 16.sp,
+                )
+
+                Text("Injured Hand", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("none" to "Healthy", "left" to "Left", "right" to "Right").forEach { (id, lbl) ->
+                        val sel = hand == id
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (sel) c.tealSoft else c.surface2,
+                            border = BorderStroke(1.dp, if (sel) c.teal else c.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { hand = id },
+                        ) {
+                            Text(
+                                text = lbl,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (sel) c.teal else c.text,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (hand != "none") {
+                    Text("Painful Finger (optional)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        listOf("none" to "General", "index" to "Index", "middle" to "Middle", "ring" to "Ring", "pinky" to "Pinky").forEach { (id, lbl) ->
+                            val sel = finger == id
+                            Surface(
+                                shape = CircleShape,
+                                color = if (sel) c.warningSoft else c.surface2,
+                                border = BorderStroke(1.dp, if (sel) c.warning else c.border),
+                                modifier = Modifier.clickable { finger = id },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sel) c.warning else c.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Text("Rehab Target Load (pain ≤ 3/10)", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(0.25, 0.35, 0.40, 0.45, 0.50).forEach { p ->
+                            val sel = kotlin.math.abs(pct - p) < 0.015
+                            Surface(
+                                shape = CircleShape,
+                                color = if (sel) c.tealSoft else c.surface2,
+                                border = BorderStroke(1.dp, if (sel) c.teal else c.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { pct = p },
+                            ) {
+                                Text(
+                                    text = "${(p * 100).toInt()}%",
+                                    style = TabularMonoStyle,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sel) c.teal else c.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(hand, if (hand == "none") "none" else finger, pct) },
+                colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = c.bg),
+            ) { Text("Apply", fontWeight = FontWeight.ExtraBold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.textSecondary) }
+        },
+    )
 }
 
 @Composable
@@ -1744,17 +2103,15 @@ private fun TargetZoneForceBar(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(16.dp)
+            .height(15.dp)
             .clip(CircleShape),
     ) {
         val w = size.width
         val h = size.height
         val r = CornerRadius(h / 2f, h / 2f)
 
-        // Base track
         drawRoundRect(color = c.surface3, size = Size(w, h), cornerRadius = r)
 
-        // Shaded target zone window [minKg .. maxKg]
         val zoneStart = w * minRatio
         val zoneWidth = (w * (maxRatio - minRatio)).coerceAtLeast(4f)
         drawRect(
@@ -1763,7 +2120,6 @@ private fun TargetZoneForceBar(
             size = Size(zoneWidth, h),
         )
 
-        // Live force fill
         if (liveRatio > 0.005f) {
             drawRoundRect(
                 color = fillColor,
@@ -1772,21 +2128,10 @@ private fun TargetZoneForceBar(
             )
         }
 
-        // Crisp target window boundary ticks
-        drawLine(
-            color = c.success,
-            start = Offset(zoneStart, 0f),
-            end = Offset(zoneStart, h),
-            strokeWidth = 2.5f,
-        )
+        drawLine(color = c.success, start = Offset(zoneStart, 0f), end = Offset(zoneStart, h), strokeWidth = 2.5f)
         if (!uncappedTop) {
             val zoneEnd = w * maxRatio
-            drawLine(
-                color = c.success,
-                start = Offset(zoneEnd, 0f),
-                end = Offset(zoneEnd, h),
-                strokeWidth = 2.5f,
-            )
+            drawLine(color = c.success, start = Offset(zoneEnd, 0f), end = Offset(zoneEnd, h), strokeWidth = 2.5f)
         }
     }
 }
@@ -1799,9 +2144,9 @@ private fun SessionCompleteSummaryCard(
 ) {
     val c = LocalDeckColors.current
     val doneCount = intervals.count { it.done }
-    val peak = intervals.mapNotNull { it.peakKg }.maxOrNull()
+    val peak = intervals.filter { it.kind == "work" || it.kind == "test" }.mapNotNull { it.peakKg }.maxOrNull()
     Surface(
-        shape = RoundedCornerShape(15.dp),
+        shape = RoundedCornerShape(14.dp),
         color = c.surface1,
         border = BorderStroke(2.dp, c.success),
         modifier = Modifier.fillMaxWidth(),
@@ -1812,10 +2157,10 @@ private fun SessionCompleteSummaryCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("SESSION COMPLETE", fontSize = 11.sp, fontWeight = FontWeight.Black, color = c.success)
-            Text(proto.name, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = c.text, textAlign = TextAlign.Center)
+            Text(proto.name, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = c.text, textAlign = TextAlign.Center)
             val peakSuffix = peak?.let { " · Peak ${formatForceWithUnit(it, unit)}" }.orEmpty()
             Text(
-                text = "$doneCount/${intervals.size} intervals logged$peakSuffix",
+                text = "$doneCount/${intervals.size} intervals$peakSuffix",
                 style = TabularMonoStyle,
                 fontSize = 13.sp,
                 color = c.accent,
@@ -1855,18 +2200,16 @@ private fun HangboardActionButtonsRow(
                         .height(44.dp),
                 ) {
                     Text(
-                        text = "Save Finger Session ($doneCount/${intervals.size} reps) ✓",
+                        text = "Save Session ($doneCount/${intervals.size}) ✓",
                         fontWeight = FontWeight.ExtraBold,
                     )
                 }
             }
             "idle" -> {
                 val idleBtnText = when {
-                    hasPausedTimer && pausedPhase == "rest" -> "Resume Rest (${pausedRemainingSec}s) →"
-                    hasPausedTimer && pausedPhase == "hang" -> "Resume Pull (${pausedRemainingSec}s) →"
                     hasPausedTimer -> "Resume (${pausedRemainingSec}s) →"
-                    doneCount == 0 -> "Start Guided Timer →"
-                    else -> "Next Rep (3s Prep) →"
+                    doneCount == 0 -> "Start Session →"
+                    else -> "Next Rep →"
                 }
                 Button(
                     onClick = onStartPrep,
@@ -1875,21 +2218,14 @@ private fun HangboardActionButtonsRow(
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
-                ) {
-                    Text(
-                        text = idleBtnText,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                }
+                ) { Text(text = idleBtnText, fontWeight = FontWeight.ExtraBold) }
                 if (doneCount > 0) {
                     Button(
                         onClick = onSaveSession,
                         colors = ButtonDefaults.buttonColors(containerColor = c.success, contentColor = c.accentFg),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(44.dp),
-                    ) {
-                        Text("Save ($doneCount) ✓", fontWeight = FontWeight.ExtraBold)
-                    }
+                    ) { Text("Save ($doneCount) ✓", fontWeight = FontWeight.ExtraBold) }
                 }
             }
             "rest" -> {
@@ -1899,9 +2235,7 @@ private fun HangboardActionButtonsRow(
                     modifier = Modifier
                         .weight(0.35f)
                         .height(44.dp),
-                ) {
-                    Text("Pause", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("Pause", fontWeight = FontWeight.Bold) }
                 Button(
                     onClick = onStartPrep,
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
@@ -1909,21 +2243,16 @@ private fun HangboardActionButtonsRow(
                     modifier = Modifier
                         .weight(0.65f)
                         .height(44.dp),
-                ) {
-                    Text("Skip Rest → 3s Prep ›", fontWeight = FontWeight.ExtraBold)
-                }
+                ) { Text("Skip Rest ›", fontWeight = FontWeight.ExtraBold) }
             }
             else -> {
-                // "prep" or "hang"
                 OutlinedButton(
                     onClick = onPause,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(0.42f)
                         .height(44.dp),
-                ) {
-                    Text("Pause", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("Pause", fontWeight = FontWeight.Bold) }
                 Button(
                     onClick = onSkipCurrentRep,
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentFg),
@@ -1931,9 +2260,7 @@ private fun HangboardActionButtonsRow(
                     modifier = Modifier
                         .weight(0.58f)
                         .height(44.dp),
-                ) {
-                    Text("Skip Rep ›", fontWeight = FontWeight.ExtraBold)
-                }
+                ) { Text("Skip ›", fontWeight = FontWeight.ExtraBold) }
             }
         }
     }

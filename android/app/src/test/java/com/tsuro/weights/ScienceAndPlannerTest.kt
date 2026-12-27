@@ -152,38 +152,41 @@ class ScienceAndPlannerTest {
         )
         assertEquals("max_2hand", nextRec.protocolId)
 
-        // Verify Front-3 Drag vs 4-Finger Half-Crimp posture & BM2000 20mm inlay pocket vs 14mm lower edge geometry
+        // Verify Front-3 Drag vs 4-Finger Half-Crimp posture & BM2000 20mm inlay pocket vs 14mm lower edge geometry (NO jugs!)
         val (_, submaxSteps) = HangboardEngine.buildHangboardPlan(athlete, "submax_daily")
-        assertEquals(11, submaxSteps.size)
-        val crimpSteps = submaxSteps.take(6)
-        val dragSteps = submaxSteps.drop(6)
+        assertEquals(14, submaxSteps.size) // 1 tendon glide + 2 primers + 6 Half-Crimp + 5 Front-3 Drag
+        assertEquals("glide", submaxSteps.first().kind)
+        val workSubmax = submaxSteps.filter { it.kind == "work" }
+        val crimpSteps = workSubmax.take(6)
+        val dragSteps = workSubmax.drop(6)
         assertTrue(crimpSteps.all { it.gripType == "half_crimp" && it.activeFingers == listOf(true, true, true, true) })
         assertTrue(dragSteps.all { it.gripType == "front3_drag" && it.activeFingers == listOf(true, true, true, false) })
-        assertTrue(dragSteps.all { it.fingersSubtitle.contains("Pinky OFF") })
-        assertTrue(submaxSteps.all { it.holdLabel == "BM2000 Big Side Pockets · 20mm Inlays" })
-        assertFalse(submaxSteps.any { it.gripLabel.contains("Lower Outer 20mm") })
+        assertTrue(dragSteps.all { it.fingersSubtitle.contains("Drop Pinky") })
+        assertTrue(workSubmax.all { it.holdLabel == "Side Pockets · 20mm" })
+        assertFalse(submaxSteps.any { it.gripLabel.contains("Jug", ignoreCase = true) })
 
         // Verify unilateral Left/Right 20mm inlay pocket labels on max_1arm
-        assertTrue(plan.filter { it.hand == "left" }.all { it.holdLabel == "BM2000 Left Side Pocket · 20mm Inlay" })
-        assertTrue(plan.filter { it.hand == "right" }.all { it.holdLabel == "BM2000 Right Side Pocket · 20mm Inlay" })
+        assertTrue(plan.filter { it.hand == "left" }.all { it.holdLabel == "Left Side Pocket · 20mm" })
+        assertTrue(plan.filter { it.hand == "right" }.all { it.holdLabel == "Right Side Pocket · 20mm" })
 
-        // Verify 14mm lower edge stays safely on 20mm until calibrated, and unlocks on calibrated athletes >= 96% BW
+        // Verify 14mm lower edge stays safely on 20mm until calibrated, and unlocks on calibrated athletes >= 96% BW (without belt)
         val uncalibratedStrong = athlete.copy(
             bodyweightKg = 70.0,
-            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0, calibrated2Hand = false),
+            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0, calibrated2Hand = false, hasWeightBelt = false),
         )
         val (_, uncalMax2Steps) = HangboardEngine.buildHangboardPlan(uncalibratedStrong, "max_2hand")
         assertEquals(20, uncalMax2Steps.last().edgeMm)
+        assertTrue("Without belt, 20mm work target must be capped at BW", uncalMax2Steps.last().targetKg <= 70.0)
 
         val strongAthlete = athlete.copy(
             bodyweightKg = 70.0,
-            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0, calibrated2Hand = true),
+            fingerTraining = FingerTrainingState(mvc2Hand20mmKg = 85.0, calibrated2Hand = true, hasWeightBelt = false),
         )
         val (_, max2Steps) = HangboardEngine.buildHangboardPlan(strongAthlete, "max_2hand")
-        assertEquals(35, max2Steps.first().edgeMm)
-        assertEquals("BM2000 Top Outer Jugs", max2Steps.first().holdLabel)
+        assertEquals("max_2hand must start with off-board tendon glides, never fake jugs", 0, max2Steps.first().edgeMm)
+        assertFalse("BM2000 has no jugs", max2Steps.any { it.edgeMm == 35 || it.holdLabel.contains("Jug", ignoreCase = true) })
         assertEquals(14, max2Steps.last().edgeMm)
-        assertEquals("BM2000 Lower Outer 14mm Edges", max2Steps.last().holdLabel)
+        assertEquals("Lower Edges · 14mm", max2Steps.last().holdLabel)
 
         // Parse 8-bit BLE HR packet with 1 RR interval (flags = 0x16 -> 8-bit BPM, contact detected, RR present)
         val packet = byteArrayOf(0x16, 134.toByte(), 0x00, 0x04) // RR = 1024/1024s = 1000ms
@@ -3475,7 +3478,138 @@ class ScienceAndPlannerTest {
         assertNotNull(z2CardioStep)
         assertTrue("Dedicated 4th-day Zone 2 should be >= 30 min (got ${z2CardioStep!!.durationSec / 60}m)", z2CardioStep.durationSec >= 30 * 60)
     }
+
+    @Test
+    fun testFingerOverhaulBm2000WarmupAutoregulationBwControlAndRehabMode() {
+        val now = 1_798_700_000_000L
+        val baseAth = AthleteProfile(
+            onboarded = true,
+            bodyweightKg = 70.0,
+            climberMode = true,
+            fingerTraining = FingerTrainingState(
+                mvc2Hand20mmKg = 90.0,
+                mvcLeft20mmKg = 42.0,
+                mvcRight20mmKg = 44.0,
+                calibrated2Hand = true,
+                calibrated1Arm = true,
+                hasWeightBelt = false,
+            ),
+        )
+
+        // 1. ZERO fake jugs across ALL 5 Beastmaker 2000 protocols
+        for (pid in HangboardEngine.PROTOCOLS.keys) {
+            val (_, steps) = HangboardEngine.buildHangboardPlan(baseAth, pid, now)
+            assertFalse("Protocol $pid must never reference non-existent BM2000 jugs", steps.any { it.edgeMm == 35 || it.holdLabel.contains("jug", ignoreCase = true) || it.gripTitle.contains("jug", ignoreCase = true) })
+            assertEquals("Protocol $pid must begin with off-board tendon glides", "glide", steps.first().kind)
+        }
+
+        // 2. Effective 1-Arm Max volume & tendon warm-up ladder (~49s high-tension TUT/hand + >= 55s alternating rest -> ~2m same-hand PCr recovery)
+        val (_, oneArmPlan) = HangboardEngine.buildHangboardPlan(baseAth, "max_1arm", now)
+        val oneArmWarmups = oneArmPlan.filter { it.kind == "glide" || it.kind == "warmup" }
+        assertTrue("max_1arm must have progressive tendon warm-up ladder (>= 10 steps, got ${oneArmWarmups.size})", oneArmWarmups.size >= 10)
+        val leftWork = oneArmPlan.filter { it.kind == "work" && it.hand == "left" }
+        val rightWork = oneArmPlan.filter { it.kind == "work" && it.hand == "right" }
+        assertEquals("Left arm should have 5 Half-Crimp + 2 Front-3 Drag = 7 work pulls", 7, leftWork.size)
+        assertEquals("Right arm should have 5 Half-Crimp + 2 Front-3 Drag = 7 work pulls", 7, rightWork.size)
+        assertTrue("Per-hand high-tension TUT should be >= 45s (got ${leftWork.sumOf { it.hangSec }}s)", leftWork.sumOf { it.hangSec } >= 45)
+        assertTrue("Alternating rest should be >= 50s for ~2m same-hand PCr recovery", leftWork.first().restSec >= 50)
+
+        // 3. 100% BW Ceiling Control on 2-Hand Max: No Belt -> 14mm MED (<= BW), Belt ON -> 20mm MAW with exact +beltLoadKg
+        val (_, noBelt2H) = HangboardEngine.buildHangboardPlan(baseAth, "max_2hand", now)
+        val noBeltWork = noBelt2H.filter { it.kind == "work" }
+        assertEquals(5, noBeltWork.size)
+        assertEquals("Without belt above BW, max_2hand switches to BM2000 14mm MED", 14, noBeltWork.first().edgeMm)
+        assertTrue("Without belt, target must never exceed BW", noBeltWork.all { it.targetKg <= 70.0 && it.beltLoadKg == 0.0 })
+
+        val beltAth = baseAth.copy(fingerTraining = baseAth.fingerTraining.copy(hasWeightBelt = true))
+        val (_, belt2H) = HangboardEngine.buildHangboardPlan(beltAth, "max_2hand", now)
+        val beltWork = belt2H.filter { it.kind == "work" }
+        assertEquals("With weight belt ON, max_2hand stays on 20mm MAW", 20, beltWork.first().edgeMm)
+        assertTrue("With weight belt ON above BW, must prescribe positive beltLoadKg (got ${beltWork.first().beltLoadKg})", beltWork.first().beltLoadKg >= 8.0)
+
+        // 4. Live Pull-to-Pull Autoregulation: independent per-hand upward learning & downward fatigue adjustment
+        val firstLeftWorkIdx = oneArmPlan.indexOfFirst { it.kind == "work" && it.hand == "left" && it.gripType == "half_crimp" }
+        val firstRightWorkIdx = oneArmPlan.indexOfFirst { it.kind == "work" && it.hand == "right" && it.gripType == "half_crimp" }
+        val origLeftTarget = oneArmPlan[firstLeftWorkIdx].targetKg
+        val origRightTarget = oneArmPlan[firstRightWorkIdx].targetKg
+
+        // Left pulls strongly above maxKg -> remaining Left Half-Crimp sets auto-tune UP, Right stays unchanged!
+        val afterStrongLeft = oneArmPlan.toMutableList().also {
+            it[firstLeftWorkIdx] = it[firstLeftWorkIdx].copy(done = true, peakKg = origLeftTarget + 6.0, meanKg = origLeftTarget + 5.0)
+        }
+        val tunedUp = HangboardEngine.autoregulateRemainingIntervals(
+            intervals = afterStrongLeft,
+            completedIndex = firstLeftWorkIdx,
+            isCalibrated1Arm = true,
+            isCalibrated2Hand = true,
+            bodyweightKg = 70.0,
+            hasWeightBelt = false,
+        )
+        val nextLeftWork = tunedUp.drop(firstLeftWorkIdx + 1).first { it.kind == "work" && it.hand == "left" && it.gripType == "half_crimp" }
+        assertTrue("Remaining Left sets must learn upward (${nextLeftWork.targetKg} > $origLeftTarget)", nextLeftWork.targetKg > origLeftTarget)
+        assertTrue("Auto-tune note must explain Left bump", nextLeftWork.autoTuneNote.contains("L"))
+        assertEquals("Right arm targets must remain unaffected by Left pull", origRightTarget, tunedUp[firstRightWorkIdx].targetKg, 0.01)
+
+        // Right drops > 7% below minKg (fatigue) -> remaining Right sets ease DOWN automatically!
+        val afterFatiguedRight = tunedUp.toMutableList().also {
+            it[firstRightWorkIdx] = it[firstRightWorkIdx].copy(done = true, peakKg = origRightTarget - 6.0, meanKg = origRightTarget * 0.80)
+        }
+        val tunedDown = HangboardEngine.autoregulateRemainingIntervals(
+            intervals = afterFatiguedRight,
+            completedIndex = firstRightWorkIdx,
+            isCalibrated1Arm = true,
+            isCalibrated2Hand = true,
+            bodyweightKg = 70.0,
+            hasWeightBelt = false,
+        )
+        val nextRightWork = tunedDown.drop(firstRightWorkIdx + 1).first { it.kind == "work" && it.hand == "right" && it.gripType == "half_crimp" }
+        assertTrue("Remaining Right sets must ease down on fatigue (${nextRightWork.targetKg} < $origRightTarget)", nextRightWork.targetKg < origRightTarget)
+
+        // 5. Asymmetric Injured Finger Mode: Healthy Cross-Education Max (88%) + Injured Baar 3LD Open-Hand (30s @ 40%) + Pain Adaptation
+        val injuredAth = baseAth.copy(
+            fingerTraining = baseAth.fingerTraining.copy(
+                injuredHand = "right",
+                injuredFinger = "ring",
+                rehabIntensityPct = 0.40,
+            ),
+        )
+        val rehabRec = HangboardEngine.recommendFingerProtocol(injuredAth, now)
+        assertEquals("Configured injuredHand should auto-recommend rehab_asymmetric", "rehab_asymmetric", rehabRec.protocolId)
+
+        val (_, rehabPlan) = HangboardEngine.buildHangboardPlan(injuredAth, "rehab_asymmetric", now)
+        val healthyWork = rehabPlan.filter { it.kind == "work" }
+        val injuredRehab = rehabPlan.filter { it.kind == "rehab" }
+        assertEquals("Healthy (left) hand gets 5 cross-education max pulls", 5, healthyWork.size)
+        assertTrue("All healthy max pulls must be on left hand Half-Crimp", healthyWork.all { it.hand == "left" && it.gripType == "half_crimp" })
+        assertEquals("Injured (right) hand gets 4 Baar 3LD active-recovery holds", 4, injuredRehab.size)
+        assertTrue("All injured rehab holds must be 30s open-hand on right hand", injuredRehab.all { it.hand == "right" && it.gripType == "open_hand" && it.hangSec == 30 })
+
+        // Pain >= 4/10 on Rehab Set 1 immediately eases remaining Rehab sets by 15% and lowers rehabIntensityPct on save!
+        val firstRehabIdx = rehabPlan.indexOfFirst { it.kind == "rehab" }
+        val origRehabKg = rehabPlan[firstRehabIdx].targetKg
+        val withPain = HangboardEngine.adjustRehabForPain(rehabPlan, firstRehabIdx, painScore = 5)
+        val nextRehabKg = withPain.drop(firstRehabIdx + 1).first { it.kind == "rehab" }.targetKg
+        assertTrue("Pain >= 4/10 must immediately lower remaining rehab sets ($nextRehabKg < $origRehabKg)", nextRehabKg < origRehabKg)
+
+        val completedRehabPain = withPain.map { it.copy(done = true, peakKg = it.targetKg, meanKg = it.targetKg) }
+        val afterPainSave = HangboardEngine.finalizeHangboardWorkout(WeightsState(athlete = injuredAth), "rehab_asymmetric", completedRehabPain, now)
+        assertTrue(
+            "Saving a session with pain >= 4/10 must reduce next session's rehabIntensityPct (got ${afterPainSave.athlete.fingerTraining.rehabIntensityPct})",
+            afterPainSave.athlete.fingerTraining.rehabIntensityPct < 0.40,
+        )
+
+        // Pain-free (<= 2/10) rehab session gently progresses rehabIntensityPct (+2.5%) for next time!
+        val completedPainFree = rehabPlan.map {
+            it.copy(done = true, peakKg = it.targetKg, meanKg = it.targetKg, painScore = if (it.kind == "rehab") 1 else null)
+        }
+        val afterPainFreeSave = HangboardEngine.finalizeHangboardWorkout(WeightsState(athlete = injuredAth), "rehab_asymmetric", completedPainFree, now)
+        assertTrue(
+            "Pain-free 3LD rehab session should gently progress rehabIntensityPct (+2.5%, got ${afterPainFreeSave.athlete.fingerTraining.rehabIntensityPct})",
+            afterPainFreeSave.athlete.fingerTraining.rehabIntensityPct > 0.40,
+        )
+    }
 }
+
 
 
 

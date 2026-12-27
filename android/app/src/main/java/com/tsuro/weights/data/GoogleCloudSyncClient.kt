@@ -283,11 +283,18 @@ class GoogleCloudSyncClient(
                 else -> winner.mvcRight20mmKg
             }
 
+            val mvc2Hand14 = when {
+                loc.mvc2Hand14mmKg > 10.0 && cld.mvc2Hand14mmKg <= 10.0 -> loc.mvc2Hand14mmKg
+                cld.mvc2Hand14mmKg > 10.0 && loc.mvc2Hand14mmKg <= 10.0 -> cld.mvc2Hand14mmKg
+                else -> winner.mvc2Hand14mmKg
+            }
+
             return HangboardEngine.normalizeFingerTraining(
                 winner.copy(
                     calibrated2Hand = loc.calibrated2Hand || cld.calibrated2Hand,
                     calibrated1Arm = loc.calibrated1Arm || cld.calibrated1Arm,
                     mvc2Hand20mmKg = mvc2Hand,
+                    mvc2Hand14mmKg = mvc2Hand14,
                     mvcLeft20mmKg = mvcLeft,
                     mvcRight20mmKg = mvcRight,
                     lastSubmaxAt = max(loc.lastSubmaxAt ?: 0L, cld.lastSubmaxAt ?: 0L).takeIf { it > 0L },

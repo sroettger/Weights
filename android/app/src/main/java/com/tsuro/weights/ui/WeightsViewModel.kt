@@ -2568,6 +2568,44 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         commit(cur.copy(athlete = cur.athlete.copy(fingerTraining = nextFt)))
     }
 
+    fun setFingerInjuryConfig(
+        injuredHand: String,
+        injuredFinger: String = "none",
+        rehabIntensityPct: Double? = null,
+    ) {
+        val cur = _state.value
+        val ft = cur.athlete.fingerTraining
+        val nextFt = HangboardEngine.normalizeFingerTraining(
+            ft.copy(
+                injuredHand = injuredHand,
+                injuredFinger = if (injuredHand == "none") "none" else injuredFinger,
+                rehabIntensityPct = rehabIntensityPct ?: ft.rehabIntensityPct,
+            ),
+            cur.athlete.bodyweightKg,
+        )
+        val nextFlags = cur.athlete.jointFlags.toMutableMap().apply {
+            if (nextFt.injuredHand == "none") remove("fingers") else put("fingers", System.currentTimeMillis())
+        }
+        commit(
+            cur.copy(
+                athlete = cur.athlete.copy(
+                    fingerTraining = nextFt,
+                    jointFlags = nextFlags,
+                ),
+            ),
+        )
+    }
+
+    fun setHangboardWeightBelt(enabled: Boolean) {
+        val cur = _state.value
+        val ft = cur.athlete.fingerTraining
+        val nextFt = HangboardEngine.normalizeFingerTraining(
+            ft.copy(hasWeightBelt = enabled),
+            cur.athlete.bodyweightKg,
+        )
+        commit(cur.copy(athlete = cur.athlete.copy(fingerTraining = nextFt)))
+    }
+
     fun saveHangboardSession(protocolId: String, intervals: List<HangboardInterval>) {
         val finalized = HangboardEngine.finalizeHangboardWorkout(_state.value, protocolId, intervals)
         dismissAllModals()

@@ -158,15 +158,22 @@ data class LiftHistoryPoint(
 @Serializable
 data class FingerTrainingState(
     val enabled: Boolean = true,
-    val preferredProtocol: String = "auto", // "auto" | "submax_daily" | "max_1arm" | "max_2hand"
+    val preferredProtocol: String = "auto", // "auto" | "submax_daily" | "max_1arm" | "max_2hand" | "rehab_asymmetric"
     val lastMaxVariant: String = "max_1arm",
     val mvc2Hand20mmKg: Double = 78.5,
+    val mvc2Hand14mmKg: Double = 0.0,
     val mvcLeft20mmKg: Double = 40.5,
     val mvcRight20mmKg: Double = 40.5,
     val calibrated2Hand: Boolean = false,
     val calibrated1Arm: Boolean = false,
+    val hasWeightBelt: Boolean = false,
+    val injuredHand: String = "none", // "none" | "left" | "right"
+    val injuredFinger: String = "none", // "none" | "index" | "middle" | "ring" | "pinky"
+    val rehabIntensityPct: Double = 0.40,
     val targetOffsetKg: Double = 0.0,
     val streak1Arm: Int = 0,
+    val streakLeft: Int = 0,
+    val streakRight: Int = 0,
     val streak2Hand: Int = 0,
     val lastSubmaxAt: Long? = null,
     val lastMaxAt: Long? = null,
