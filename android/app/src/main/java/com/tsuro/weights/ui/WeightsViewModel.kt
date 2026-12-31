@@ -942,6 +942,35 @@ class WeightsViewModel(application: Application) : AndroidViewModel(application)
         t.copy(addedStationIds = (t.addedStationIds + machineId).distinct(), removedStationIds = t.removedStationIds - machineId)
     }
 
+    fun toggleTweakFocusStation(machineId: String) {
+        val cur = _state.value
+        val sess = cur.activeSession ?: return
+        val existingIdx = sess.steps.indexOfFirst { it.stationId == machineId }
+        val existing = sess.steps.getOrNull(existingIdx)
+        val wasAdded = machineId in sess.tweaks.addedStationIds
+
+        when {
+            existing?.done == true -> {
+                showToast("${existing.stationName} is already completed")
+            }
+            wasAdded -> {
+                val label = FloorCatalog.getMachineById(machineId)?.shortName ?: machineId
+                applyTweaks("Removed $label") { t ->
+                    t.copy(
+                        addedStationIds = t.addedStationIds - machineId,
+                        customOrder = t.customOrder - machineId,
+                    )
+                }
+            }
+            existingIdx >= 0 -> {
+                removeStepAt(existingIdx)
+            }
+            else -> {
+                addTweakStation(machineId)
+            }
+        }
+    }
+
     fun restoreTweakStation(machineId: String) {
         val cur = _state.value
         val mins = PlannerEngine.estimateStationMinutes(cur, machineId)

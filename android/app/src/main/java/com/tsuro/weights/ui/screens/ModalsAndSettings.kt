@@ -878,7 +878,7 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
         }
 
         // ---- Focus ----
-        Text("ADD FOCUS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
+        Text("FOCUS AREAS (TAP TO ADD / REMOVE)", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = c.textMuted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             listOf(
                 "m_hip_thrust" to "Glutes",
@@ -888,9 +888,10 @@ private fun TweakTodaySheet(state: WeightsState, viewModel: WeightsViewModel) {
                 "m_chest_press" to "Chest",
                 "m_shoulder_press" to "Shoulders",
             ).forEach { (id, label) ->
-                val present = sess.steps.any { it.stationId == id }
+                val step = sess.steps.firstOrNull { it.stationId == id }
+                val present = step != null || id in tw.addedStationIds
                 DeckChip(label = if (present) "✓ $label" else "+ $label", selected = present) {
-                    if (!present) viewModel.addTweakStation(id)
+                    viewModel.toggleTweakFocusStation(id)
                 }
             }
         }
